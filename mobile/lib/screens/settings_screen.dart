@@ -905,7 +905,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         : 'Quán Thịt POS',
                   ),
                   trailing: TextButton(
-                    onPressed: _checkingUpdate ? null : _checkUpdateNow,
+                    onPressed: _checkingUpdate ? null : _checkForUpdateManually,
                     child: Text(_checkingUpdate ? 'Đang kiểm tra...' : 'Kiểm tra OTA'),
                   ),
                 ),
