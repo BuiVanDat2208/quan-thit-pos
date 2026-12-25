@@ -44,6 +44,8 @@
 	<string>Ứng dụng cần quyền truy cập mạng nội bộ (LAN) để kết nối máy chủ Quan Thit On-Premises.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>

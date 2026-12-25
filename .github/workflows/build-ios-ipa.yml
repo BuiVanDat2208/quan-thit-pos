@@ -1,0 +1,81 @@
+name: Build iOS IPA (Quan Thit POS)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/build-ios-ipa.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    name: Build iOS IPA (Quan Thit POS)
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter 3.24.5
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: 'stable'
+          cache: true
+
+      - name: Bootstrap iOS platform files & install dependencies
+        working-directory: mobile
+        run: |
+          flutter create --org vn.quanthit --project-name quan_thit --platforms=ios .
+          # Ensure bundle identifier matches vn.quanthit.pos and iOS deployment target >= 13.0
+          sed -i '' 's/vn\.quanthit\.quanThit/vn.quanthit.pos/g' ios/Runner.xcodeproj/project.pbxproj
+          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = 12\.0/IPHONEOS_DEPLOYMENT_TARGET = 13.0/g' ios/Runner.xcodeproj/project.pbxproj
+          if [ -f ios/Podfile ]; then
+            sed -i '' "s/# platform :ios, '12.0'/platform :ios, '13.0'/g" ios/Podfile
+            sed -i '' "s/platform :ios, '12.0'/platform :ios, '13.0'/g" ios/Podfile
+          fi
+          flutter pub get
+          dart run flutter_launcher_icons -f flutter_launcher_icons_ios.yaml
+
+      - name: Build iOS Release (.app & unsigned .ipa)
+        working-directory: mobile
+        run: |
+          BUILD_NAME="1.0.${{ github.run_number }}"
+          BUILD_NUMBER=$((100 + ${{ github.run_number }}))
+          echo "BUILD_NAME=$BUILD_NAME" >> $GITHUB_ENV
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> $GITHUB_ENV
+          echo "Building Quan Thit POS iOS v$BUILD_NAME (build $BUILD_NUMBER)..."
+
+          set +e
+          flutter build ios --release --no-codesign --no-tree-shake-icons --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" 2>&1 | tee ios-build.log
+          code=${PIPESTATUS[0]}
+          if [ $code -ne 0 ]; then
+            grep -A 3 -E "Error:|error:|FAILURE:|Exception:|lib/.*\.dart:" ios-build.log | head -n 40 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit $code
+          fi
+
+          mkdir -p build/ios/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa
+          zip -r -9 QuanThit-POS-iOS.ipa Payload
+          ls -lh QuanThit-POS-iOS.ipa
+
+      - name: Upload iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuanThit-POS-iOS-IPA
+          path: mobile/build/ios/ipa/QuanThit-POS-iOS.ipa
+          retention-days: 30
+
+      - name: Publish iOS IPA to GitHub Release (latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          files: mobile/build/ios/ipa/QuanThit-POS-iOS.ipa
+          make_latest: true

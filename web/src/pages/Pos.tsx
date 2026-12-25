@@ -17,6 +17,7 @@ import {
 import { alertOrderCreated, alertPaymentReceived, alertTableEvent } from '../lib/notify';
 import { useAuth, useSettings } from '../store/auth';
 import Modal from '../components/Modal';
+import CameraScannerModal from '../components/CameraScannerModal';
 import { printKitchenTicket, printReceipt, ReceiptData } from '../components/Receipt';
 import VietQrPanel, { VietQrInfo } from '../components/VietQrPanel';
 import { toast } from '../components/Toast';
@@ -246,6 +247,7 @@ export default function Pos() {
   // VietQR live waiting state
   const [qrOrder, setQrOrder] = useState<{ id: string; code: string; qr: VietQrInfo } | null>(null);
   const [lastReceipt, setLastReceipt] = useState<ReceiptData | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   const scanMode = searchParams.get('scan') === '1';
 
@@ -584,10 +586,8 @@ export default function Pos() {
     setTimedModal(null);
   };
 
-  /** Pressing Enter in search bar adds top match immediately & clears search */
-  const handleSearchSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const code = q.trim();
+  const lookupAndAddCode = async (rawCode: string, allowFilteredTopMatch = false) => {
+    const code = rawCode.trim();
     if (!code) return;
 
     // 1) Exact barcode / SKU match across full menu
@@ -601,8 +601,8 @@ export default function Pos() {
       return;
     }
 
-    // 2) Instant top match from accent-insensitive / initials filtered list!
-    if (filteredProducts.length > 0) {
+    // 2) Instant top match from accent-insensitive / initials filtered list
+    if (allowFilteredTopMatch && filteredProducts.length > 0) {
       const top = filteredProducts[0];
       handleCardQuickAdd(top);
       toast.success(`+1 ${top.name}`, { skipNotif: true });
@@ -623,6 +623,16 @@ export default function Pos() {
       /* ignore */
     }
     toast.info(`Không tìm thấy món "${code}" — dùng ⚡ Nhập món nhanh để thêm ngay!`, { skipNotif: true });
+  };
+
+  /** Pressing Enter in search bar adds top match immediately & clears search */
+  const handleSearchSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    await lookupAndAddCode(q, true);
+  };
+
+  const handleBarcodeDetected = (code: string) => {
+    void lookupAndAddCode(code, false);
   };
 
   /** Quick Custom Item submit (Enter to add in 2 seconds!) */
@@ -1148,6 +1158,14 @@ export default function Pos() {
               </button>
             )}
           </div>
+          <button
+            type="button"
+            onClick={() => setScannerOpen(true)}
+            className="btn border border-sky-300 bg-sky-50 whitespace-nowrap text-xs font-bold text-sky-800 shadow-sm hover:bg-sky-100"
+            title="Mở Camera quét mã vạch / QR"
+          >
+            📷 Quét mã
+          </button>
           <button
             type="button"
             onClick={() => setQuickOpen((v) => !v)}
@@ -2114,6 +2132,12 @@ export default function Pos() {
           </div>
         )}
       </Modal>
+      {/* Camera Barcode / QR Scanner Modal */}
+      <CameraScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onDetected={handleBarcodeDetected}
+      />
     </div>
   );
 }

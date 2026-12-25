@@ -27,6 +27,7 @@ import { announcePayment } from '../lib/speech';
 import { dt, money } from '../lib/format';
 import { onQueueChange, pendingCount, startAutoSync, syncNow } from '../lib/offline';
 import Modal from './Modal';
+import IosInstallPrompt from './IosInstallPrompt';
 import { toast } from './Toast';
 
 const ROLE_BADGE: Record<Role, { label: string; cls: string }> = {
@@ -622,7 +623,8 @@ export default function Layout() {
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex flex-wrap items-center gap-2 border-b bg-white px-3 py-2 shadow-sm sm:px-4">
+        <header className="pt-safe border-b bg-white shadow-sm md:pt-0">
+          <div className="flex flex-wrap items-center gap-2 px-3 py-2 sm:px-4">
           {/* Mobile Brand Mark */}
           <div className="flex items-center gap-1.5 md:hidden">
             <img
@@ -804,6 +806,7 @@ export default function Layout() {
               Đăng xuất
             </button>
           </div>
+          </div>
         </header>
 
         {/* Live Synchronized Money Bar (Owner, Manager & Staff) */}
@@ -866,39 +869,43 @@ export default function Layout() {
       </div>
 
       {/* Mobile Responsive Bottom Navigation Bar */}
-      <nav className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-slate-200 bg-white px-1 py-1 shadow-lg md:hidden">
-        {mobilePrimary.map((n) => (
-          <NavLink
-            key={n.to}
-            to={n.to}
-            onClick={() => setMoreOpen(false)}
-            className={({ isActive }) =>
-              `flex flex-1 flex-col items-center justify-center rounded-lg py-1 text-[10px] font-semibold transition ${
-                isActive ? 'text-brand-600' : 'text-slate-500'
-              }`
-            }
+      <nav className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white shadow-lg md:hidden">
+        <div className="flex items-center justify-around px-1 py-1">
+          {mobilePrimary.map((n) => (
+            <NavLink
+              key={n.to}
+              to={n.to}
+              onClick={() => setMoreOpen(false)}
+              className={({ isActive }) =>
+                `flex flex-1 flex-col items-center justify-center rounded-lg py-1 text-[10px] font-semibold transition ${
+                  isActive ? 'text-brand-600' : 'text-slate-500'
+                }`
+              }
+            >
+              <span className="text-lg leading-none">{n.icon}</span>
+              <span className="mt-0.5 truncate">{n.shortLabel}</span>
+            </NavLink>
+          ))}
+          <button
+            type="button"
+            onClick={() => setMoreOpen((v) => !v)}
+            className={`flex flex-1 flex-col items-center justify-center rounded-lg py-1 text-[10px] font-semibold ${
+              moreOpen ? 'text-brand-600' : 'text-slate-500'
+            }`}
           >
-            <span className="text-lg leading-none">{n.icon}</span>
-            <span className="mt-0.5 truncate">{n.shortLabel}</span>
-          </NavLink>
-        ))}
-        <button
-          type="button"
-          onClick={() => setMoreOpen((v) => !v)}
-          className={`flex flex-1 flex-col items-center justify-center rounded-lg py-1 text-[10px] font-semibold ${
-            moreOpen ? 'text-brand-600' : 'text-slate-500'
-          }`}
-        >
-          <span className="text-lg leading-none">☰</span>
-          <span className="mt-0.5">Thêm</span>
-        </button>
+            <span className="text-lg leading-none">☰</span>
+            <span className="mt-0.5">Thêm</span>
+          </button>
+        </div>
       </nav>
+
+      <IosInstallPrompt />
 
       {/* Mobile "Thêm..." Drawer */}
       {moreOpen && (
         <div className="fixed inset-0 z-50 bg-black/40 md:hidden" onClick={() => setMoreOpen(false)}>
           <div
-            className="absolute inset-x-0 bottom-0 max-h-[75vh] overflow-y-auto rounded-t-2xl bg-white p-4 shadow-2xl"
+            className="pb-safe absolute inset-x-0 bottom-0 max-h-[75vh] overflow-y-auto rounded-t-2xl bg-white p-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-3 flex items-center justify-between border-b pb-2">

@@ -1,8 +1,10 @@
 import { useSettings } from '../store/auth';
 import { numberToVietnameseWords } from './format';
+import { getSharedAudioContext, unlockWebAudioContext } from './realtimeBus';
 
 let viVoice: SpeechSynthesisVoice | null = null;
-let sharedCtx: AudioContext | null = null;
+let audioUnlockArmed = false;
+let speechPrimed = false;
 
 function pickVoice() {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -18,17 +20,58 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
   window.speechSynthesis.onvoiceschanged = pickVoice;
 }
 
-function getAudioCtx(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  const Ctx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!Ctx) return null;
-  if (!sharedCtx) sharedCtx = new Ctx();
-  if (sharedCtx.state === 'suspended') {
-    sharedCtx.resume().catch(() => undefined);
+/**
+ * Unlocks both Web Audio (shared AudioContext) and Web SpeechSynthesis on iOS Safari.
+ * Must be invoked inside a user gesture (touchstart / touchend / click).
+ */
+export function unlockIosAudio(): boolean {
+  const ctxRunning = unlockWebAudioContext();
+
+  if (!speechPrimed && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      pickVoice();
+      const primer = new SpeechSynthesisUtterance(' ');
+      primer.lang = 'vi-VN';
+      primer.volume = 0;
+      primer.rate = 2;
+      window.speechSynthesis.speak(primer);
+      speechPrimed = true;
+    } catch {
+      /* ignore speech unlock errors */
+    }
   }
-  return sharedCtx;
+
+  return ctxRunning && speechPrimed;
+}
+
+/**
+ * Registers a one-time global touchstart/touchend/click unlock listener so
+ * Loa Heo Vàng ("TING! Nhận thành công ... đồng") and notification chimes
+ * always work loudly on iPhone Safari & iOS PWA.
+ */
+export function initIosAudioUnlock(): void {
+  if (typeof window === 'undefined' || audioUnlockArmed) return;
+  audioUnlockArmed = true;
+
+  const events: Array<keyof WindowEventMap> = ['touchstart', 'touchend', 'click'];
+
+  const cleanup = () => {
+    events.forEach((ev) => window.removeEventListener(ev, onFirstGesture, true));
+  };
+
+  const onFirstGesture = () => {
+    const fullyUnlocked = unlockIosAudio();
+    if (fullyUnlocked) {
+      cleanup();
+    }
+  };
+
+  events.forEach((ev) => window.addEventListener(ev, onFirstGesture, { capture: true, passive: true }));
+}
+
+// Auto-arm on module load in browser environments
+if (typeof window !== 'undefined') {
+  initIosAudioUnlock();
 }
 
 /**
@@ -37,7 +80,7 @@ function getAudioCtx(): AudioContext | null {
  */
 export function playTingChime(volume = 1): void {
   try {
-    const ctx = getAudioCtx();
+    const ctx = getSharedAudioContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const vol = Math.min(1, Math.max(0.05, volume));

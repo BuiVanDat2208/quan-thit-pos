@@ -151,8 +151,9 @@ export function subscribeLocalEvent(handler: LocalEventHandler): () => void {
 }
 
 let sharedAudioCtx: AudioContext | null = null;
+let webAudioUnlocked = false;
 
-function getAudioContext(): AudioContext | null {
+export function getSharedAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
   const Ctx =
     window.AudioContext ||
@@ -161,16 +162,41 @@ function getAudioContext(): AudioContext | null {
   if (!sharedAudioCtx) {
     sharedAudioCtx = new Ctx();
   }
+  if (sharedAudioCtx.state === 'suspended') {
+    sharedAudioCtx.resume().catch(() => undefined);
+  }
   return sharedAudioCtx;
+}
+
+/**
+ * Unlocks Web Audio on iOS Safari by resuming the shared AudioContext
+ * and playing a 1-sample silent buffer inside a user gesture handler.
+ */
+export function unlockWebAudioContext(): boolean {
+  try {
+    const ctx = getSharedAudioContext();
+    if (!ctx) return false;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => undefined);
+    }
+    if (!webAudioUnlocked) {
+      const buffer = ctx.createBuffer(1, 1, 22050);
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      source.start(0);
+      webAudioUnlocked = ctx.state === 'running';
+    }
+    return ctx.state === 'running';
+  } catch {
+    return false;
+  }
 }
 
 export function playNotificationChime(): void {
   try {
-    const ctx = getAudioContext();
+    const ctx = getSharedAudioContext();
     if (!ctx) return;
-    if (ctx.state === 'suspended') {
-      ctx.resume().catch(() => undefined);
-    }
 
     const now = ctx.currentTime;
     const tones = [
