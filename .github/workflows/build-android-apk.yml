@@ -58,7 +58,7 @@ jobs:
           flutter build apk --release --no-tree-shake-icons 2>&1 | tee build.log
           code=${PIPESTATUS[0]}
           if [ $code -ne 0 ]; then
-            grep -E "Error:|FAILURE:|Exception:|lib/.*\.dart:" build.log | head -n 30 | while IFS= read -r line; do
+            grep -A 3 -E "Error:|FAILURE:|Exception:|lib/.*\.dart:" build.log | head -n 40 | while IFS= read -r line; do
               echo "::error::$line"
             done
             exit $code
