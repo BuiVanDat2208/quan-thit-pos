@@ -1,0 +1,80 @@
+# Cấu hình cơ bản (HTTP, dùng cho dev/thử nghiệm). Chạy: cd deploy && docker compose up -d --build
+# Biến thể: onprem/docker-compose.onprem.yml (HTTPS LAN) và cloud/docker-compose.prod.yml (VPS)
+name: mseller
+
+x-backend-env: &backend-env
+  DATABASE_URL: postgresql://${POSTGRES_USER:-mseller}:${POSTGRES_PASSWORD:-mseller}@postgres:5432/${POSTGRES_DB:-mseller}?schema=public
+  REDIS_URL: redis://redis:6379
+  JWT_SECRET: ${JWT_SECRET:?Thiếu JWT_SECRET trong deploy/.env}
+  JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Thiếu JWT_REFRESH_SECRET trong deploy/.env}
+  PORT: "3000"
+  CORS_ORIGINS: ${CORS_ORIGINS:-*}
+  SEPAY_API_KEY: ${SEPAY_API_KEY:-}
+  CASSO_SECURE_TOKEN: ${CASSO_SECURE_TOKEN:-}
+  PAYOS_CLIENT_ID: ${PAYOS_CLIENT_ID:-}
+  PAYOS_API_KEY: ${PAYOS_API_KEY:-}
+  PAYOS_CHECKSUM_KEY: ${PAYOS_CHECKSUM_KEY:-}
+  FCM_SERVICE_ACCOUNT_JSON: ${FCM_SERVICE_ACCOUNT_JSON:-}
+  DEPLOY_MODE: ${DEPLOY_MODE:-onprem}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mseller}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mseller}
+      POSTGRES_DB: ${POSTGRES_DB:-mseller}
+      TZ: Asia/Ho_Chi_Minh
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ..
+      dockerfile: deploy/docker/backend.Dockerfile
+    image: mseller/backend:latest
+    restart: unless-stopped
+    environment: *backend-env
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/docker/web.Dockerfile
+    image: mseller/web:latest
+    restart: unless-stopped
+    depends_on: [backend]
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    volumes:
+      - ./nginx/proxy-common.conf:/etc/nginx/snippets/proxy-common.conf:ro
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on: [backend, web]
+
+volumes:
+  pgdata:
+  redisdata:

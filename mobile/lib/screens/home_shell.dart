@@ -1,0 +1,662 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../core/settings.dart';
+import '../core/utils.dart';
+import '../providers/app_providers.dart';
+import '../providers/notification_provider.dart';
+import '../providers/tables_provider.dart';
+import '../widgets/notification_sheet.dart';
+import 'customers_debts_screen.dart';
+import 'dashboard_screen.dart';
+import 'einvoice_screen.dart';
+import 'inventory_screen.dart';
+import 'orders_screen.dart';
+import 'pos_screen.dart';
+import 'products_screen.dart';
+import 'reports_screen.dart';
+import 'settings_screen.dart';
+import 'shifts_screen.dart';
+import 'tables_screen.dart';
+
+class HomeShell extends ConsumerStatefulWidget {
+  const HomeShell({super.key});
+
+  @override
+  ConsumerState<HomeShell> createState() => _HomeShellState();
+}
+
+class _NavItem {
+  final String title;
+  final String label;
+  final IconData icon;
+  final IconData selectedIcon;
+  final Widget screen;
+
+  const _NavItem({
+    required this.title,
+    required this.label,
+    required this.icon,
+    required this.selectedIcon,
+    required this.screen,
+  });
+}
+
+class _HomeShellState extends ConsumerState<HomeShell> {
+  StreamSubscription<Map<String, dynamic>>? _paymentSub;
+  StreamSubscription<Map<String, dynamic>>? _orderCreatedSub;
+
+  @override
+  void initState() {
+    super.initState();
+    final socket = ref.read(socketServiceProvider);
+    _paymentSub = socket.onPaymentReceived.listen((payload) async {
+      final speakerOn = ref.read(settingsProvider).speakerEnabled;
+      final amount = asInt(payload['amount']);
+      final code = asStr(payload['orderCode']) ?? '';
+      if (speakerOn) {
+        await ref.read(ttsServiceProvider).speakPayment(payload);
+      }
+      await ref.read(notificationProvider.notifier).notify(
+            'Ting! Nhận chuyển khoản VietQR',
+            'Nhận thành công ${fmtMoney(amount)}${code.isNotEmpty ? ' — Đơn $code' : ''}',
+            type: 'payment',
+          );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.green.shade700,
+            duration: const Duration(seconds: 5),
+            content: Text(
+              'Ting! Nhận thành công ${fmtMoney(amount)}${code.isNotEmpty ? ' — Đơn $code' : ''}',
+            ),
+          ),
+        );
+      }
+    });
+
+    _orderCreatedSub = socket.orderCreatedStream.listen((payload) async {
+      final code = asStr(payload['orderCode']) ?? asStr(payload['code']) ?? '';
+      final tableName = asStr(payload['tableName']) ?? 'Mang về';
+      final staffName = asStr(payload['staffName']) ??
+          asStr(payload['cashierName']) ??
+          asStr(payload['createdByName']) ??
+          'Nhân viên';
+      final total = asInt(payload['total'] ?? payload['amount']);
+      final codeLabel = code.isNotEmpty ? ' #$code' : '';
+      final title = 'Đơn hàng mới$codeLabel ($tableName)';
+      final msg =
+          '$staffName vừa tạo đơn$codeLabel ($tableName)${total > 0 ? ' • ${fmtMoney(total)}' : ''}';
+
+      await ref.read(notificationProvider.notifier).notify(
+            title,
+            msg,
+            type: 'order',
+          );
+
+      final speakerOn = ref.read(settingsProvider).speakerEnabled;
+      if (speakerOn) {
+        final speech = total > 0
+            ? '$staffName vừa tạo đơn $tableName, tổng ${numberToVietnameseWords(total)} đồng'
+            : '$staffName vừa tạo đơn $tableName';
+        await ref.read(ttsServiceProvider).speak(speech);
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.deepOrange.shade700,
+            duration: const Duration(seconds: 4),
+            content: Text(msg),
+          ),
+        );
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _paymentSub?.cancel();
+    _orderCreatedSub?.cancel();
+    super.dispose();
+  }
+
+  void _openExtraScreen(Widget screen, {bool closeDrawer = true}) {
+    if (closeDrawer) Navigator.of(context).pop();
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+  }
+
+  Widget _buildRoleBadge(
+      BuildContext context, bool isManagerOrOwner, String label) {
+    final bg = isManagerOrOwner
+        ? const Color(0xFFFFE5DF)
+        : Colors.teal.shade100;
+    final fg = isManagerOrOwner
+        ? const Color(0xFFB7240E)
+        : Colors.teal.shade900;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          color: fg,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final auth = ref.watch(authProvider);
+    final currentStore = ref.watch(currentStoreProvider);
+    final sync = ref.watch(syncProvider);
+    final settings = ref.watch(settingsProvider);
+    final notif = ref.watch(notificationProvider);
+    final tables = ref.watch(tablesProvider);
+    final tabIndex = ref.watch(homeTabIndexProvider);
+
+    final user = auth.user;
+    final isManagerOrOwner = user?.isManagerOrOwner ?? false;
+    final roleBadgeText = user?.roleBadgeLabel ?? 'Nhân viên';
+
+    final navItems = <_NavItem>[
+      const _NavItem(
+        title: 'Quan Thit • Tổng quan',
+        label: 'Tổng quan',
+        icon: Icons.dashboard_outlined,
+        selectedIcon: Icons.dashboard_rounded,
+        screen: DashboardScreen(),
+      ),
+      const _NavItem(
+        title: 'Sơ đồ Bàn / Phòng',
+        label: 'Sơ đồ bàn',
+        icon: Icons.table_restaurant_outlined,
+        selectedIcon: Icons.table_restaurant_rounded,
+        screen: TablesScreen(),
+      ),
+      const _NavItem(
+        title: 'Bán hàng POS',
+        label: 'Bán hàng',
+        icon: Icons.point_of_sale_outlined,
+        selectedIcon: Icons.point_of_sale_rounded,
+        screen: PosScreen(),
+      ),
+      const _NavItem(
+        title: 'Đơn hàng',
+        label: 'Đơn hàng',
+        icon: Icons.receipt_long_outlined,
+        selectedIcon: Icons.receipt_long_rounded,
+        screen: OrdersScreen(),
+      ),
+      _NavItem(
+        title: 'Thêm • Quản lý',
+        label: 'Thêm',
+        icon: Icons.grid_view_outlined,
+        selectedIcon: Icons.grid_view_rounded,
+        screen: _MoreMenuTab(isManagerOrOwner: isManagerOrOwner),
+      ),
+    ];
+
+    final safeIndex = tabIndex < navItems.length ? tabIndex : 0;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    navItems[safeIndex].title,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                _buildRoleBadge(context, isManagerOrOwner, roleBadgeText),
+              ],
+            ),
+            if (currentStore != null)
+              GestureDetector(
+                onTap: auth.stores.length > 1
+                    ? () => _showStoreSwitcher(context)
+                    : null,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      currentStore.name,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    if (auth.stores.length > 1)
+                      const Icon(Icons.arrow_drop_down, size: 16),
+                  ],
+                ),
+              ),
+          ],
+        ),
+        actions: [
+          // Chuông thông báo + badge số chưa đọc
+          IconButton(
+            tooltip: notif.unreadCount > 0
+                ? 'Thông báo (${notif.unreadCount} chưa đọc)'
+                : 'Thông báo',
+            onPressed: () => NotificationSheet.show(context),
+            icon: Badge(
+              isLabelVisible: notif.unreadCount > 0,
+              backgroundColor: Colors.red.shade600,
+              label: Text(
+                notif.unreadCount > 99 ? '99+' : '${notif.unreadCount}',
+              ),
+              child: const Icon(Icons.notifications_outlined),
+            ),
+          ),
+          // Trạng thái đồng bộ
+          IconButton(
+            tooltip: sync.isOnline
+                ? 'Đang trực tuyến (Nhấn để đồng bộ)'
+                : 'Ngoại tuyến — ${sync.pendingCount} mục chờ đồng bộ',
+            onPressed: sync.isSyncing
+                ? null
+                : () => ref.read(syncProvider.notifier).syncAll(),
+            icon: Badge(
+              isLabelVisible: sync.pendingCount > 0,
+              label: Text('${sync.pendingCount}'),
+              child: sync.isSyncing
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(
+                      sync.isOnline
+                          ? Icons.cloud_done_outlined
+                          : Icons.cloud_off,
+                      color: sync.isOnline
+                          ? Colors.green.shade700
+                          : Colors.orange.shade800,
+                    ),
+            ),
+          ),
+          // Bật/tắt Loa Heo Vàng nhanh
+          IconButton(
+            tooltip: settings.speakerEnabled
+                ? 'Loa Heo Vàng: Đang bật'
+                : 'Loa Heo Vàng: Đang tắt',
+            onPressed: () {
+              ref.read(settingsProvider.notifier).update(
+                    settings.copyWith(speakerEnabled: !settings.speakerEnabled),
+                  );
+            },
+            icon: Icon(
+              settings.speakerEnabled ? Icons.volume_up : Icons.volume_off,
+              color: settings.speakerEnabled
+                  ? Colors.amber.shade800
+                  : Colors.grey,
+            ),
+          ),
+        ],
+      ),
+      drawer: Drawer(
+        child: ListView(
+          padding: EdgeInsets.zero,
+          children: [
+            UserAccountsDrawerHeader(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    Theme.of(context).colorScheme.primary,
+                    Colors.deepOrange.shade500,
+                  ],
+                ),
+              ),
+              accountName: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      user?.name ?? 'Nhân viên',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _buildRoleBadge(context, isManagerOrOwner, roleBadgeText),
+                ],
+              ),
+              accountEmail: Text(
+                'Quan Thit • ${user?.email ?? ''}',
+              ),
+              currentAccountPicture: CircleAvatar(
+                backgroundColor: Colors.white,
+                child: Icon(
+                  isManagerOrOwner
+                      ? Icons.local_fire_department_rounded
+                      : Icons.badge_rounded,
+                  size: 32,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ),
+            ),
+            if (auth.stores.length > 1)
+              ListTile(
+                leading: const Icon(Icons.swap_horiz),
+                title: const Text('Đổi chi nhánh'),
+                subtitle: Text(currentStore?.name ?? ''),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  _showStoreSwitcher(context);
+                },
+              ),
+            if (isManagerOrOwner)
+              ListTile(
+                leading: const Icon(Icons.restaurant_menu_outlined),
+                title: const Text('Sản phẩm & Thực đơn'),
+                onTap: () => _openExtraScreen(
+                  Scaffold(
+                    appBar: AppBar(title: const Text('Sản phẩm & Thực đơn')),
+                    body: const ProductsScreen(),
+                  ),
+                ),
+              ),
+            if (isManagerOrOwner)
+              ListTile(
+                leading: const Icon(Icons.warehouse_outlined),
+                title: const Text('Tồn kho & Kiểm kho'),
+                onTap: () => _openExtraScreen(const InventoryScreen()),
+              ),
+            ListTile(
+              leading: const Icon(Icons.people_outline),
+              title: const Text('Khách hàng & Công nợ'),
+              onTap: () => _openExtraScreen(const CustomersDebtsScreen()),
+            ),
+            ListTile(
+              leading: const Icon(Icons.schedule_outlined),
+              title: const Text('Ca làm việc (Mở / Đóng ca)'),
+              onTap: () => _openExtraScreen(const ShiftsScreen()),
+            ),
+            ListTile(
+              leading: const Icon(Icons.description_outlined),
+              title: const Text('Hóa đơn điện tử (NĐ70)'),
+              onTap: () => _openExtraScreen(const EInvoiceScreen()),
+            ),
+            if (isManagerOrOwner)
+              ListTile(
+                leading: const Icon(Icons.bar_chart_outlined),
+                title: const Text('Báo cáo doanh thu'),
+                onTap: () => _openExtraScreen(
+                  Scaffold(
+                    appBar: AppBar(title: const Text('Báo cáo doanh thu')),
+                    body: const ReportsScreen(),
+                  ),
+                ),
+              ),
+            ListTile(
+              leading: const Icon(Icons.settings_outlined),
+              title: const Text('Cài đặt (Loa Heo Vàng / VietQR / Máy in)'),
+              onTap: () => _openExtraScreen(
+                Scaffold(
+                  appBar: AppBar(title: const Text('Cài đặt Quan Thit')),
+                  body: const SettingsScreen(),
+                ),
+              ),
+            ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.sync),
+              title: const Text('Đồng bộ dữ liệu ngay'),
+              subtitle: Text(
+                sync.pendingCount > 0
+                    ? '${sync.pendingCount} đơn chờ đẩy lên máy chủ'
+                    : (sync.lastSyncAt != null
+                        ? 'Lần cuối: ${fmtDate(sync.lastSyncAt)}'
+                        : 'Sẵn sàng Offline SQLite'),
+              ),
+              onTap: () {
+                Navigator.of(context).pop();
+                ref.read(syncProvider.notifier).syncAll();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.logout, color: Colors.red),
+              title: const Text(
+                'Đăng xuất',
+                style: TextStyle(color: Colors.red),
+              ),
+              onTap: () {
+                Navigator.of(context).pop();
+                ref.read(authProvider.notifier).logout();
+              },
+            ),
+          ],
+        ),
+      ),
+      body: navItems[safeIndex].screen,
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: safeIndex,
+        onDestinationSelected: (i) =>
+            ref.read(homeTabIndexProvider.notifier).state = i,
+        destinations: [
+          NavigationDestination(
+            icon: Icon(navItems[0].icon),
+            selectedIcon: Icon(navItems[0].selectedIcon),
+            label: navItems[0].label,
+          ),
+          NavigationDestination(
+            icon: Badge(
+              isLabelVisible: tables.occupiedCount > 0,
+              label: Text('${tables.occupiedCount}'),
+              child: Icon(navItems[1].icon),
+            ),
+            selectedIcon: Badge(
+              isLabelVisible: tables.occupiedCount > 0,
+              label: Text('${tables.occupiedCount}'),
+              child: Icon(navItems[1].selectedIcon),
+            ),
+            label: navItems[1].label,
+          ),
+          NavigationDestination(
+            icon: Icon(navItems[2].icon),
+            selectedIcon: Icon(navItems[2].selectedIcon),
+            label: navItems[2].label,
+          ),
+          NavigationDestination(
+            icon: Icon(navItems[3].icon),
+            selectedIcon: Icon(navItems[3].selectedIcon),
+            label: navItems[3].label,
+          ),
+          NavigationDestination(
+            icon: Icon(navItems[4].icon),
+            selectedIcon: Icon(navItems[4].selectedIcon),
+            label: navItems[4].label,
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showStoreSwitcher(BuildContext context) {
+    final stores = ref.read(authProvider).stores;
+    final currentId = ref.read(selectedStoreIdProvider);
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (_) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(
+              title: Text(
+                'Chọn chi nhánh Quan Thit',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+            ...stores.map(
+              (s) => ListTile(
+                leading: const Icon(Icons.store),
+                title: Text(s.name),
+                subtitle: s.address != null ? Text(s.address!) : null,
+                trailing: s.id == currentId
+                    ? const Icon(Icons.check_circle, color: Colors.green)
+                    : null,
+                onTap: () async {
+                  await ref.read(authProvider.notifier).switchStore(s.id);
+                  if (context.mounted) Navigator.of(context).pop();
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Tab "Thêm" của Quan Thit, phân quyền gọn gàng theo OWNER vs CASHIER.
+class _MoreMenuTab extends ConsumerWidget {
+  const _MoreMenuTab({required this.isManagerOrOwner});
+  final bool isManagerOrOwner;
+
+  void _push(BuildContext context, Widget screen) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final user = ref.watch(authProvider).user;
+    final cs = Theme.of(context).colorScheme;
+
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        Card(
+          child: ListTile(
+            leading: CircleAvatar(
+              backgroundColor: cs.primary.withOpacity(0.14),
+              child: Icon(
+                isManagerOrOwner
+                    ? Icons.admin_panel_settings_rounded
+                    : Icons.badge_rounded,
+                color: cs.primary,
+              ),
+            ),
+            title: Text(
+              user?.name ?? 'Nhân viên Quan Thit',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            subtitle: Text('${user?.roleBadgeLabel ?? ''} • ${user?.email ?? ''}'),
+          ),
+        ),
+        const SizedBox(height: 12),
+        const Padding(
+          padding: EdgeInsets.only(left: 4, bottom: 8),
+          child: Text(
+            'Nghiệp vụ quản lý',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+          ),
+        ),
+        Card(
+          child: Column(
+            children: [
+              if (isManagerOrOwner) ...[
+                ListTile(
+                  leading: Icon(Icons.restaurant_menu_outlined, color: cs.primary),
+                  title: const Text('Sản phẩm & Thực đơn'),
+                  subtitle: const Text('Quản lý món ăn, giá bán, món tính giờ'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _push(
+                    context,
+                    Scaffold(
+                      appBar: AppBar(title: const Text('Sản phẩm & Thực đơn')),
+                      body: const ProductsScreen(),
+                    ),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(Icons.warehouse_outlined, color: Colors.orange.shade800),
+                  title: const Text('Tồn kho & Kiểm kho'),
+                  subtitle: const Text('Nhập kho, xuất kho, điều chỉnh tồn'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _push(context, const InventoryScreen()),
+                ),
+                const Divider(height: 1),
+              ],
+              ListTile(
+                leading: Icon(Icons.people_outline, color: Colors.blue.shade700),
+                title: const Text('Khách hàng & Công nợ'),
+                subtitle: const Text('Tích điểm thành viên & thu/trả công nợ'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _push(context, const CustomersDebtsScreen()),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: Icon(Icons.schedule_outlined, color: Colors.teal.shade700),
+                title: const Text('Ca làm việc (Mở / Đóng ca)'),
+                subtitle: const Text('Kiểm đếm tiền mặt đầu ca và kết ca'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _push(context, const ShiftsScreen()),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: Icon(Icons.description_outlined, color: Colors.indigo.shade700),
+                title: const Text('Hóa đơn điện tử & Chữ ký số (NĐ70)'),
+                subtitle: const Text('MobiFone, Cyber Lotus, XCyber, VNPT, Viettel'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _push(context, const EInvoiceScreen()),
+              ),
+              if (isManagerOrOwner) ...[
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(Icons.bar_chart_outlined, color: Colors.purple.shade700),
+                  title: const Text('Báo cáo doanh thu'),
+                  subtitle: const Text('Biểu đồ doanh thu, lợi nhuận & món bán chạy'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _push(
+                    context,
+                    Scaffold(
+                      appBar: AppBar(title: const Text('Báo cáo doanh thu')),
+                      body: const ReportsScreen(),
+                    ),
+                  ),
+                ),
+              ],
+              const Divider(height: 1),
+              ListTile(
+                leading: Icon(Icons.settings_outlined, color: Colors.grey.shade800),
+                title: const Text('Cài đặt hệ thống'),
+                subtitle: const Text('Loa Heo Vàng, MB Bank VietQR, Máy in Bluetooth'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _push(
+                  context,
+                  Scaffold(
+                    appBar: AppBar(title: const Text('Cài đặt Quan Thit')),
+                    body: const SettingsScreen(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: () => ref.read(authProvider.notifier).logout(),
+          icon: const Icon(Icons.logout, color: Colors.red),
+          label: const Text(
+            'Đăng xuất tài khoản',
+            style: TextStyle(color: Colors.red),
+          ),
+        ),
+      ],
+    );
+  }
+}

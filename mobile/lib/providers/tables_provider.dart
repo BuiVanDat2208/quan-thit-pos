@@ -1,0 +1,384 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
+import '../core/settings.dart';
+import '../models/models.dart';
+import 'app_providers.dart';
+import 'notification_provider.dart';
+
+class TablesState {
+  final bool loading;
+  final List<DiningTable> tables;
+  final String selectedArea;
+  final int tick;
+
+  const TablesState({
+    this.loading = false,
+    this.tables = const [],
+    this.selectedArea = 'Tất cả',
+    this.tick = 0,
+  });
+
+  List<DiningTable> get filteredTables {
+    if (selectedArea == 'Tất cả') return tables;
+    return tables.where((t) => t.area == selectedArea).toList();
+  }
+
+  int get occupiedCount => tables.where((t) => t.isOccupied).length;
+
+  int get totalProvisionalRevenue =>
+      tables.where((t) => t.isOccupied).fold<int>(0, (s, t) => s + t.provisionalTotal);
+
+  DiningTable? findById(String id) {
+    for (final t in tables) {
+      if (t.id == id) return t;
+    }
+    return null;
+  }
+
+  DiningTable? findByName(String name) {
+    for (final t in tables) {
+      if (t.name == name) return t;
+    }
+    return null;
+  }
+
+  TablesState copyWith({
+    bool? loading,
+    List<DiningTable>? tables,
+    String? selectedArea,
+    int? tick,
+  }) =>
+      TablesState(
+        loading: loading ?? this.loading,
+        tables: tables ?? this.tables,
+        selectedArea: selectedArea ?? this.selectedArea,
+        tick: tick ?? this.tick,
+      );
+}
+
+class TablesNotifier extends StateNotifier<TablesState> {
+  TablesNotifier(this._ref) : super(const TablesState()) {
+    load();
+  }
+
+  final Ref _ref;
+  static const _uuid = Uuid();
+
+  Future<void> load() async {
+    state = state.copyWith(loading: true);
+    final db = _ref.read(localDbProvider);
+    await db.seedTablesIfEmpty();
+    final list = await db.getTables();
+    state = state.copyWith(loading: false, tables: list);
+  }
+
+  void selectArea(String area) {
+    state = state.copyWith(selectedArea: area);
+  }
+
+  /// Cập nhật bộ đếm phút cho các phòng VIP tính giờ.
+  void refreshTick() {
+    state = state.copyWith(tick: state.tick + 1);
+  }
+
+  Future<void> _persistAndSync(DiningTable updated) async {
+    final db = _ref.read(localDbProvider);
+    await db.upsertTable(updated);
+    final next = state.tables
+        .map((t) => t.id == updated.id ? updated : t)
+        .toList();
+    state = state.copyWith(tables: next);
+
+    // Đồng bộ ngầm lên server khi trực tuyến (không chặn thao tác offline)
+    if (!_ref.read(settingsProvider).standaloneMode) {
+      try {
+        await _ref.read(apiClientProvider).patch('/tables/${updated.id}', {
+          'status': updated.status,
+          'guestCount': updated.guestCount,
+          'discount': updated.discount,
+          'note': updated.note,
+          'items': updated.items.map((e) => e.toJson()).toList(),
+        });
+      } catch (_) {
+        // Server có thể chưa bật endpoint /tables hoặc đang offline -> giữ SQLite
+      }
+    }
+  }
+
+  /// Lưu giỏ hàng vào bàn (tự mở bàn nếu bàn đang trống).
+  Future<DiningTable?> saveTableOrder({
+    required String tableId,
+    required List<TableOrderItem> items,
+    int discount = 0,
+    String note = '',
+    Customer? customer,
+    int? guestCount,
+    bool sendToKitchen = false,
+  }) async {
+    final existing = state.findById(tableId);
+    if (existing == null) return null;
+
+    final now = DateTime.now();
+    final finalItems = sendToKitchen
+        ? items.map((e) => e.copyWith(sentToKitchen: true)).toList()
+        : items;
+
+    final hasContent = finalItems.isNotEmpty || existing.isTimedRoom;
+    final updated = existing.copyWith(
+      status: hasContent ? 'OCCUPIED' : 'EMPTY',
+      guestCount: guestCount ?? (existing.guestCount > 0 ? existing.guestCount : 2),
+      startedAt: existing.startedAt ?? now,
+      clearStartedAt: !hasContent,
+      items: finalItems,
+      discount: discount,
+      note: note,
+      customer: customer,
+      clearCustomer: customer == null,
+      updatedAt: now,
+    );
+
+    await _persistAndSync(updated);
+    await _ref.read(notificationProvider.notifier).notify(
+          sendToKitchen
+              ? 'Đã gửi bếp — ${updated.name}'
+              : 'Đã lưu đơn bàn — ${updated.name}',
+          '${updated.totalItemCount} món • Tạm tính ${updated.provisionalTotal} đ',
+          type: 'order',
+        );
+    return updated;
+  }
+
+  /// Mở phòng VIP tính giờ ngay (kể cả chưa gọi món).
+  Future<DiningTable?> openTimedRoom(String tableId, {int guestCount = 4}) async {
+    final existing = state.findById(tableId);
+    if (existing == null) return null;
+    final now = DateTime.now();
+    final updated = existing.copyWith(
+      status: 'OCCUPIED',
+      guestCount: guestCount,
+      startedAt: existing.startedAt ?? now,
+      updatedAt: now,
+    );
+    await _persistAndSync(updated);
+    await _ref.read(notificationProvider.notifier).notify(
+          'Mở phòng tính giờ — ${updated.name}',
+          'Bắt đầu tính giờ (${updated.hourlyRate}đ/giờ • làm tròn ${updated.roundingMinutes}p)',
+          type: 'order',
+        );
+    return updated;
+  }
+
+  /// Đổi khối làm tròn phút (15 / 30 / 60 phút) cho phòng VIP.
+  Future<void> updateTimedRounding(String tableId, int roundingMinutes) async {
+    final existing = state.findById(tableId);
+    if (existing == null) return;
+    final updated = existing.copyWith(
+      roundingMinutes: roundingMinutes,
+      updatedAt: DateTime.now(),
+    );
+    await _persistAndSync(updated);
+  }
+
+  /// Gửi các món chưa chế biến xuống bếp.
+  Future<List<TableOrderItem>> sendToKitchen(String tableId) async {
+    final existing = state.findById(tableId);
+    if (existing == null) return const [];
+    final unsent = existing.items.where((e) => !e.sentToKitchen).toList();
+    final toPrint = unsent.isNotEmpty ? unsent : existing.items;
+    final updated = existing.copyWith(
+      items: existing.items.map((e) => e.copyWith(sentToKitchen: true)).toList(),
+      updatedAt: DateTime.now(),
+    );
+    await _persistAndSync(updated);
+    await _ref.read(notificationProvider.notifier).notify(
+          'Gửi bếp — ${existing.name}',
+          'Đã gửi ${toPrint.fold<int>(0, (s, e) => s + e.qty)} phần món xuống bếp',
+          type: 'order',
+        );
+    return toPrint;
+  }
+
+  /// Chuyển toàn bộ món & giờ ngồi sang bàn trống khác.
+  Future<bool> transferTable(String fromTableId, String toTableId) async {
+    if (fromTableId == toTableId) return false;
+    final from = state.findById(fromTableId);
+    final to = state.findById(toTableId);
+    if (from == null || to == null || !from.isOccupied || to.isOccupied) {
+      return false;
+    }
+
+    final now = DateTime.now();
+    final updatedTo = to.copyWith(
+      status: 'OCCUPIED',
+      guestCount: from.guestCount,
+      startedAt: from.startedAt ?? now,
+      items: from.items,
+      discount: from.discount,
+      note: from.note,
+      customer: from.customer,
+      clearCustomer: from.customer == null,
+      updatedAt: now,
+    );
+    final updatedFrom = from.copyWith(
+      status: 'EMPTY',
+      guestCount: 0,
+      clearStartedAt: true,
+      items: const [],
+      discount: 0,
+      note: '',
+      clearCustomer: true,
+      updatedAt: now,
+    );
+
+    await _persistAndSync(updatedTo);
+    await _persistAndSync(updatedFrom);
+    await _ref.read(notificationProvider.notifier).notify(
+          'Chuyển bàn thành công',
+          'Đã chuyển ${from.name} → ${to.name}',
+          type: 'order',
+        );
+    return true;
+  }
+
+  /// Gộp bàn nguồn vào bàn đích.
+  Future<bool> mergeTables(String sourceTableId, String targetTableId) async {
+    if (sourceTableId == targetTableId) return false;
+    final src = state.findById(sourceTableId);
+    final dst = state.findById(targetTableId);
+    if (src == null || dst == null || !src.isOccupied) return false;
+
+    final now = DateTime.now();
+    final mergedItems = [...dst.items];
+    for (final sItem in src.items) {
+      final idx = mergedItems.indexWhere(
+        (m) =>
+            m.product.id == sItem.product.id &&
+            m.note == sItem.note &&
+            m.modifiers.length == sItem.modifiers.length &&
+            m.modifiers.every((mod) => sItem.modifiers.contains(mod)),
+      );
+      if (idx >= 0 && !sItem.isTimed) {
+        mergedItems[idx] = mergedItems[idx].copyWith(
+          qty: mergedItems[idx].qty + sItem.qty,
+        );
+      } else {
+        mergedItems.add(sItem.copyWith(lineId: _uuid.v4()));
+      }
+    }
+
+    final mergedNote = [dst.note, src.note]
+        .where((s) => s.trim().isNotEmpty)
+        .join(' | ');
+
+    final updatedDst = dst.copyWith(
+      status: 'OCCUPIED',
+      guestCount: dst.guestCount + src.guestCount,
+      startedAt: dst.startedAt ?? src.startedAt ?? now,
+      items: mergedItems,
+      discount: dst.discount + src.discount,
+      note: mergedNote,
+      customer: dst.customer ?? src.customer,
+      updatedAt: now,
+    );
+    final updatedSrc = src.copyWith(
+      status: 'EMPTY',
+      guestCount: 0,
+      clearStartedAt: true,
+      items: const [],
+      discount: 0,
+      note: '',
+      clearCustomer: true,
+      updatedAt: now,
+    );
+
+    await _persistAndSync(updatedDst);
+    await _persistAndSync(updatedSrc);
+    await _ref.read(notificationProvider.notifier).notify(
+          'Gộp bàn thành công',
+          'Đã gộp ${src.name} vào ${dst.name}',
+          type: 'order',
+        );
+    return true;
+  }
+
+  /// Tách các món đã chọn từ bàn nguồn sang bàn đích (hoặc trả về danh sách món đã tách để chia bill thanh toán).
+  Future<List<TableOrderItem>> splitTable({
+    required String sourceTableId,
+    String? targetTableId,
+    required Map<String, int> splitQuantities,
+  }) async {
+    final src = state.findById(sourceTableId);
+    if (src == null || !src.isOccupied) return const [];
+
+    final remaining = <TableOrderItem>[];
+    final moved = <TableOrderItem>[];
+
+    for (final item in src.items) {
+      final moveQty = (splitQuantities[item.lineId] ?? 0).clamp(0, item.qty);
+      if (moveQty > 0) {
+        moved.add(item.copyWith(lineId: _uuid.v4(), qty: moveQty));
+      }
+      final leftQty = item.qty - moveQty;
+      if (leftQty > 0) {
+        remaining.add(item.copyWith(qty: leftQty));
+      }
+    }
+
+    if (moved.isEmpty) return const [];
+    final now = DateTime.now();
+
+    final srcStillOccupied = remaining.isNotEmpty || src.isTimedRoom;
+    final updatedSrc = src.copyWith(
+      status: srcStillOccupied ? 'OCCUPIED' : 'EMPTY',
+      guestCount: srcStillOccupied ? src.guestCount : 0,
+      clearStartedAt: !srcStillOccupied,
+      items: remaining,
+      discount: srcStillOccupied ? src.discount : 0,
+      note: srcStillOccupied ? src.note : '',
+      clearCustomer: !srcStillOccupied,
+      updatedAt: now,
+    );
+    await _persistAndSync(updatedSrc);
+
+    if (targetTableId != null) {
+      final dst = state.findById(targetTableId);
+      if (dst != null) {
+        final updatedDst = dst.copyWith(
+          status: 'OCCUPIED',
+          guestCount: dst.guestCount > 0 ? dst.guestCount : 2,
+          startedAt: dst.startedAt ?? now,
+          items: [...dst.items, ...moved],
+          updatedAt: now,
+        );
+        await _persistAndSync(updatedDst);
+        await _ref.read(notificationProvider.notifier).notify(
+              'Tách bàn thành công',
+              'Đã tách ${moved.fold<int>(0, (s, e) => s + e.qty)} món từ ${src.name} sang ${dst.name}',
+              type: 'order',
+            );
+      }
+    }
+    return moved;
+  }
+
+  /// Trả bàn về trạng thái trống sau khi thanh toán.
+  Future<void> clearTable(String tableId) async {
+    final existing = state.findById(tableId);
+    if (existing == null) return;
+    final cleared = existing.copyWith(
+      status: 'EMPTY',
+      guestCount: 0,
+      clearStartedAt: true,
+      items: const [],
+      discount: 0,
+      note: '',
+      clearCustomer: true,
+      updatedAt: DateTime.now(),
+    );
+    await _persistAndSync(cleared);
+  }
+}
+
+final tablesProvider = StateNotifierProvider<TablesNotifier, TablesState>(
+  (ref) => TablesNotifier(ref),
+);

@@ -1,0 +1,33 @@
+# Systemd unit cho Quan Thit POS Backend (triển khai trực tiếp trên Ubuntu VPS không dùng Docker).
+# Cài đặt:
+#   sudo cp mseller-backend.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now mseller-backend
+
+[Unit]
+Description=Quan Thit POS NestJS Backend API & Socket.IO Server
+After=network.target postgresql.service redis-server.service
+Wants=postgresql.service redis-server.service
+
+[Service]
+Type=simple
+User=mseller
+Group=mseller
+WorkingDirectory=/opt/mseller/backend
+EnvironmentFile=/opt/mseller/backend/.env
+Environment=NODE_ENV=production
+ExecStartPre=/usr/bin/npx prisma migrate deploy
+ExecStart=/usr/bin/node /opt/mseller/backend/dist/main.js
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mseller-backend
+
+# Giới hạn & bảo mật cơ bản
+NoNewPrivileges=true
+PrivateTmp=true
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

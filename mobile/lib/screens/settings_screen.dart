@@ -1,0 +1,585 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import '../core/settings.dart';
+import '../core/utils.dart';
+import '../core/vietqr_local.dart';
+import '../providers/app_providers.dart';
+import '../providers/einvoice_provider.dart';
+import '../providers/notification_provider.dart';
+import '../widgets/server_config_dialog.dart';
+import 'einvoice_screen.dart';
+
+class SettingsScreen extends ConsumerStatefulWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends ConsumerState<SettingsScreen> {
+  bool _scanning = false;
+  bool _printerBusy = false;
+  List<BluetoothInfo> _devices = [];
+
+  Future<void> _scanPrinters() async {
+    setState(() => _scanning = true);
+    try {
+      final list = await ref.read(printerServiceProvider).getPairedDevices();
+      setState(() => _devices = list);
+      if (list.isEmpty && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Không tìm thấy thiết bị Bluetooth đã ghép nối'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lỗi quét Bluetooth: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _scanning = false);
+    }
+  }
+
+  Future<void> _connectPrinter(BluetoothInfo device) async {
+    setState(() => _printerBusy = true);
+    final ok = await ref.read(printerServiceProvider).connect(device.macAdress);
+    if (ok) {
+      final cur = ref.read(settingsProvider);
+      await ref.read(settingsProvider.notifier).update(
+            cur.copyWith(
+              printerMac: device.macAdress,
+              printerName: device.name,
+            ),
+          );
+    }
+    if (mounted) {
+      setState(() => _printerBusy = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? 'Đã kết nối máy in: ${device.name}'
+                : 'Không kết nối được ${device.name}',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _testPrint() async {
+    final s = ref.read(settingsProvider);
+    setState(() => _printerBusy = true);
+    final ok = await ref.read(printerServiceProvider).printTest(
+          paper80: s.paper80,
+          macAddress: s.printerMac,
+        );
+    if (mounted) {
+      setState(() => _printerBusy = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok ? 'Đã in thử thành công' : 'In thử thất bại — kiểm tra máy in',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _showStaticQrStandee() async {
+    final s = ref.read(settingsProvider);
+    final staticQr = buildStaticVietQr(
+      bankBin: s.bankBin,
+      bankName: s.bankName,
+      accountNo: s.accountNo,
+      accountName: s.accountName,
+    );
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text(
+          'Mã QR Tĩnh tại quầy • Quan Thit',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: Theme.of(context).colorScheme.primary,
+                  width: 1.5,
+                ),
+              ),
+              child: QrImageView(
+                data: staticQr.qrString,
+                version: QrVersions.auto,
+                size: 220,
+                backgroundColor: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '${s.bankName} (${s.bankBin})',
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              'STK: ${s.accountNo}',
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 16,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+            ),
+            Text(
+              s.accountName,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Chuẩn EMVCo NAPAS 247 (Tĩnh) — Khách quét và nhập số tiền bất kỳ.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: Colors.black54),
+            ),
+          ],
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Đóng'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _editVietQrAccount() async {
+    final s = ref.read(settingsProvider);
+    final binCtrl = TextEditingController(text: s.bankBin);
+    final bankNameCtrl = TextEditingController(text: s.bankName);
+    final accNoCtrl = TextEditingController(text: s.accountNo);
+    final accNameCtrl = TextEditingController(text: s.accountName);
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Tài khoản VietQR nhận tiền'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: bankNameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Tên ngân hàng (VD: MB Bank)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: binCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Mã BIN ngân hàng (VD: 970422)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: accNoCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Số tài khoản',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: accNameCtrl,
+                textCapitalization: TextCapitalization.characters,
+                decoration: const InputDecoration(
+                  labelText: 'Tên chủ tài khoản (không dấu)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              binCtrl.text = defaultBankBin;
+              bankNameCtrl.text = defaultBankName;
+              accNoCtrl.text = defaultAccountNo;
+              accNameCtrl.text = defaultAccountName;
+            },
+            child: const Text('Mặc định MB'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+
+    if (ok == true) {
+      final newBin =
+          binCtrl.text.trim().isEmpty ? defaultBankBin : binCtrl.text.trim();
+      final newBankName = bankNameCtrl.text.trim().isEmpty
+          ? defaultBankName
+          : bankNameCtrl.text.trim();
+      final newAccNo = accNoCtrl.text.trim().isEmpty
+          ? defaultAccountNo
+          : accNoCtrl.text.trim();
+      final newAccName = accNameCtrl.text.trim().isEmpty
+          ? defaultAccountName
+          : accNameCtrl.text.trim().toUpperCase();
+
+      await ref.read(settingsProvider.notifier).update(
+            s.copyWith(
+              bankBin: newBin,
+              bankName: newBankName,
+              accountNo: newAccNo,
+              accountName: newAccName,
+            ),
+          );
+      await ref.read(notificationProvider.notifier).notify(
+            'Đã cập nhật tài khoản VietQR',
+            '$newBankName ($newBin) • $newAccNo — $newAccName',
+            type: 'info',
+          );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Đã lưu tài khoản VietQR nhận tiền')),
+        );
+      }
+    }
+
+    binCtrl.dispose();
+    bankNameCtrl.dispose();
+    accNoCtrl.dispose();
+    accNameCtrl.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = ref.watch(settingsProvider);
+    final sync = ref.watch(syncProvider);
+    final auth = ref.watch(authProvider);
+    final einv = ref.watch(einvoiceProvider);
+    final cs = Theme.of(context).colorScheme;
+
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        // 1. Loa Heo Vàng (Loa báo tiền tự động TTS vi-VN)
+        Card(
+          child: Column(
+            children: [
+              Container(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                decoration: BoxDecoration(
+                  color: Colors.amber.shade50,
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(14),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      backgroundColor: Colors.amber.shade700,
+                      child: const Icon(
+                        Icons.savings_rounded,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Loa Heo Vàng — Báo tiền tự động',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
+                            ),
+                          ),
+                          Text(
+                            'Đọc rõ: "Ting! Nhận thành công ... đồng" (vi-VN)',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              SwitchListTile(
+                secondary: Icon(
+                  settings.speakerEnabled ? Icons.volume_up : Icons.volume_off,
+                  color: settings.speakerEnabled ? Colors.amber.shade800 : null,
+                ),
+                title: const Text('Bật Loa Heo Vàng khi nhận VietQR'),
+                subtitle: const Text(
+                  'Hỗ trợ cả khi mở app (Socket.IO) và chạy nền (FCM)',
+                ),
+                value: settings.speakerEnabled,
+                onChanged: (v) {
+                  ref
+                      .read(settingsProvider.notifier)
+                      .update(settings.copyWith(speakerEnabled: v));
+                },
+              ),
+              const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Thử giọng đọc Loa Heo Vàng:',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [50000, 150000, 500000, 1250000].map((amt) {
+                        return ActionChip(
+                          avatar: const Icon(Icons.campaign_outlined, size: 16),
+                          label: Text(fmtMoney(amt)),
+                          onPressed: () {
+                            ref.read(ttsServiceProvider).speakAmount(amt);
+                          },
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // 2. Tài khoản VietQR nhận tiền (MB Bank mặc định)
+        Card(
+          child: Column(
+            children: [
+              ListTile(
+                leading: Icon(Icons.qr_code_2, color: cs.primary),
+                title: const Text(
+                  'Tài khoản VietQR nhận tiền (MB Bank)',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  '${settings.bankName} (${settings.bankBin})\n'
+                  'STK: ${settings.accountNo} • ${settings.accountName}',
+                ),
+                isThreeLine: true,
+                trailing: const Icon(Icons.edit_outlined),
+                onTap: _editVietQrAccount,
+              ),
+              const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _showStaticQrStandee,
+                        icon: const Icon(Icons.qr_code_scanner, size: 18),
+                        label: const Text('Xem QR Tĩnh tại quầy'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        onPressed: _editVietQrAccount,
+                        icon: const Icon(Icons.account_balance, size: 18),
+                        label: const Text('Đổi tài khoản'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // 3. Hóa đơn điện tử (Nghị định 70)
+        Card(
+          child: ListTile(
+            leading: Icon(Icons.description_outlined, color: cs.primary),
+            title: const Text('Hóa đơn điện tử & Chữ ký số (NĐ70)'),
+            subtitle: Text(
+              '${eInvoiceProviderLabel(einv.config.provider)} • MST: ${einv.config.taxCode} • '
+              '${einv.config.autoIssue ? 'Tự động xuất' : 'Xuất thủ công'}',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const EInvoiceScreen()),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // 4. Máy chủ On-Prem / Cloud
+        Card(
+          child: ListTile(
+            leading: Icon(
+              settings.standaloneMode
+                  ? Icons.offline_bolt
+                  : (settings.mode == DeployMode.onprem
+                      ? Icons.lan
+                      : Icons.cloud),
+            ),
+            title: const Text('Máy chủ kết nối'),
+            subtitle: Text(
+              settings.standaloneMode
+                  ? 'Chế độ Độc lập (Offline — không cần máy chủ)'
+                  : '${settings.mode == DeployMode.onprem ? 'On-Prem LAN' : 'Cloud'} • ${settings.serverUrl}',
+            ),
+            trailing: const Icon(Icons.edit_outlined),
+            onTap: () => ServerConfigDialog.show(context),
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // 5. Máy in nhiệt Bluetooth
+        Card(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.print),
+                title: const Text('Máy in hóa đơn & phiếu bếp Bluetooth'),
+                subtitle: Text(
+                  settings.printerName != null
+                      ? '${settings.printerName} (${settings.printerMac})'
+                      : 'Chưa chọn máy in',
+                ),
+                trailing: _scanning
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : TextButton.icon(
+                        onPressed: _scanPrinters,
+                        icon: const Icon(Icons.bluetooth_searching),
+                        label: const Text('Tìm máy in'),
+                      ),
+              ),
+              if (_devices.isNotEmpty)
+                ..._devices.map(
+                  (d) => ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.bluetooth),
+                    title: Text(d.name),
+                    subtitle: Text(d.macAdress),
+                    trailing: FilledButton.tonal(
+                      onPressed: _printerBusy ? null : () => _connectPrinter(d),
+                      child: const Text('Kết nối'),
+                    ),
+                  ),
+                ),
+              const Divider(height: 1),
+              SwitchListTile(
+                title: const Text('Khổ giấy 80mm (tắt = 58mm)'),
+                value: settings.paper80,
+                onChanged: (v) {
+                  ref
+                      .read(settingsProvider.notifier)
+                      .update(settings.copyWith(paper80: v));
+                },
+              ),
+              SwitchListTile(
+                title: const Text('Tự động in sau khi thanh toán'),
+                value: settings.autoPrint,
+                onChanged: (v) {
+                  ref
+                      .read(settingsProvider.notifier)
+                      .update(settings.copyWith(autoPrint: v));
+                },
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: OutlinedButton.icon(
+                  onPressed: (_printerBusy || settings.printerMac == null)
+                      ? null
+                      : _testPrint,
+                  icon: const Icon(Icons.receipt),
+                  label: const Text('In thử hóa đơn Quan Thit'),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // 6. Đồng bộ dữ liệu Offline
+        Card(
+          child: ListTile(
+            leading: Icon(
+              sync.isOnline ? Icons.sync : Icons.cloud_off,
+              color: sync.isOnline ? Colors.green : Colors.orange,
+            ),
+            title: const Text('Đồng bộ dữ liệu Offline (SQLite)'),
+            subtitle: Text(
+              'Chờ đẩy: ${sync.pendingCount} • '
+              '${sync.lastSyncAt != null ? 'Lần cuối: ${fmtDate(sync.lastSyncAt)}' : 'Chưa đồng bộ'}',
+            ),
+            trailing: FilledButton.tonal(
+              onPressed: sync.isSyncing
+                  ? null
+                  : () => ref.read(syncProvider.notifier).syncAll(),
+              child: sync.isSyncing
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('Đồng bộ'),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // 7. Tài khoản & Đăng xuất
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.logout, color: Colors.red),
+            title: const Text('Đăng xuất', style: TextStyle(color: Colors.red)),
+            subtitle: Text(
+              '${auth.user?.name ?? ''} • ${auth.user?.email ?? ''}',
+            ),
+            onTap: () => ref.read(authProvider.notifier).logout(),
+          ),
+        ),
+      ],
+    );
+  }
+}

@@ -1,0 +1,18 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!-- Gợi ý mDNS: chép vào /etc/avahi/services/ để quảng bá dịch vụ Quan Thit POS trong LAN.
+     Đặt hostname máy chủ là "mseller" (hostnamectl set-hostname mseller) để truy cập https://mseller.local -->
+<service-group>
+  <name replace-wildcards="yes">Quan Thit POS trên %h</name>
+  <service>
+    <type>_https._tcp</type>
+    <port>443</port>
+    <txt-record>path=/</txt-record>
+    <txt-record>api=/api/v1</txt-record>
+  </service>
+  <service>
+    <type>_mseller._tcp</type>
+    <port>443</port>
+    <txt-record>api=/api/v1</txt-record>
+  </service>
+</service-group>

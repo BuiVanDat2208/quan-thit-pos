@@ -1,0 +1,2677 @@
+import type { AxiosRequestConfig, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
+import { money } from './format';
+import { broadcastLocalEvent } from './realtimeBus';
+
+const STORAGE_KEY = 'quanthit-local-db-v2';
+
+export const DEFAULT_BANK_ACCOUNT = {
+  id: 'bank-mb-default',
+  bankBin: '970422',
+  bankName: 'MB Bank',
+  accountNo: '6522082003',
+  accountName: 'BUI VAN DAT',
+  provider: 'SEPAY' as const,
+  isDefault: true,
+};
+
+export const BANK_NAMES: Record<string, string> = {
+  '970422': 'MB Bank',
+  '970436': 'Vietcombank',
+  '970407': 'Techcombank',
+  '970415': 'VietinBank',
+  '970418': 'BIDV',
+  '970416': 'ACB',
+  '970432': 'VPBank',
+  '970423': 'TPBank',
+  '970405': 'Agribank',
+  '970403': 'Sacombank',
+  '970441': 'VIB',
+  '970437': 'HDBank',
+};
+
+export function buildVietQrUrl(
+  bankBin: string,
+  accountNo: string,
+  accountName: string,
+  amount: number,
+  content: string,
+): string {
+  const amt = Math.max(0, Math.round(Number(amount || 0)));
+  return `https://img.vietqr.io/image/${bankBin}-${accountNo}-compact2.png?amount=${amt}&addInfo=${encodeURIComponent(content)}&accountName=${encodeURIComponent(accountName)}`;
+}
+
+export function buildStaticVietQrUrl(
+  bankBin: string,
+  accountNo: string,
+  accountName: string,
+): string {
+  return `https://img.vietqr.io/image/${bankBin}-${accountNo}-compact2.png?accountName=${encodeURIComponent(accountName)}`;
+}
+
+export interface ProductModifier {
+  id: string;
+  name: string;
+  price: number;
+  group?: string;
+}
+
+export interface SelectedModifier {
+  name: string;
+  price: number;
+}
+
+export interface LocalStore {
+  id: string;
+  name: string;
+  address?: string;
+  phone?: string;
+}
+
+export interface LocalUser {
+  id: string;
+  name: string;
+  email: string;
+  phone?: string;
+  role: 'OWNER' | 'MANAGER' | 'CASHIER';
+  storeIds: string[];
+  tenantId: string;
+  active: boolean;
+}
+
+export interface LocalCategory {
+  id: string;
+  name: string;
+  description?: string;
+  sortOrder: number;
+}
+
+export interface LocalProduct {
+  id: string;
+  sku: string;
+  barcode: string;
+  name: string;
+  unit: string;
+  price: number;
+  cost: number;
+  trackStock: boolean;
+  categoryId: string;
+  imageUrl?: string;
+  modifiers?: ProductModifier[];
+  isTimed?: boolean;
+  roundMinutes?: number;
+}
+
+interface LocalInventory {
+  id: string;
+  storeId: string;
+  productId: string;
+  qty: number;
+}
+
+interface LocalCustomer {
+  id: string;
+  name: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  points: number;
+  debt: number;
+}
+
+interface LocalSupplier {
+  id: string;
+  name: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  taxCode?: string;
+  debt: number;
+}
+
+interface LocalPromotion {
+  id: string;
+  name: string;
+  code?: string;
+  type: 'PERCENT' | 'AMOUNT' | 'BUY_X_GET_Y';
+  value?: number;
+  conditions?: Record<string, unknown>;
+  active: boolean;
+  startAt?: string;
+  endAt?: string;
+}
+
+export interface LocalOrderItem {
+  id: string;
+  productId: string;
+  qty: number;
+  price: number;
+  discount: number;
+  name: string;
+  modifiers?: SelectedModifier[];
+  note?: string;
+  isTimed?: boolean;
+  startedAt?: string;
+  durationMinutes?: number;
+  roundMinutes?: number;
+  sentToKitchen?: boolean;
+  product?: { name: string };
+}
+
+interface LocalPayment {
+  id: string;
+  method: string;
+  amount: number;
+  status: string;
+  createdAt: string;
+}
+
+export interface LocalOrder {
+  id: string;
+  clientId?: string;
+  code: string;
+  storeId: string;
+  customerId?: string | null;
+  customer?: { id: string; name: string; phone?: string } | null;
+  user?: { id: string; name: string; email: string };
+  tableId?: string | null;
+  tableName?: string;
+  createdByName?: string;
+  createdByRole?: string;
+  status: 'DRAFT' | 'PENDING_PAYMENT' | 'PAID' | 'CANCELLED' | 'REFUNDED';
+  subtotal: number;
+  discount: number;
+  total: number;
+  paid: number;
+  debt: number;
+  note?: string;
+  kitchenSentAt?: string;
+  items: LocalOrderItem[];
+  payments: LocalPayment[];
+  createdAt: string;
+}
+
+export interface LocalDiningTable {
+  id: string;
+  storeId: string;
+  name: string;
+  area: string;
+  seats: number;
+  isTimedRoom?: boolean;
+  hourlyRate?: number;
+  roundMinutes?: number;
+  activeOrderId?: string | null;
+  occupiedSince?: string | null;
+}
+
+export type EInvoiceProvider = 'MOBIFONE' | 'CYBERLOTUS' | 'XCYBER' | 'VNPT' | 'VIETTEL';
+
+export interface LocalEInvoiceConfig {
+  provider: EInvoiceProvider;
+  taxCode: string;
+  companyName: string;
+  companyAddress: string;
+  symbol: string;
+  templateNo: string;
+  username: string;
+  password?: string;
+  signatureType: 'HSM_CLOUD' | 'USB_TOKEN';
+  autoIssue: boolean;
+  connected: boolean;
+  updatedAt?: string;
+}
+
+export interface LocalEInvoice {
+  id: string;
+  storeId: string;
+  orderId: string;
+  orderCode: string;
+  provider: EInvoiceProvider;
+  templateNo: string;
+  symbol: string;
+  invoiceNo: string;
+  cqtCode: string;
+  buyerName: string;
+  buyerTaxCode?: string;
+  buyerAddress?: string;
+  buyerEmail?: string;
+  subtotal: number;
+  vatRate: number;
+  vatAmount: number;
+  total: number;
+  status: 'ISSUED' | 'PENDING' | 'CANCELLED';
+  items: { name: string; qty: number; price: number; amount: number }[];
+  issuedAt: string;
+}
+
+interface LocalPurchaseOrder {
+  id: string;
+  code: string;
+  storeId: string;
+  supplierId?: string;
+  supplier?: { id: string; name: string };
+  status: 'DRAFT' | 'ORDERED' | 'RECEIVED' | 'CANCELLED';
+  total: number;
+  note?: string;
+  items: { productId: string; qty: number; cost: number; product?: { id: string; name: string } }[];
+  createdAt: string;
+  receivedAt?: string;
+}
+
+interface LocalShift {
+  id: string;
+  storeId: string;
+  openedAt: string;
+  closedAt: string | null;
+  openingCash: number;
+  closingCash: number | null;
+  expectedCash: number;
+  cashSales: number;
+  vietqrSales: number;
+  cardSales: number;
+  totalSales: number;
+  orderCount: number;
+  status: 'OPEN' | 'CLOSED';
+  note?: string;
+  user: { id: string; name: string; email: string };
+}
+
+interface LocalDebtTx {
+  id: string;
+  type: 'CUSTOMER' | 'SUPPLIER';
+  customerId?: string;
+  supplierId?: string;
+  customer?: { name: string };
+  supplier?: { name: string };
+  amount: number;
+  method: string;
+  note?: string;
+  createdAt: string;
+}
+
+interface LocalBankAccount {
+  id: string;
+  bankBin: string;
+  bankName?: string;
+  accountNo: string;
+  accountName: string;
+  provider: 'SEPAY' | 'CASSO' | 'PAYOS';
+  webhookSecret?: string;
+  isDefault: boolean;
+}
+
+interface LocalDbSchema {
+  version: number;
+  stores: LocalStore[];
+  users: LocalUser[];
+  categories: LocalCategory[];
+  products: LocalProduct[];
+  inventory: LocalInventory[];
+  customers: LocalCustomer[];
+  suppliers: LocalSupplier[];
+  promotions: LocalPromotion[];
+  tables: LocalDiningTable[];
+  orders: LocalOrder[];
+  purchaseOrders: LocalPurchaseOrder[];
+  shifts: LocalShift[];
+  debtTransactions: LocalDebtTx[];
+  bankAccounts: LocalBankAccount[];
+  einvoiceConfig: LocalEInvoiceConfig;
+  einvoices: LocalEInvoice[];
+}
+
+function genId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function makeOrderCode(): string {
+  const d = new Date();
+  const ymd = `${String(d.getFullYear()).slice(-2)}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  const rnd = Math.floor(1000 + Math.random() * 9000);
+  return `QT${ymd}${rnd}`;
+}
+
+function makeCqtCode(): string {
+  const chars = 'ABCDEF0123456789';
+  let body = '';
+  for (let i = 0; i < 12; i++) body += chars[Math.floor(Math.random() * chars.length)];
+  return `M1-26-70-${body}`;
+}
+
+export function roundTimedHours(minutes: number, roundMinutes = 15): number {
+  const r = Math.max(1, roundMinutes || 15);
+  const roundedMin = Math.max(r, Math.ceil(Math.max(1, minutes) / r) * r);
+  return Number((roundedMin / 60).toFixed(4));
+}
+
+function recalcOrder(order: LocalOrder) {
+  const subtotal = order.items.reduce((s, it) => {
+    const modExtra = (it.modifiers || []).reduce((ms, m) => ms + Number(m.price || 0), 0);
+    const lineUnit = Number(it.price || 0) + modExtra;
+    return s + Math.round(Number(it.qty || 1) * lineUnit) - Number(it.discount || 0);
+  }, 0);
+  order.subtotal = Math.max(0, Math.round(subtotal));
+  order.discount = Math.min(order.subtotal, Math.max(0, Math.round(order.discount || 0)));
+  order.total = Math.max(0, order.subtotal - order.discount);
+  order.debt = Math.max(0, order.total - order.paid);
+}
+
+function createSeedDb(): LocalDbSchema {
+  const now = new Date();
+  const shiftStart = new Date(now.getTime() - 4 * 3600000);
+  const daysAgo = (d: number, hoursOffset = 2) =>
+    new Date(now.getTime() - d * 86400000 - hoursOffset * 3600000).toISOString();
+  const minsAgo = (m: number) => new Date(now.getTime() - m * 60000).toISOString();
+
+  const stores: LocalStore[] = [
+    {
+      id: 'store-1',
+      name: 'Quan Thit - Cơ sở 1',
+      address: '128 Nguyễn Trãi, Thanh Xuân, Hà Nội',
+      phone: '0965220803',
+    },
+    {
+      id: 'store-2',
+      name: 'Quan Thit - Cơ sở 2',
+      address: '45 Xuân Thủy, Cầu Giấy, Hà Nội',
+      phone: '0988112233',
+    },
+  ];
+
+  const owner: LocalUser = {
+    id: 'user-owner',
+    name: 'Bùi Văn Đạt (Chủ sở hữu)',
+    email: 'admin@demo.vn',
+    phone: '0965220803',
+    role: 'OWNER',
+    storeIds: ['store-1', 'store-2'],
+    tenantId: 'tenant-quanthit',
+    active: true,
+  };
+
+  const cashier: LocalUser = {
+    id: 'user-cashier',
+    name: 'Lê Thu Ngân (Nhân viên)',
+    email: 'cashier@demo.vn',
+    phone: '0912345678',
+    role: 'CASHIER',
+    storeIds: ['store-1', 'store-2'],
+    tenantId: 'tenant-quanthit',
+    active: true,
+  };
+
+  const users: LocalUser[] = [owner, cashier];
+
+  const categories: LocalCategory[] = [
+    { id: 'cat-bbq', name: 'Thịt nướng BBQ', description: 'Ba chỉ, dẻ sườn, nạc vai nướng than hoa', sortOrder: 1 },
+    { id: 'cat-hotpot', name: 'Lẩu & Món nóng', description: 'Lẩu Thái, lẩu riêu cua, sườn cay', sortOrder: 2 },
+    { id: 'cat-drink', name: 'Đồ uống & Bia', description: 'Bia tươi, bia chai, trà đá, nước ngọt', sortOrder: 3 },
+    { id: 'cat-side', name: 'Món ăn kèm', description: 'Kim chi, rau cuốn, bún, cơm rang', sortOrder: 4 },
+    { id: 'cat-vip', name: 'Phòng VIP (Tính giờ)', description: 'Phòng riêng máy lạnh, karaoke gia đình', sortOrder: 5 },
+  ];
+
+  const bbqModifiers: ProductModifier[] = [
+    { id: 'm-less-spicy', name: 'Ít cay', price: 0, group: 'Độ cay' },
+    { id: 'm-med-spicy', name: 'Cay vừa', price: 0, group: 'Độ cay' },
+    { id: 'm-veg', name: 'Thêm rau cuốn', price: 10000, group: 'Topping' },
+    { id: 'm-cheese', name: 'Thêm phô mai kéo sợi', price: 25000, group: 'Topping' },
+  ];
+
+  const hotpotModifiers: ProductModifier[] = [
+    { id: 'm-less-spicy', name: 'Ít cay', price: 0, group: 'Độ cay' },
+    { id: 'm-med-spicy', name: 'Cay vừa', price: 0, group: 'Độ cay' },
+    { id: 'm-veg', name: 'Thêm rau nhúng', price: 10000, group: 'Topping' },
+    { id: 'm-bun', name: 'Thêm bún tươi', price: 15000, group: 'Topping' },
+  ];
+
+  const drinkModifiers: ProductModifier[] = [
+    { id: 'm-less-ice', name: 'Ít đá', price: 0, group: 'Đá' },
+    { id: 'm-no-ice', name: 'Không đá', price: 0, group: 'Đá' },
+    { id: 'm-lemon', name: 'Thêm chanh tươi', price: 5000, group: 'Topping' },
+  ];
+
+  const products: LocalProduct[] = [
+    {
+      id: 'prod-1',
+      sku: 'BBQ01',
+      barcode: '8936100100011',
+      name: 'Ba chỉ bò Mỹ nướng tảng',
+      unit: 'Đĩa',
+      price: 139000,
+      cost: 78000,
+      trackStock: true,
+      categoryId: 'cat-bbq',
+      modifiers: bbqModifiers,
+    },
+    {
+      id: 'prod-2',
+      sku: 'BBQ02',
+      barcode: '8936100100028',
+      name: 'Dẻ sườn bò sốt tiêu đen',
+      unit: 'Đĩa',
+      price: 169000,
+      cost: 96000,
+      trackStock: true,
+      categoryId: 'cat-bbq',
+      modifiers: bbqModifiers,
+    },
+    {
+      id: 'prod-3',
+      sku: 'BBQ03',
+      barcode: '8936100100035',
+      name: 'Nạc vai heo nướng mật ong',
+      unit: 'Đĩa',
+      price: 115000,
+      cost: 62000,
+      trackStock: true,
+      categoryId: 'cat-bbq',
+      modifiers: bbqModifiers,
+    },
+    {
+      id: 'prod-4',
+      sku: 'BBQ04',
+      barcode: '8936100100042',
+      name: 'Combo Thịt Nướng Quan Thit (4 người)',
+      unit: 'Set',
+      price: 499000,
+      cost: 280000,
+      trackStock: true,
+      categoryId: 'cat-bbq',
+      modifiers: bbqModifiers,
+    },
+    {
+      id: 'prod-5',
+      sku: 'LAU01',
+      barcode: '8936100200018',
+      name: 'Lẩu Thái Tomyum hải sản bò Mỹ',
+      unit: 'Nồi',
+      price: 289000,
+      cost: 165000,
+      trackStock: true,
+      categoryId: 'cat-hotpot',
+      modifiers: hotpotModifiers,
+    },
+    {
+      id: 'prod-6',
+      sku: 'LAU02',
+      barcode: '8936100200025',
+      name: 'Lẩu riêu cua bắp bò sườn sụn',
+      unit: 'Nồi',
+      price: 319000,
+      cost: 185000,
+      trackStock: true,
+      categoryId: 'cat-hotpot',
+      modifiers: hotpotModifiers,
+    },
+    {
+      id: 'prod-7',
+      sku: 'LAU03',
+      barcode: '8936100200032',
+      name: 'Sườn cây khổng lồ sốt cay',
+      unit: 'Đĩa',
+      price: 189000,
+      cost: 110000,
+      trackStock: true,
+      categoryId: 'cat-hotpot',
+      modifiers: hotpotModifiers,
+    },
+    {
+      id: 'prod-8',
+      sku: 'DU001',
+      barcode: '8934588012112',
+      name: 'Bia Tiger Bạc ướp lạnh',
+      unit: 'Chai',
+      price: 25000,
+      cost: 16500,
+      trackStock: true,
+      categoryId: 'cat-drink',
+      modifiers: drinkModifiers,
+    },
+    {
+      id: 'prod-9',
+      sku: 'DU002',
+      barcode: '8934588022111',
+      name: 'Coca-Cola Lon 320ml',
+      unit: 'Lon',
+      price: 18000,
+      cost: 9500,
+      trackStock: true,
+      categoryId: 'cat-drink',
+      modifiers: drinkModifiers,
+    },
+    {
+      id: 'prod-10',
+      sku: 'DU003',
+      barcode: '8935049500117',
+      name: 'Trà đào cam sả tươi',
+      unit: 'Ly',
+      price: 35000,
+      cost: 14000,
+      trackStock: true,
+      categoryId: 'cat-drink',
+      modifiers: drinkModifiers,
+    },
+    {
+      id: 'prod-11',
+      sku: 'AK001',
+      barcode: '8936100400014',
+      name: 'Kim chi cải thảo & Panchan',
+      unit: 'Đĩa',
+      price: 29000,
+      cost: 11000,
+      trackStock: true,
+      categoryId: 'cat-side',
+      modifiers: [{ id: 'm-less-spicy', name: 'Ít cay', price: 0 }],
+    },
+    {
+      id: 'prod-12',
+      sku: 'AK002',
+      barcode: '8936100400021',
+      name: 'Cơm rang dưa bò cháy cạnh',
+      unit: 'Đĩa',
+      price: 65000,
+      cost: 32000,
+      trackStock: true,
+      categoryId: 'cat-side',
+      modifiers: [
+        { id: 'm-egg', name: 'Thêm trứng ốp la', price: 10000, group: 'Topping' },
+        { id: 'm-no-onion', name: 'Không hành', price: 0, group: 'Yêu cầu' },
+      ],
+    },
+    {
+      id: 'prod-13',
+      sku: 'VIP01',
+      barcode: '8936100500011',
+      name: 'Phòng VIP 1 - Tính giờ',
+      unit: 'Giờ',
+      price: 150000,
+      cost: 30000,
+      trackStock: false,
+      categoryId: 'cat-vip',
+      isTimed: true,
+      roundMinutes: 15,
+    },
+    {
+      id: 'prod-14',
+      sku: 'VIP02',
+      barcode: '8936100500028',
+      name: 'Phòng VIP 2 - Tính giờ',
+      unit: 'Giờ',
+      price: 200000,
+      cost: 40000,
+      trackStock: false,
+      categoryId: 'cat-vip',
+      isTimed: true,
+      roundMinutes: 15,
+    },
+  ];
+
+  const stockBase = [45, 32, 50, 18, 25, 22, 20, 144, 120, 60, 48, 35, 999, 999];
+  const inventory: LocalInventory[] = [];
+  products.forEach((p, i) => {
+    inventory.push({ id: `inv-1-${p.id}`, storeId: 'store-1', productId: p.id, qty: stockBase[i] });
+    inventory.push({ id: `inv-2-${p.id}`, storeId: 'store-2', productId: p.id, qty: Math.max(10, Math.round(stockBase[i] * 0.65)) });
+  });
+
+  const customers: LocalCustomer[] = [
+    { id: 'cus-1', name: 'Trần Thị Lan', phone: '0912345670', email: 'lan.tran@gmail.com', address: 'Số 12 Ngõ 55 Nguyễn Trãi, Hà Nội', points: 240, debt: 150000 },
+    { id: 'cus-2', name: 'Phạm Hoàng Nam', phone: '0987654321', email: 'nam.pham@gmail.com', address: 'Royal City, Thanh Xuân, Hà Nội', points: 185, debt: 0 },
+    { id: 'cus-3', name: 'Công ty TNHH Minh Khang', phone: '02439998888', email: 'ketoan@minhkhang.vn', address: '88 Láng Hạ, Đống Đa, Hà Nội', points: 620, debt: 0 },
+  ];
+
+  const suppliers: LocalSupplier[] = [
+    { id: 'sup-1', name: 'Thực Phẩm Bò Mỹ Miền Bắc', phone: '02438889999', email: 'sales@bomymienbac.vn', address: 'KCN Quang Minh, Mê Linh, Hà Nội', taxCode: '0108123456', debt: 1500000 },
+    { id: 'sup-2', name: 'NPP Đồ Uống & Bia Hà Nội', phone: '02437776666', email: 'order@biahn.vn', address: 'Đông Anh, Hà Nội', taxCode: '0109654321', debt: 0 },
+  ];
+
+  const promotions: LocalPromotion[] = [
+    {
+      id: 'promo-1',
+      name: 'Giảm 10% hóa đơn từ 300.000đ',
+      code: 'QT10',
+      type: 'PERCENT',
+      value: 10,
+      conditions: { percent: 10, minOrder: 300000 },
+      active: true,
+    },
+    {
+      id: 'promo-2',
+      name: 'Giảm ngay 50.000đ cho bàn từ 600.000đ',
+      code: 'QT50K',
+      type: 'AMOUNT',
+      value: 50000,
+      conditions: { amount: 50000, minOrder: 600000 },
+      active: true,
+    },
+  ];
+
+  // Open orders for live tables
+  const openOrderTable2: LocalOrder = {
+    id: 'ord-live-t2',
+    code: 'QT261288',
+    storeId: 'store-1',
+    customerId: null,
+    customer: null,
+    user: { id: cashier.id, name: cashier.name, email: cashier.email },
+    tableId: 'tbl-2',
+    tableName: 'Bàn 02',
+    createdByName: cashier.name,
+    createdByRole: cashier.role,
+    status: 'PENDING_PAYMENT',
+    subtotal: 562000,
+    discount: 0,
+    total: 562000,
+    paid: 0,
+    debt: 562000,
+    kitchenSentAt: minsAgo(28),
+    items: [
+      {
+        id: 'oi-live-1',
+        productId: 'prod-1',
+        qty: 2,
+        price: 139000,
+        discount: 0,
+        name: 'Ba chỉ bò Mỹ nướng tảng',
+        modifiers: [{ name: 'Thêm phô mai kéo sợi', price: 25000 }],
+        note: 'Nướng vừa',
+        sentToKitchen: true,
+        product: { name: 'Ba chỉ bò Mỹ nướng tảng' },
+      },
+      {
+        id: 'oi-live-2',
+        productId: 'prod-2',
+        qty: 1,
+        price: 169000,
+        discount: 0,
+        name: 'Dẻ sườn bò sốt tiêu đen',
+        modifiers: [{ name: 'Ít cay', price: 0 }],
+        sentToKitchen: true,
+        product: { name: 'Dẻ sườn bò sốt tiêu đen' },
+      },
+      {
+        id: 'oi-live-3',
+        productId: 'prod-8',
+        qty: 2,
+        price: 25000,
+        discount: 0,
+        name: 'Bia Tiger Bạc ướp lạnh',
+        sentToKitchen: true,
+        product: { name: 'Bia Tiger Bạc ướp lạnh' },
+      },
+      {
+        id: 'oi-live-4',
+        productId: 'prod-11',
+        qty: 1,
+        price: 29000,
+        discount: 0,
+        name: 'Kim chi cải thảo & Panchan',
+        sentToKitchen: true,
+        product: { name: 'Kim chi cải thảo & Panchan' },
+      },
+    ],
+    payments: [],
+    createdAt: minsAgo(34),
+  };
+  recalcOrder(openOrderTable2);
+
+  const openOrderVip1: LocalOrder = {
+    id: 'ord-live-vip1',
+    code: 'QT261289',
+    storeId: 'store-1',
+    customerId: 'cus-3',
+    customer: { id: 'cus-3', name: 'Công ty TNHH Minh Khang', phone: '02439998888' },
+    user: { id: owner.id, name: owner.name, email: owner.email },
+    tableId: 'tbl-vip-1',
+    tableName: 'Phòng VIP 1',
+    createdByName: owner.name,
+    createdByRole: owner.role,
+    status: 'PENDING_PAYMENT',
+    subtotal: 0,
+    discount: 0,
+    total: 0,
+    paid: 0,
+    debt: 0,
+    kitchenSentAt: minsAgo(40),
+    items: [
+      {
+        id: 'oi-vip-1',
+        productId: 'prod-13',
+        qty: 1,
+        price: 150000,
+        discount: 0,
+        name: 'Phòng VIP 1 - Tính giờ',
+        isTimed: true,
+        startedAt: minsAgo(52),
+        durationMinutes: 60,
+        roundMinutes: 15,
+        sentToKitchen: true,
+        product: { name: 'Phòng VIP 1 - Tính giờ' },
+      },
+      {
+        id: 'oi-vip-2',
+        productId: 'prod-4',
+        qty: 1,
+        price: 499000,
+        discount: 0,
+        name: 'Combo Thịt Nướng Quan Thit (4 người)',
+        modifiers: [{ name: 'Thêm rau cuốn', price: 10000 }],
+        sentToKitchen: true,
+        product: { name: 'Combo Thịt Nướng Quan Thit (4 người)' },
+      },
+      {
+        id: 'oi-vip-3',
+        productId: 'prod-5',
+        qty: 1,
+        price: 289000,
+        discount: 0,
+        name: 'Lẩu Thái Tomyum hải sản bò Mỹ',
+        modifiers: [{ name: 'Thêm bún tươi', price: 15000 }],
+        sentToKitchen: true,
+        product: { name: 'Lẩu Thái Tomyum hải sản bò Mỹ' },
+      },
+      {
+        id: 'oi-vip-4',
+        productId: 'prod-8',
+        qty: 6,
+        price: 25000,
+        discount: 0,
+        name: 'Bia Tiger Bạc ướp lạnh',
+        sentToKitchen: true,
+        product: { name: 'Bia Tiger Bạc ướp lạnh' },
+      },
+    ],
+    payments: [],
+    createdAt: minsAgo(52),
+  };
+  recalcOrder(openOrderVip1);
+
+  const openOrderGarden1: LocalOrder = {
+    id: 'ord-live-g1',
+    code: 'QT261290',
+    storeId: 'store-1',
+    customerId: null,
+    customer: null,
+    user: { id: cashier.id, name: cashier.name, email: cashier.email },
+    tableId: 'tbl-g-1',
+    tableName: 'Sân vườn 01',
+    createdByName: cashier.name,
+    createdByRole: cashier.role,
+    status: 'PENDING_PAYMENT',
+    subtotal: 0,
+    discount: 0,
+    total: 0,
+    paid: 0,
+    debt: 0,
+    items: [
+      {
+        id: 'oi-g1-1',
+        productId: 'prod-6',
+        qty: 1,
+        price: 319000,
+        discount: 0,
+        name: 'Lẩu riêu cua bắp bò sườn sụn',
+        sentToKitchen: false,
+        product: { name: 'Lẩu riêu cua bắp bò sườn sụn' },
+      },
+      {
+        id: 'oi-g1-2',
+        productId: 'prod-10',
+        qty: 3,
+        price: 35000,
+        discount: 0,
+        name: 'Trà đào cam sả tươi',
+        modifiers: [{ name: 'Ít đá', price: 0 }],
+        sentToKitchen: false,
+        product: { name: 'Trà đào cam sả tươi' },
+      },
+    ],
+    payments: [],
+    createdAt: minsAgo(12),
+  };
+  recalcOrder(openOrderGarden1);
+
+  const tables: LocalDiningTable[] = [
+    { id: 'tbl-1', storeId: 'store-1', name: 'Bàn 01', area: 'Tầng 1', seats: 4, activeOrderId: null },
+    { id: 'tbl-2', storeId: 'store-1', name: 'Bàn 02', area: 'Tầng 1', seats: 4, activeOrderId: openOrderTable2.id, occupiedSince: openOrderTable2.createdAt },
+    { id: 'tbl-3', storeId: 'store-1', name: 'Bàn 03', area: 'Tầng 1', seats: 6, activeOrderId: null },
+    { id: 'tbl-4', storeId: 'store-1', name: 'Bàn 04', area: 'Tầng 1', seats: 4, activeOrderId: null },
+    { id: 'tbl-5', storeId: 'store-1', name: 'Bàn 05', area: 'Tầng 1', seats: 8, activeOrderId: null },
+    { id: 'tbl-6', storeId: 'store-1', name: 'Bàn 06', area: 'Tầng 1', seats: 4, activeOrderId: null },
+    { id: 'tbl-7', storeId: 'store-1', name: 'Bàn 07', area: 'Tầng 2', seats: 6, activeOrderId: null },
+    { id: 'tbl-8', storeId: 'store-1', name: 'Bàn 08', area: 'Tầng 2', seats: 6, activeOrderId: null },
+    { id: 'tbl-9', storeId: 'store-1', name: 'Bàn 09', area: 'Tầng 2', seats: 8, activeOrderId: null },
+    { id: 'tbl-10', storeId: 'store-1', name: 'Bàn 10', area: 'Tầng 2', seats: 4, activeOrderId: null },
+    { id: 'tbl-g-1', storeId: 'store-1', name: 'Sân vườn 01', area: 'Sân vườn', seats: 6, activeOrderId: openOrderGarden1.id, occupiedSince: openOrderGarden1.createdAt },
+    { id: 'tbl-g-2', storeId: 'store-1', name: 'Sân vườn 02', area: 'Sân vườn', seats: 6, activeOrderId: null },
+    { id: 'tbl-g-3', storeId: 'store-1', name: 'Sân vườn 03', area: 'Sân vườn', seats: 8, activeOrderId: null },
+    { id: 'tbl-vip-1', storeId: 'store-1', name: 'Phòng VIP 1', area: 'Phòng VIP', seats: 10, isTimedRoom: true, hourlyRate: 150000, roundMinutes: 15, activeOrderId: openOrderVip1.id, occupiedSince: openOrderVip1.createdAt },
+    { id: 'tbl-vip-2', storeId: 'store-1', name: 'Phòng VIP 2', area: 'Phòng VIP', seats: 14, isTimedRoom: true, hourlyRate: 200000, roundMinutes: 15, activeOrderId: null },
+    // Store 2 tables
+    { id: 'tbl-s2-1', storeId: 'store-2', name: 'Bàn 01', area: 'Tầng 1', seats: 4, activeOrderId: null },
+    { id: 'tbl-s2-2', storeId: 'store-2', name: 'Bàn 02', area: 'Tầng 1', seats: 6, activeOrderId: null },
+    { id: 'tbl-s2-vip', storeId: 'store-2', name: 'Phòng VIP 1', area: 'Phòng VIP', seats: 10, isTimedRoom: true, hourlyRate: 150000, roundMinutes: 15, activeOrderId: null },
+  ];
+
+  // Paid orders across last 7 days so Dashboard + Reports look realistic immediately
+  const paidToday1: LocalOrder = {
+    id: 'ord-paid-today-1',
+    code: 'QT261201',
+    storeId: 'store-1',
+    customerId: 'cus-1',
+    customer: { id: 'cus-1', name: 'Trần Thị Lan', phone: '0912345670' },
+    user: { id: owner.id, name: owner.name, email: owner.email },
+    tableName: 'Bàn 01',
+    createdByName: owner.name,
+    createdByRole: owner.role,
+    status: 'PAID',
+    subtotal: 688000,
+    discount: 0,
+    total: 688000,
+    paid: 688000,
+    debt: 0,
+    items: [
+      { id: 'oi-pt1', productId: 'prod-4', qty: 1, price: 499000, discount: 0, name: 'Combo Thịt Nướng Quan Thit (4 người)', product: { name: 'Combo Thịt Nướng Quan Thit (4 người)' } },
+      { id: 'oi-pt2', productId: 'prod-7', qty: 1, price: 189000, discount: 0, name: 'Sườn cây khổng lồ sốt cay', product: { name: 'Sườn cây khổng lồ sốt cay' } },
+    ],
+    payments: [{ id: 'pay-pt1', method: 'VIETQR', amount: 688000, status: 'SUCCESS', createdAt: minsAgo(95) }],
+    createdAt: minsAgo(95),
+  };
+
+  const paidToday2: LocalOrder = {
+    id: 'ord-paid-today-2',
+    code: 'QT261202',
+    storeId: 'store-1',
+    customerId: 'cus-2',
+    customer: { id: 'cus-2', name: 'Phạm Hoàng Nam', phone: '0987654321' },
+    user: { id: cashier.id, name: cashier.name, email: cashier.email },
+    tableName: 'Bàn 05',
+    createdByName: cashier.name,
+    createdByRole: cashier.role,
+    status: 'PAID',
+    subtotal: 468000,
+    discount: 0,
+    total: 468000,
+    paid: 468000,
+    debt: 0,
+    items: [
+      { id: 'oi-pt3', productId: 'prod-5', qty: 1, price: 289000, discount: 0, name: 'Lẩu Thái Tomyum hải sản bò Mỹ', product: { name: 'Lẩu Thái Tomyum hải sản bò Mỹ' } },
+      { id: 'oi-pt4', productId: 'prod-1', qty: 1, price: 139000, discount: 0, name: 'Ba chỉ bò Mỹ nướng tảng', product: { name: 'Ba chỉ bò Mỹ nướng tảng' } },
+      { id: 'oi-pt5', productId: 'prod-8', qty: 2, price: 20000, discount: 0, name: 'Bia Tiger Bạc ướp lạnh', product: { name: 'Bia Tiger Bạc ướp lạnh' } },
+    ],
+    payments: [{ id: 'pay-pt2', method: 'CASH', amount: 468000, status: 'SUCCESS', createdAt: minsAgo(140) }],
+    createdAt: minsAgo(140),
+  };
+
+  const paidToday3: LocalOrder = {
+    id: 'ord-paid-today-3',
+    code: 'QT261203',
+    storeId: 'store-1',
+    customerId: null,
+    customer: null,
+    user: { id: cashier.id, name: cashier.name, email: cashier.email },
+    tableName: 'Mang về',
+    createdByName: cashier.name,
+    createdByRole: cashier.role,
+    status: 'PAID',
+    subtotal: 304000,
+    discount: 0,
+    total: 304000,
+    paid: 304000,
+    debt: 0,
+    items: [
+      { id: 'oi-pt6', productId: 'prod-2', qty: 1, price: 169000, discount: 0, name: 'Dẻ sườn bò sốt tiêu đen', product: { name: 'Dẻ sườn bò sốt tiêu đen' } },
+      { id: 'oi-pt7', productId: 'prod-12', qty: 1, price: 65000, discount: 0, name: 'Cơm rang dưa bò cháy cạnh', product: { name: 'Cơm rang dưa bò cháy cạnh' } },
+      { id: 'oi-pt8', productId: 'prod-10', qty: 2, price: 35000, discount: 0, name: 'Trà đào cam sả tươi', product: { name: 'Trà đào cam sả tươi' } },
+    ],
+    payments: [{ id: 'pay-pt3', method: 'VIETQR', amount: 304000, status: 'SUCCESS', createdAt: minsAgo(210) }],
+    createdAt: minsAgo(210),
+  };
+
+  const historicalSpecs: { day: number; total: number; method: string; code: string; table: string }[] = [
+    { day: 1, total: 2450000, method: 'VIETQR', code: 'QT261191', table: 'Bàn 03' },
+    { day: 2, total: 1890000, method: 'CASH', code: 'QT261182', table: 'Phòng VIP 1' },
+    { day: 3, total: 3120000, method: 'VIETQR', code: 'QT261173', table: 'Bàn 07' },
+    { day: 4, total: 2180000, method: 'CASH', code: 'QT261164', table: 'Sân vườn 02' },
+    { day: 5, total: 2760000, method: 'VIETQR', code: 'QT261155', table: 'Bàn 04' },
+    { day: 6, total: 1950000, method: 'VIETQR', code: 'QT261146', table: 'Phòng VIP 2' },
+  ];
+
+  const historyOrders: LocalOrder[] = historicalSpecs.map((h, i) => ({
+    id: `ord-hist-${i + 1}`,
+    code: h.code,
+    storeId: 'store-1',
+    customerId: null,
+    customer: null,
+    user: { id: owner.id, name: owner.name, email: owner.email },
+    tableName: h.table,
+    createdByName: owner.name,
+    createdByRole: owner.role,
+    status: 'PAID',
+    subtotal: h.total,
+    discount: 0,
+    total: h.total,
+    paid: h.total,
+    debt: 0,
+    items: [
+      { id: `oi-h-${i}-1`, productId: 'prod-4', qty: Math.max(1, Math.floor(h.total / 500000)), price: 499000, discount: 0, name: 'Combo Thịt Nướng Quan Thit (4 người)', product: { name: 'Combo Thịt Nướng Quan Thit (4 người)' } },
+      { id: `oi-h-${i}-2`, productId: 'prod-5', qty: 1, price: Math.max(150000, h.total - Math.max(1, Math.floor(h.total / 500000)) * 499000), discount: 0, name: 'Lẩu Thái Tomyum hải sản bò Mỹ', product: { name: 'Lẩu Thái Tomyum hải sản bò Mỹ' } },
+    ],
+    payments: [{ id: `pay-h-${i}`, method: h.method, amount: h.total, status: 'SUCCESS', createdAt: daysAgo(h.day, 3) }],
+    createdAt: daysAgo(h.day, 3),
+  }));
+
+  const orders: LocalOrder[] = [
+    openOrderGarden1,
+    openOrderVip1,
+    openOrderTable2,
+    paidToday1,
+    paidToday2,
+    paidToday3,
+    ...historyOrders,
+  ];
+
+  const shifts: LocalShift[] = [
+    {
+      id: 'shift-1',
+      storeId: 'store-1',
+      openedAt: shiftStart.toISOString(),
+      closedAt: null,
+      openingCash: 1500000,
+      closingCash: null,
+      expectedCash: 1968000,
+      cashSales: 468000,
+      vietqrSales: 992000,
+      cardSales: 0,
+      totalSales: 1460000,
+      orderCount: 3,
+      status: 'OPEN',
+      user: { id: owner.id, name: owner.name, email: owner.email },
+    },
+  ];
+
+  const einvoiceConfig: LocalEInvoiceConfig = {
+    provider: 'MOBIFONE',
+    taxCode: '0109652208',
+    companyName: 'HỘ KINH DOANH QUAN THIT BBQ',
+    companyAddress: '128 Nguyễn Trãi, Thanh Xuân, Hà Nội',
+    symbol: '1C26TQT',
+    templateNo: '1',
+    username: 'quanthit_mtt',
+    signatureType: 'HSM_CLOUD',
+    autoIssue: false,
+    connected: true,
+    updatedAt: daysAgo(1, 0),
+  };
+
+  const einvoices: LocalEInvoice[] = [
+    {
+      id: 'einv-1',
+      storeId: 'store-1',
+      orderId: paidToday1.id,
+      orderCode: paidToday1.code,
+      provider: 'MOBIFONE',
+      templateNo: '1',
+      symbol: '1C26TQT',
+      invoiceNo: '00000128',
+      cqtCode: 'M1-26-70-A98F34C201B7',
+      buyerName: 'Trần Thị Lan',
+      buyerTaxCode: '',
+      buyerAddress: 'Số 12 Ngõ 55 Nguyễn Trãi, Hà Nội',
+      subtotal: 637037,
+      vatRate: 8,
+      vatAmount: 50963,
+      total: 688000,
+      status: 'ISSUED',
+      items: paidToday1.items.map((it) => ({
+        name: it.name,
+        qty: it.qty,
+        price: it.price,
+        amount: it.qty * it.price,
+      })),
+      issuedAt: minsAgo(94),
+    },
+  ];
+
+  return {
+    version: 2,
+    stores,
+    users,
+    categories,
+    products,
+    inventory,
+    customers,
+    suppliers,
+    promotions,
+    tables,
+    orders,
+    purchaseOrders: [],
+    shifts,
+    debtTransactions: [],
+    bankAccounts: [{ ...DEFAULT_BANK_ACCOUNT }],
+    einvoiceConfig,
+    einvoices,
+  };
+}
+
+function loadDb(): LocalDbSchema {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as LocalDbSchema;
+      if (parsed && parsed.version >= 2 && Array.isArray(parsed.products) && Array.isArray(parsed.stores)) {
+        if (!Array.isArray(parsed.bankAccounts) || parsed.bankAccounts.length === 0) {
+          parsed.bankAccounts = [{ ...DEFAULT_BANK_ACCOUNT }];
+        }
+        if (!Array.isArray(parsed.tables)) {
+          parsed.tables = createSeedDb().tables;
+        }
+        if (!parsed.einvoiceConfig) {
+          parsed.einvoiceConfig = createSeedDb().einvoiceConfig;
+        }
+        if (!Array.isArray(parsed.einvoices)) {
+          parsed.einvoices = [];
+        }
+        return parsed;
+      }
+    }
+  } catch {
+    /* re-seed */
+  }
+  const seeded = createSeedDb();
+  saveDb(seeded);
+  return seeded;
+}
+
+function saveDb(db: LocalDbSchema): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+  } catch {
+    /* ignore quota errors */
+  }
+}
+
+export function getLocalDemoSession(role: 'OWNER' | 'CASHIER' = 'OWNER') {
+  const db = loadDb();
+  const storeIds = db.stores.map((s) => s.id);
+  const user: LocalUser =
+    role === 'CASHIER'
+      ? {
+          id: 'user-cashier',
+          name: 'Lê Thu Ngân (Nhân viên)',
+          email: 'cashier@demo.vn',
+          phone: '0912345678',
+          role: 'CASHIER',
+          storeIds,
+          tenantId: 'tenant-quanthit',
+          active: true,
+        }
+      : {
+          id: 'user-owner',
+          name: 'Bùi Văn Đạt (Chủ sở hữu)',
+          email: 'admin@demo.vn',
+          phone: '0965220803',
+          role: 'OWNER',
+          storeIds,
+          tenantId: 'tenant-quanthit',
+          active: true,
+        };
+  return {
+    accessToken: `local-standalone-token:${user.id}`,
+    refreshToken: `local-standalone-refresh:${user.id}`,
+    user,
+    stores: db.stores,
+  };
+}
+
+function resolveCurrentUser(db: LocalDbSchema, config: AxiosRequestConfig): LocalUser {
+  const headers = (config.headers || {}) as Record<string, unknown>;
+  const authHeader = String(headers.Authorization || headers.authorization || '');
+  const match = authHeader.match(/local-standalone-token:([^\s]+)/);
+  if (match) {
+    const uid = match[1];
+    if (uid === 'user-cashier') return getLocalDemoSession('CASHIER').user;
+    if (uid === 'user-owner') return getLocalDemoSession('OWNER').user;
+    const found = db.users.find((u) => u.id === uid);
+    if (found) return found;
+  }
+  return db.users[0] || getLocalDemoSession('OWNER').user;
+}
+
+function paginate<T>(arr: T[], page = 1, limit = 50) {
+  const p = Math.max(1, Number(page) || 1);
+  const l = Math.max(1, Number(limit) || 50);
+  const start = (p - 1) * l;
+  return {
+    data: arr.slice(start, start + l),
+    total: arr.length,
+    page: p,
+    limit: l,
+  };
+}
+
+function filterSearch<T extends Record<string, unknown>>(arr: T[], q?: string, keys: string[] = ['name']): T[] {
+  const term = (q || '').trim().toLowerCase();
+  if (!term) return arr;
+  return arr.filter((item) =>
+    keys.some((k) => {
+      const v = item[k];
+      return v != null && String(v).toLowerCase().includes(term);
+    }),
+  );
+}
+
+function parseBody(data: unknown): Record<string, unknown> {
+  if (!data) return {};
+  if (typeof data === 'string') {
+    try {
+      return JSON.parse(data) as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  }
+  return data as Record<string, unknown>;
+}
+
+function parsePathAndParams(config: AxiosRequestConfig): {
+  method: string;
+  path: string;
+  params: Record<string, string>;
+  storeId: string;
+  body: Record<string, unknown>;
+} {
+  const method = (config.method || 'get').toUpperCase();
+  let rawUrl = config.url || '/';
+  rawUrl = rawUrl.replace(/^https?:\/\/[^/]+/, '');
+  rawUrl = rawUrl.replace(/^\/api\/v1/, '');
+
+  const [pathPart, queryPart] = rawUrl.split('?');
+  const path = (pathPart.startsWith('/') ? pathPart : `/${pathPart}`).replace(/\/+$/, '') || '/';
+
+  const params: Record<string, string> = {};
+  if (queryPart) {
+    new URLSearchParams(queryPart).forEach((v, k) => {
+      params[k] = v;
+    });
+  }
+  if (config.params && typeof config.params === 'object') {
+    Object.entries(config.params as Record<string, unknown>).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') params[k] = String(v);
+    });
+  }
+
+  const headers = (config.headers || {}) as Record<string, unknown>;
+  const headerStoreId = (headers['X-Store-Id'] || headers['x-store-id'] || '') as string;
+  const storeId = params.storeId || headerStoreId || 'store-1';
+  const body = parseBody(config.data);
+
+  return { method, path, params, storeId, body };
+}
+
+function adjustStock(db: LocalDbSchema, storeId: string, productId: string, delta: number) {
+  const prod = db.products.find((p) => p.id === productId);
+  if (prod && prod.trackStock === false) return null;
+  let row = db.inventory.find((i) => i.storeId === storeId && i.productId === productId);
+  if (!row) {
+    row = { id: genId('inv'), storeId, productId, qty: 0 };
+    db.inventory.push(row);
+  }
+  row.qty = Math.max(0, Number(row.qty || 0) + Number(delta || 0));
+  return row;
+}
+
+function releaseTableForOrder(db: LocalDbSchema, orderId: string) {
+  db.tables.forEach((t) => {
+    if (t.activeOrderId === orderId) {
+      t.activeOrderId = null;
+      t.occupiedSince = null;
+    }
+  });
+}
+
+function issueEInvoiceForOrder(
+  db: LocalDbSchema,
+  order: LocalOrder,
+  buyer?: { buyerName?: string; buyerTaxCode?: string; buyerAddress?: string; buyerEmail?: string },
+): LocalEInvoice {
+  const existing = db.einvoices.find((e) => e.orderId === order.id);
+  if (existing) return existing;
+
+  const cfg = db.einvoiceConfig;
+  const nextNum = String(db.einvoices.length + 128).padStart(8, '0');
+  const vatRate = 8;
+  const total = Math.round(order.total);
+  const subtotal = Math.round(total / (1 + vatRate / 100));
+  const vatAmount = total - subtotal;
+
+  const inv: LocalEInvoice = {
+    id: genId('einv'),
+    storeId: order.storeId,
+    orderId: order.id,
+    orderCode: order.code,
+    provider: cfg.provider,
+    templateNo: cfg.templateNo || '1',
+    symbol: cfg.symbol || '1C26TQT',
+    invoiceNo: nextNum,
+    cqtCode: makeCqtCode(),
+    buyerName: buyer?.buyerName || order.customer?.name || 'Khách lẻ không lấy hóa đơn',
+    buyerTaxCode: buyer?.buyerTaxCode || '',
+    buyerAddress: buyer?.buyerAddress || '',
+    buyerEmail: buyer?.buyerEmail || '',
+    subtotal,
+    vatRate,
+    vatAmount,
+    total,
+    status: 'ISSUED',
+    items: order.items.map((it) => {
+      const modExtra = (it.modifiers || []).reduce((s, m) => s + Number(m.price || 0), 0);
+      const unitPrice = Number(it.price || 0) + modExtra;
+      return {
+        name: it.modifiers?.length ? `${it.name} (${it.modifiers.map((m) => m.name).join(', ')})` : it.name,
+        qty: it.qty,
+        price: unitPrice,
+        amount: Math.round(it.qty * unitPrice - Number(it.discount || 0)),
+      };
+    }),
+    issuedAt: new Date().toISOString(),
+  };
+
+  db.einvoices.unshift(inv);
+  return inv;
+}
+
+function makeResponse<T>(data: T, config: AxiosRequestConfig, status = 200): AxiosResponse<T> {
+  return {
+    data,
+    status,
+    statusText: status >= 200 && status < 300 ? 'OK' : 'Error',
+    headers: {},
+    config: config as InternalAxiosRequestConfig,
+  };
+}
+
+function enrichTable(db: LocalDbSchema, t: LocalDiningTable) {
+  const activeOrder = t.activeOrderId ? db.orders.find((o) => o.id === t.activeOrderId && o.status === 'PENDING_PAYMENT') || null : null;
+  if (t.activeOrderId && !activeOrder) {
+    t.activeOrderId = null;
+    t.occupiedSince = null;
+  }
+  return {
+    ...t,
+    status: activeOrder ? ('OCCUPIED' as const) : ('EMPTY' as const),
+    activeOrder,
+  };
+}
+
+export async function handleLocalRequest(config: AxiosRequestConfig): Promise<AxiosResponse> {
+  const db = loadDb();
+  const { method, path, params, storeId, body } = parsePathAndParams(config);
+  const page = Number(params.page || 1);
+  const limit = Number(params.limit || 50);
+  const q = params.q;
+  const activeStoreId = storeId || db.stores[0]?.id || 'store-1';
+
+  // ---------------- AUTH ----------------
+  if (path === '/auth/login' && method === 'POST') {
+    const email = String(body.email || '').trim().toLowerCase();
+    const user =
+      email === 'cashier@demo.vn' || email === 'thungan@quanthit.vn'
+        ? getLocalDemoSession('CASHIER').user
+        : email === 'admin@demo.vn' || email === 'dat@quanthit.vn'
+          ? getLocalDemoSession('OWNER').user
+          : db.users.find((u) => u.email.toLowerCase() === email || u.phone === email) || getLocalDemoSession('OWNER').user;
+    return makeResponse(
+      {
+        accessToken: `local-standalone-token:${user.id}`,
+        refreshToken: `local-standalone-refresh:${user.id}`,
+        user,
+      },
+      config,
+    );
+  }
+  if (path === '/auth/register' && method === 'POST') {
+    const newUser: LocalUser = {
+      id: genId('user'),
+      name: String(body.name || 'Bùi Văn Đạt (Chủ sở hữu)'),
+      email: String(body.email || 'admin@demo.vn'),
+      phone: body.phone ? String(body.phone) : undefined,
+      role: 'OWNER',
+      storeIds: db.stores.map((s) => s.id),
+      tenantId: 'tenant-quanthit',
+      active: true,
+    };
+    db.users.unshift(newUser);
+    saveDb(db);
+    return makeResponse(
+      {
+        accessToken: `local-standalone-token:${newUser.id}`,
+        refreshToken: `local-standalone-refresh:${newUser.id}`,
+        user: newUser,
+      },
+      config,
+    );
+  }
+  if (path === '/auth/me' && method === 'GET') {
+    return makeResponse({ user: resolveCurrentUser(db, config) }, config);
+  }
+  if (path === '/auth/refresh' && method === 'POST') {
+    return makeResponse({ accessToken: 'local-standalone-token', refreshToken: 'local-standalone-refresh' }, config);
+  }
+  if (path === '/auth/logout' && method === 'POST') {
+    return makeResponse({ ok: true }, config);
+  }
+
+  // ---------------- TABLES ----------------
+  if (path === '/tables') {
+    if (method === 'GET') {
+      const storeTables = db.tables
+        .filter((t) => t.storeId === activeStoreId)
+        .map((t) => enrichTable(db, t));
+      const areas = Array.from(new Set(storeTables.map((t) => t.area)));
+      return makeResponse({ data: storeTables, areas, total: storeTables.length }, config);
+    }
+    if (method === 'POST') {
+      const item: LocalDiningTable = {
+        id: genId('tbl'),
+        storeId: String(body.storeId || activeStoreId),
+        name: String(body.name || `Bàn ${db.tables.length + 1}`),
+        area: String(body.area || 'Tầng 1'),
+        seats: Math.max(1, Number(body.seats || 4)),
+        isTimedRoom: Boolean(body.isTimedRoom),
+        hourlyRate: body.isTimedRoom ? Math.max(0, Number(body.hourlyRate || 150000)) : undefined,
+        roundMinutes: body.isTimedRoom ? Number(body.roundMinutes || 15) : undefined,
+        activeOrderId: null,
+        occupiedSince: null,
+      };
+      db.tables.push(item);
+      saveDb(db);
+      broadcastLocalEvent('table.updated', { storeId: item.storeId, tableId: item.id, tableName: item.name });
+      return makeResponse(enrichTable(db, item), config, 201);
+    }
+  }
+
+  const tableTransferMatch = path.match(/^\/tables\/([^/]+)\/transfer$/);
+  if (tableTransferMatch && method === 'POST') {
+    const src = db.tables.find((t) => t.id === tableTransferMatch[1]);
+    const dst = db.tables.find((t) => t.id === String(body.targetTableId || ''));
+    if (src && dst && src.activeOrderId && !dst.activeOrderId) {
+      const order = db.orders.find((o) => o.id === src.activeOrderId);
+      dst.activeOrderId = src.activeOrderId;
+      dst.occupiedSince = src.occupiedSince || new Date().toISOString();
+      src.activeOrderId = null;
+      src.occupiedSince = null;
+      if (order) {
+        order.tableId = dst.id;
+        order.tableName = dst.name;
+      }
+      saveDb(db);
+      broadcastLocalEvent('table.updated', {
+        storeId: src.storeId,
+        tableId: dst.id,
+        tableName: dst.name,
+        message: `Đã chuyển ${src.name} sang ${dst.name}`,
+      });
+      return makeResponse({ ok: true, from: enrichTable(db, src), to: enrichTable(db, dst) }, config);
+    }
+    return makeResponse({ ok: false, message: 'Không thể chuyển bàn' }, config, 400);
+  }
+
+  const tableMergeMatch = path.match(/^\/tables\/([^/]+)\/merge$/);
+  if (tableMergeMatch && method === 'POST') {
+    const mainTable = db.tables.find((t) => t.id === tableMergeMatch[1]);
+    const mergeIds = Array.isArray(body.sourceTableIds)
+      ? (body.sourceTableIds as string[])
+      : body.targetTableId
+        ? [String(body.targetTableId)]
+        : [];
+    if (mainTable && mainTable.activeOrderId && mergeIds.length > 0) {
+      const mainOrder = db.orders.find((o) => o.id === mainTable.activeOrderId);
+      if (mainOrder) {
+        const mergedNames: string[] = [];
+        mergeIds.forEach((otherId) => {
+          if (otherId === mainTable.id) return;
+          const other = db.tables.find((t) => t.id === otherId);
+          if (!other || !other.activeOrderId) return;
+          const otherOrder = db.orders.find((o) => o.id === other.activeOrderId);
+          if (otherOrder && otherOrder.id !== mainOrder.id) {
+            otherOrder.items.forEach((it) => {
+              mainOrder.items.push({ ...it, id: genId('oi') });
+            });
+            otherOrder.status = 'CANCELLED';
+            otherOrder.note = `${otherOrder.note ? `${otherOrder.note} | ` : ''}Đã gộp vào ${mainTable.name} (#${mainOrder.code})`;
+            mergedNames.push(other.name);
+          }
+          other.activeOrderId = null;
+          other.occupiedSince = null;
+        });
+        recalcOrder(mainOrder);
+        saveDb(db);
+        broadcastLocalEvent('table.updated', {
+          storeId: mainTable.storeId,
+          tableId: mainTable.id,
+          tableName: mainTable.name,
+          orderId: mainOrder.id,
+          orderCode: mainOrder.code,
+          message: `Đã gộp ${mergedNames.join(', ')} vào ${mainTable.name}`,
+        });
+        return makeResponse({ ok: true, table: enrichTable(db, mainTable), order: mainOrder }, config);
+      }
+    }
+    return makeResponse({ ok: false, message: 'Không thể gộp bàn' }, config, 400);
+  }
+
+  const tableSplitMatch = path.match(/^\/tables\/([^/]+)\/split$/);
+  if (tableSplitMatch && method === 'POST') {
+    const srcTable = db.tables.find((t) => t.id === tableSplitMatch[1]);
+    const splitItems = Array.isArray(body.items)
+      ? (body.items as { orderItemId?: string; productId: string; qty: number }[])
+      : [];
+    const targetTableId = body.targetTableId ? String(body.targetTableId) : '';
+    const dstTable = targetTableId ? db.tables.find((t) => t.id === targetTableId) : null;
+
+    if (srcTable && srcTable.activeOrderId && splitItems.length > 0) {
+      const srcOrder = db.orders.find((o) => o.id === srcTable.activeOrderId);
+      if (srcOrder) {
+        const actor = resolveCurrentUser(db, config);
+        const movedItems: LocalOrderItem[] = [];
+
+        splitItems.forEach((req) => {
+          const moveQty = Math.max(0, Number(req.qty || 0));
+          if (moveQty <= 0) return;
+          const idx = srcOrder.items.findIndex((it) =>
+            req.orderItemId ? it.id === req.orderItemId : it.productId === req.productId,
+          );
+          if (idx < 0) return;
+          const orig = srcOrder.items[idx];
+          const actualQty = Math.min(orig.qty, moveQty);
+          movedItems.push({ ...orig, id: genId('oi'), qty: actualQty });
+          orig.qty -= actualQty;
+          if (orig.qty <= 0) srcOrder.items.splice(idx, 1);
+        });
+
+        if (movedItems.length === 0) {
+          return makeResponse({ ok: false, message: 'Vui lòng chọn ít nhất 1 món để tách' }, config, 400);
+        }
+
+        const newOrder: LocalOrder = {
+          id: genId('ord'),
+          code: makeOrderCode(),
+          storeId: srcOrder.storeId,
+          customerId: null,
+          customer: null,
+          user: { id: actor.id, name: actor.name, email: actor.email },
+          tableId: dstTable ? dstTable.id : null,
+          tableName: dstTable ? dstTable.name : `${srcTable.name} (Bill tách)`,
+          createdByName: actor.name,
+          createdByRole: actor.role,
+          status: 'PENDING_PAYMENT',
+          subtotal: 0,
+          discount: 0,
+          total: 0,
+          paid: 0,
+          debt: 0,
+          note: `Tách từ ${srcTable.name} (#${srcOrder.code})`,
+          items: movedItems,
+          payments: [],
+          createdAt: new Date().toISOString(),
+        };
+        recalcOrder(newOrder);
+        db.orders.unshift(newOrder);
+
+        if (dstTable) {
+          if (dstTable.activeOrderId) {
+            const dstExisting = db.orders.find((o) => o.id === dstTable.activeOrderId);
+            if (dstExisting) {
+              movedItems.forEach((m) => dstExisting.items.push(m));
+              recalcOrder(dstExisting);
+              db.orders.shift(); // remove unused newOrder
+            }
+          } else {
+            dstTable.activeOrderId = newOrder.id;
+            dstTable.occupiedSince = new Date().toISOString();
+          }
+        }
+
+        if (srcOrder.items.length === 0) {
+          srcOrder.status = 'CANCELLED';
+          srcTable.activeOrderId = null;
+          srcTable.occupiedSince = null;
+        } else {
+          recalcOrder(srcOrder);
+        }
+
+        saveDb(db);
+        broadcastLocalEvent('table.updated', {
+          storeId: srcTable.storeId,
+          tableId: dstTable?.id || srcTable.id,
+          tableName: dstTable?.name || srcTable.name,
+          message: `Đã tách bill từ ${srcTable.name} sang ${dstTable ? dstTable.name : 'bill riêng'}`,
+        });
+        return makeResponse({ ok: true, sourceOrder: srcOrder, splitOrder: newOrder }, config);
+      }
+    }
+    return makeResponse({ ok: false, message: 'Không thể tách bàn' }, config, 400);
+  }
+
+  const tableKitchenMatch = path.match(/^\/tables\/([^/]+)\/kitchen$/);
+  if (tableKitchenMatch && method === 'POST') {
+    const tbl = db.tables.find((t) => t.id === tableKitchenMatch[1]);
+    if (tbl && tbl.activeOrderId) {
+      const order = db.orders.find((o) => o.id === tbl.activeOrderId);
+      if (order) {
+        const unsent = order.items.filter((i) => !i.sentToKitchen);
+        order.items.forEach((i) => (i.sentToKitchen = true));
+        order.kitchenSentAt = new Date().toISOString();
+        saveDb(db);
+        broadcastLocalEvent('kitchen.sent', {
+          storeId: order.storeId,
+          tableId: tbl.id,
+          tableName: tbl.name,
+          orderId: order.id,
+          orderCode: order.code,
+          message: `🍳 Đã gửi bếp ${tbl.name} (#${order.code}) — ${unsent.length || order.items.length} món`,
+          at: order.kitchenSentAt,
+        });
+        return makeResponse({ ok: true, order, sentCount: unsent.length || order.items.length }, config);
+      }
+    }
+    return makeResponse({ ok: false }, config, 404);
+  }
+
+  const tableIdMatch = path.match(/^\/tables\/([^/]+)$/);
+  if (tableIdMatch) {
+    const id = tableIdMatch[1];
+    if (method === 'GET') {
+      const tbl = db.tables.find((t) => t.id === id);
+      return makeResponse(tbl ? enrichTable(db, tbl) : null, config);
+    }
+    if (method === 'PATCH' || method === 'PUT') {
+      const idx = db.tables.findIndex((t) => t.id === id);
+      if (idx >= 0) {
+        db.tables[idx] = { ...db.tables[idx], ...body, id } as LocalDiningTable;
+        saveDb(db);
+        return makeResponse(enrichTable(db, db.tables[idx]), config);
+      }
+    }
+    if (method === 'DELETE') {
+      db.tables = db.tables.filter((t) => t.id !== id);
+      saveDb(db);
+      return makeResponse({ ok: true }, config);
+    }
+  }
+
+  // ---------------- E-INVOICE (HĐĐT Nghị định 70) ----------------
+  if (path === '/einvoices/config') {
+    if (method === 'GET') {
+      return makeResponse(db.einvoiceConfig, config);
+    }
+    if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
+      db.einvoiceConfig = {
+        ...db.einvoiceConfig,
+        ...(body as Partial<LocalEInvoiceConfig>),
+        connected: body.connected !== undefined ? Boolean(body.connected) : true,
+        updatedAt: new Date().toISOString(),
+      };
+      saveDb(db);
+      return makeResponse(db.einvoiceConfig, config);
+    }
+  }
+
+  if (path === '/einvoices/issue' && method === 'POST') {
+    const orderId = String(body.orderId || '');
+    const order = db.orders.find((o) => o.id === orderId);
+    if (!order) return makeResponse({ message: 'Không tìm thấy đơn hàng' }, config, 404);
+    const inv = issueEInvoiceForOrder(db, order, {
+      buyerName: body.buyerName ? String(body.buyerName) : undefined,
+      buyerTaxCode: body.buyerTaxCode ? String(body.buyerTaxCode) : undefined,
+      buyerAddress: body.buyerAddress ? String(body.buyerAddress) : undefined,
+      buyerEmail: body.buyerEmail ? String(body.buyerEmail) : undefined,
+    });
+    saveDb(db);
+    return makeResponse(inv, config, 201);
+  }
+
+  if (path === '/einvoices' && method === 'GET') {
+    let list = db.einvoices.filter((e) => !activeStoreId || e.storeId === activeStoreId);
+    if (q) {
+      const term = q.trim().toLowerCase();
+      list = list.filter(
+        (e) =>
+          e.invoiceNo.toLowerCase().includes(term) ||
+          e.cqtCode.toLowerCase().includes(term) ||
+          e.orderCode.toLowerCase().includes(term) ||
+          e.buyerName.toLowerCase().includes(term),
+      );
+    }
+    return makeResponse(paginate(list, page, limit), config);
+  }
+
+  // ---------------- STORES ----------------
+  if (path === '/stores') {
+    if (method === 'GET') {
+      const list = filterSearch(db.stores as unknown as Record<string, unknown>[], q, ['name', 'address', 'phone']);
+      return makeResponse(paginate(list, page, limit), config);
+    }
+    if (method === 'POST') {
+      const item: LocalStore = {
+        id: genId('store'),
+        name: String(body.name || 'Quan Thit - Cơ sở mới'),
+        address: body.address ? String(body.address) : undefined,
+        phone: body.phone ? String(body.phone) : undefined,
+      };
+      db.stores.push(item);
+      saveDb(db);
+      return makeResponse(item, config, 201);
+    }
+  }
+  const storeMatch = path.match(/^\/stores\/([^/]+)$/);
+  if (storeMatch) {
+    const id = storeMatch[1];
+    if (method === 'PATCH' || method === 'PUT') {
+      const idx = db.stores.findIndex((s) => s.id === id);
+      if (idx >= 0) {
+        db.stores[idx] = { ...db.stores[idx], ...body, id };
+        saveDb(db);
+        return makeResponse(db.stores[idx], config);
+      }
+    }
+    if (method === 'DELETE') {
+      db.stores = db.stores.filter((s) => s.id !== id);
+      saveDb(db);
+      return makeResponse({ ok: true }, config);
+    }
+  }
+
+  // ---------------- USERS ----------------
+  if (path === '/users') {
+    if (method === 'GET') {
+      const list = filterSearch(db.users as unknown as Record<string, unknown>[], q, ['name', 'email', 'phone']);
+      return makeResponse(paginate(list, page, limit), config);
+    }
+    if (method === 'POST') {
+      const item: LocalUser = {
+        id: genId('user'),
+        name: String(body.name || 'Nhân viên'),
+        email: String(body.email || ''),
+        phone: body.phone ? String(body.phone) : undefined,
+        role: (body.role as LocalUser['role']) || 'CASHIER',
+        storeIds: Array.isArray(body.storeIds) ? (body.storeIds as string[]) : [],
+        tenantId: 'tenant-quanthit',
+        active: true,
+      };
+      db.users.push(item);
+      saveDb(db);
+      return makeResponse(item, config, 201);
+    }
+  }
+  const userMatch = path.match(/^\/users\/([^/]+)$/);
+  if (userMatch) {
+    const id = userMatch[1];
+    if (method === 'PATCH' || method === 'PUT') {
+      const idx = db.users.findIndex((u) => u.id === id);
+      if (idx >= 0) {
+        db.users[idx] = { ...db.users[idx], ...body, id } as LocalUser;
+        saveDb(db);
+        return makeResponse(db.users[idx], config);
+      }
+    }
+    if (method === 'DELETE') {
+      db.users = db.users.filter((u) => u.id !== id);
+      saveDb(db);
+      return makeResponse({ ok: true }, config);
+    }
+  }
+
+  // ---------------- CATEGORIES ----------------
+  if (path === '/categories') {
+    if (method === 'GET') {
+      const sorted = [...db.categories].sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+      const list = filterSearch(sorted as unknown as Record<string, unknown>[], q, ['name', 'description']);
+      return makeResponse(paginate(list, page, limit), config);
+    }
+    if (method === 'POST') {
+      const item: LocalCategory = {
+        id: genId('cat'),
+        name: String(body.name || 'Danh mục'),
+        description: body.description ? String(body.description) : undefined,
+        sortOrder: Number(body.sortOrder || 0),
+      };
+      db.categories.push(item);
+      saveDb(db);
+      return makeResponse(item, config, 201);
+    }
+  }
+  const catMatch = path.match(/^\/categories\/([^/]+)$/);
+  if (catMatch) {
+    const id = catMatch[1];
+    if (method === 'PATCH' || method === 'PUT') {
+      const idx = db.categories.findIndex((c) => c.id === id);
+      if (idx >= 0) {
+        db.categories[idx] = { ...db.categories[idx], ...body, id } as LocalCategory;
+        saveDb(db);
+        return makeResponse(db.categories[idx], config);
+      }
+    }
+    if (method === 'DELETE') {
+      db.categories = db.categories.filter((c) => c.id !== id);
+      saveDb(db);
+      return makeResponse({ ok: true }, config);
+    }
+  }
+
+  // ---------------- PRODUCTS ----------------
+  const barcodeMatch = path.match(/^\/products\/barcode\/(.+)$/);
+  if (barcodeMatch && method === 'GET') {
+    const code = decodeURIComponent(barcodeMatch[1]).toLowerCase();
+    const found = db.products.find(
+      (p) => p.barcode?.toLowerCase() === code || p.sku?.toLowerCase() === code,
+    );
+    return makeResponse(found || null, config);
+  }
+  if (path === '/products') {
+    if (method === 'GET') {
+      const catMap = new Map(db.categories.map((c) => [c.id, c]));
+      const enriched = db.products.map((p) => ({
+        ...p,
+        category: p.categoryId ? catMap.get(p.categoryId) : undefined,
+      }));
+      const list = filterSearch(enriched as unknown as Record<string, unknown>[], q, ['name', 'sku', 'barcode']);
+      return makeResponse(paginate(list, page, limit), config);
+    }
+    if (method === 'POST') {
+      const item: LocalProduct = {
+        id: genId('prod'),
+        sku: String(body.sku || `QT${Date.now().toString().slice(-4)}`),
+        barcode: String(body.barcode || ''),
+        name: String(body.name || 'Món mới'),
+        unit: String(body.unit || 'Đĩa'),
+        price: Math.round(Number(body.price || 0)),
+        cost: Math.round(Number(body.cost || 0)),
+        trackStock: body.trackStock !== false,
+        categoryId: String(body.categoryId || db.categories[0]?.id || ''),
+        imageUrl: body.imageUrl ? String(body.imageUrl) : undefined,
+        modifiers: Array.isArray(body.modifiers) ? (body.modifiers as ProductModifier[]) : undefined,
+        isTimed: Boolean(body.isTimed),
+        roundMinutes: body.roundMinutes ? Number(body.roundMinutes) : undefined,
+      };
+      db.products.unshift(item);
+      db.stores.forEach((s) => {
+        db.inventory.push({ id: genId('inv'), storeId: s.id, productId: item.id, qty: 25 });
+      });
+      saveDb(db);
+      return makeResponse(item, config, 201);
+    }
+  }
+  const prodMatch = path.match(/^\/products\/([^/]+)$/);
+  if (prodMatch) {
+    const id = prodMatch[1];
+    if (method === 'PATCH' || method === 'PUT') {
+      const idx = db.products.findIndex((p) => p.id === id);
+      if (idx >= 0) {
+        db.products[idx] = { ...db.products[idx], ...body, id } as LocalProduct;
+        saveDb(db);
+        return makeResponse(db.products[idx], config);
+      }
+    }
+    if (method === 'DELETE') {
+      db.products = db.products.filter((p) => p.id !== id);
+      db.inventory = db.inventory.filter((i) => i.productId !== id);
+      saveDb(db);
+      return makeResponse({ ok: true }, config);
+    }
+  }
+
+  // ---------------- INVENTORY ----------------
+  if (path === '/inventory' && method === 'GET') {
+    const prodMap = new Map(db.products.map((p) => [p.id, p]));
+    let rows = db.inventory
+      .filter((i) => i.storeId === activeStoreId && prodMap.has(i.productId))
+      .map((i) => ({ ...i, product: prodMap.get(i.productId) }));
+    if (q) {
+      const term = q.trim().toLowerCase();
+      rows = rows.filter(
+        (r) =>
+          r.product?.name.toLowerCase().includes(term) ||
+          r.product?.sku?.toLowerCase().includes(term) ||
+          r.product?.barcode?.toLowerCase().includes(term),
+      );
+    }
+    return makeResponse(paginate(rows, page, limit), config);
+  }
+  if (path === '/inventory/adjust' && method === 'POST') {
+    const targetStore = String(body.storeId || activeStoreId);
+    const productId = String(body.productId || '');
+    const delta = Number(body.delta ?? body.qty ?? 0);
+    const updated = adjustStock(db, targetStore, productId, delta);
+    saveDb(db);
+    return makeResponse(updated, config);
+  }
+  if (path === '/inventory/transfer' && method === 'POST') {
+    const fromStoreId = String(body.fromStoreId || activeStoreId);
+    const toStoreId = String(body.toStoreId || '');
+    const productId = String(body.productId || '');
+    const qty = Math.abs(Number(body.qty || 0));
+    adjustStock(db, fromStoreId, productId, -qty);
+    if (toStoreId) adjustStock(db, toStoreId, productId, qty);
+    saveDb(db);
+    return makeResponse({ ok: true }, config);
+  }
+
+  // ---------------- SUPPLIERS ----------------
+  if (path === '/suppliers') {
+    if (method === 'GET') {
+      const list = filterSearch(db.suppliers as unknown as Record<string, unknown>[], q, ['name', 'phone', 'email']);
+      return makeResponse(paginate(list, page, limit), config);
+    }
+    if (method === 'POST') {
+      const item: LocalSupplier = {
+        id: genId('sup'),
+        name: String(body.name || 'Nhà cung cấp'),
+        phone: body.phone ? String(body.phone) : undefined,
+        email: body.email ? String(body.email) : undefined,
+        address: body.address ? String(body.address) : undefined,
+        taxCode: body.taxCode ? String(body.taxCode) : undefined,
+        debt: 0,
+      };
+      db.suppliers.unshift(item);
+      saveDb(db);
+      return makeResponse(item, config, 201);
+    }
+  }
+  const supMatch = path.match(/^\/suppliers\/([^/]+)$/);
+  if (supMatch) {
+    const id = supMatch[1];
+    if (method === 'PATCH' || method === 'PUT') {
+      const idx = db.suppliers.findIndex((s) => s.id === id);
+      if (idx >= 0) {
+        db.suppliers[idx] = { ...db.suppliers[idx], ...body, id } as LocalSupplier;
+        saveDb(db);
+        return makeResponse(db.suppliers[idx], config);
+      }
+    }
+    if (method === 'DELETE') {
+      db.suppliers = db.suppliers.filter((s) => s.id !== id);
+      saveDb(db);
+      return makeResponse({ ok: true }, config);
+    }
+  }
+
+  // ---------------- PURCHASE ORDERS ----------------
+  if (path === '/purchase-orders') {
+    if (method === 'GET') {
+      const list = db.purchaseOrders.filter((po) => !params.storeId || po.storeId === activeStoreId);
+      return makeResponse(paginate(list, page, limit), config);
+    }
+    if (method === 'POST') {
+      const prodMap = new Map(db.products.map((p) => [p.id, p]));
+      const sup = db.suppliers.find((s) => s.id === body.supplierId);
+      const rawItems = Array.isArray(body.items) ? (body.items as { productId: string; qty: number; cost: number }[]) : [];
+      const items = rawItems.map((i) => ({
+        productId: i.productId,
+        qty: Number(i.qty || 1),
+        cost: Math.round(Number(i.cost || 0)),
+        product: prodMap.get(i.productId) ? { id: i.productId, name: prodMap.get(i.productId)!.name } : undefined,
+      }));
+      const total = items.reduce((s, i) => s + i.qty * i.cost, 0);
+      const po: LocalPurchaseOrder = {
+        id: genId('po'),
+        code: `PN${Date.now().toString().slice(-6)}`,
+        storeId: String(body.storeId || activeStoreId),
+        supplierId: sup?.id,
+        supplier: sup ? { id: sup.id, name: sup.name } : undefined,
+        status: 'ORDERED',
+        total,
+        note: body.note ? String(body.note) : undefined,
+        items,
+        createdAt: new Date().toISOString(),
+      };
+      db.purchaseOrders.unshift(po);
+      saveDb(db);
+      return makeResponse(po, config, 201);
+    }
+  }
+  const poReceiveMatch = path.match(/^\/purchase-orders\/([^/]+)\/receive$/);
+  if (poReceiveMatch && method === 'POST') {
+    const po = db.purchaseOrders.find((p) => p.id === poReceiveMatch[1]);
+    if (po && po.status !== 'RECEIVED') {
+      po.status = 'RECEIVED';
+      po.receivedAt = new Date().toISOString();
+      po.items.forEach((it) => adjustStock(db, po.storeId, it.productId, it.qty));
+      saveDb(db);
+    }
+    return makeResponse(po || { ok: true }, config);
+  }
+
+  // ---------------- CUSTOMERS ----------------
+  if (path === '/customers') {
+    if (method === 'GET') {
+      const list = filterSearch(db.customers as unknown as Record<string, unknown>[], q, ['name', 'phone', 'email']);
+      return makeResponse(paginate(list, page, limit), config);
+    }
+    if (method === 'POST') {
+      const item: LocalCustomer = {
+        id: genId('cus'),
+        name: String(body.name || 'Khách hàng'),
+        phone: body.phone ? String(body.phone) : undefined,
+        email: body.email ? String(body.email) : undefined,
+        address: body.address ? String(body.address) : undefined,
+        points: 0,
+        debt: 0,
+      };
+      db.customers.unshift(item);
+      saveDb(db);
+      return makeResponse(item, config, 201);
+    }
+  }
+  const cusMatch = path.match(/^\/customers\/([^/]+)$/);
+  if (cusMatch) {
+    const id = cusMatch[1];
+    if (method === 'PATCH' || method === 'PUT') {
+      const idx = db.customers.findIndex((c) => c.id === id);
+      if (idx >= 0) {
+        db.customers[idx] = { ...db.customers[idx], ...body, id } as LocalCustomer;
+        saveDb(db);
+        return makeResponse(db.customers[idx], config);
+      }
+    }
+    if (method === 'DELETE') {
+      db.customers = db.customers.filter((c) => c.id !== id);
+      saveDb(db);
+      return makeResponse({ ok: true }, config);
+    }
+  }
+
+  // ---------------- PROMOTIONS ----------------
+  if (path === '/promotions') {
+    if (method === 'GET') {
+      const list = filterSearch(db.promotions as unknown as Record<string, unknown>[], q, ['name', 'code']);
+      return makeResponse(paginate(list, page, limit), config);
+    }
+    if (method === 'POST') {
+      const item: LocalPromotion = {
+        id: genId('promo'),
+        name: String(body.name || 'Khuyến mãi'),
+        code: body.code ? String(body.code) : undefined,
+        type: (body.type as LocalPromotion['type']) || 'PERCENT',
+        conditions: (body.conditions as Record<string, unknown>) || {},
+        active: body.active !== false,
+        startAt: body.startAt ? String(body.startAt) : undefined,
+        endAt: body.endAt ? String(body.endAt) : undefined,
+      };
+      db.promotions.unshift(item);
+      saveDb(db);
+      return makeResponse(item, config, 201);
+    }
+  }
+  const promoMatch = path.match(/^\/promotions\/([^/]+)$/);
+  if (promoMatch) {
+    const id = promoMatch[1];
+    if (method === 'PATCH' || method === 'PUT') {
+      const idx = db.promotions.findIndex((p) => p.id === id);
+      if (idx >= 0) {
+        db.promotions[idx] = { ...db.promotions[idx], ...body, id } as LocalPromotion;
+        saveDb(db);
+        return makeResponse(db.promotions[idx], config);
+      }
+    }
+    if (method === 'DELETE') {
+      db.promotions = db.promotions.filter((p) => p.id !== id);
+      saveDb(db);
+      return makeResponse({ ok: true }, config);
+    }
+  }
+
+  // ---------------- BANK ACCOUNTS ----------------
+  if (path === '/bank-accounts') {
+    if (method === 'GET') {
+      const list = filterSearch(db.bankAccounts as unknown as Record<string, unknown>[], q, ['accountNo', 'accountName', 'bankName']);
+      return makeResponse(paginate(list, page, limit), config);
+    }
+    if (method === 'POST') {
+      const bankBin = String(body.bankBin || '970422');
+      const isDefault = Boolean(body.isDefault);
+      if (isDefault) db.bankAccounts.forEach((b) => (b.isDefault = false));
+      const item: LocalBankAccount = {
+        id: genId('bank'),
+        bankBin,
+        bankName: BANK_NAMES[bankBin] || String(body.bankName || bankBin),
+        accountNo: String(body.accountNo || ''),
+        accountName: String(body.accountName || '').toUpperCase(),
+        provider: (body.provider as LocalBankAccount['provider']) || 'SEPAY',
+        webhookSecret: body.webhookSecret ? String(body.webhookSecret) : undefined,
+        isDefault: isDefault || db.bankAccounts.length === 0,
+      };
+      db.bankAccounts.unshift(item);
+      saveDb(db);
+      return makeResponse(item, config, 201);
+    }
+  }
+  const bankMatch = path.match(/^\/bank-accounts\/([^/]+)$/);
+  if (bankMatch) {
+    const id = bankMatch[1];
+    if (method === 'PATCH' || method === 'PUT') {
+      const idx = db.bankAccounts.findIndex((b) => b.id === id);
+      if (idx >= 0) {
+        if (body.isDefault) db.bankAccounts.forEach((b) => (b.isDefault = false));
+        const bankBin = String(body.bankBin || db.bankAccounts[idx].bankBin);
+        db.bankAccounts[idx] = {
+          ...db.bankAccounts[idx],
+          ...body,
+          id,
+          bankBin,
+          bankName: BANK_NAMES[bankBin] || db.bankAccounts[idx].bankName,
+        } as LocalBankAccount;
+        saveDb(db);
+        return makeResponse(db.bankAccounts[idx], config);
+      }
+    }
+    if (method === 'DELETE') {
+      db.bankAccounts = db.bankAccounts.filter((b) => b.id !== id);
+      saveDb(db);
+      return makeResponse({ ok: true }, config);
+    }
+  }
+
+  // ---------------- ORDERS ----------------
+  if (path === '/orders') {
+    if (method === 'GET') {
+      let list = db.orders.filter((o) => !activeStoreId || o.storeId === activeStoreId);
+      if (params.status) list = list.filter((o) => o.status === params.status);
+      if (q) {
+        const term = q.trim().toLowerCase();
+        list = list.filter(
+          (o) =>
+            o.code.toLowerCase().includes(term) ||
+            (o.tableName && o.tableName.toLowerCase().includes(term)) ||
+            (o.customer?.name && o.customer.name.toLowerCase().includes(term)),
+        );
+      }
+      return makeResponse(paginate(list, page, limit), config);
+    }
+    if (method === 'POST') {
+      const prodMap = new Map(db.products.map((p) => [p.id, p]));
+      const rawItems = Array.isArray(body.items)
+        ? (body.items as {
+            productId: string;
+            qty: number;
+            price: number;
+            discount?: number;
+            modifiers?: SelectedModifier[];
+            note?: string;
+            isTimed?: boolean;
+            startedAt?: string;
+            durationMinutes?: number;
+            roundMinutes?: number;
+            sentToKitchen?: boolean;
+          }[])
+        : [];
+      const items: LocalOrderItem[] = rawItems.map((i) => {
+        const p = prodMap.get(i.productId);
+        const name = p?.name || i.productId;
+        return {
+          id: genId('oi'),
+          productId: i.productId,
+          qty: Number(i.qty || 1),
+          price: Math.round(Number(i.price ?? p?.price ?? 0)),
+          discount: Math.round(Number(i.discount || 0)),
+          name,
+          modifiers: Array.isArray(i.modifiers) ? i.modifiers : undefined,
+          note: i.note ? String(i.note) : undefined,
+          isTimed: i.isTimed ?? p?.isTimed,
+          startedAt: i.startedAt,
+          durationMinutes: i.durationMinutes,
+          roundMinutes: i.roundMinutes ?? p?.roundMinutes,
+          sentToKitchen: Boolean(body.sendToKitchen || i.sentToKitchen),
+          product: { name },
+        };
+      });
+
+      const cust = body.customerId ? db.customers.find((c) => c.id === body.customerId) : undefined;
+      const orderStoreId = String(body.storeId || activeStoreId);
+      const actor = resolveCurrentUser(db, config);
+      const tableId = body.tableId ? String(body.tableId) : null;
+      const targetTable = tableId ? db.tables.find((t) => t.id === tableId) : null;
+      const tableName = targetTable?.name || (body.tableName ? String(body.tableName) : 'Mang về');
+      const createdByName = body.createdByName ? String(body.createdByName) : actor.name;
+      const createdByRole = body.createdByRole ? String(body.createdByRole) : actor.role;
+
+      const order: LocalOrder = {
+        id: genId('ord'),
+        clientId: body.clientId ? String(body.clientId) : undefined,
+        code: makeOrderCode(),
+        storeId: orderStoreId,
+        customerId: cust?.id ?? null,
+        customer: cust ? { id: cust.id, name: cust.name, phone: cust.phone } : null,
+        user: { id: actor.id, name: actor.name, email: actor.email },
+        tableId: targetTable?.id ?? null,
+        tableName,
+        createdByName,
+        createdByRole,
+        status: 'PENDING_PAYMENT',
+        subtotal: 0,
+        discount: Math.round(Number(body.discount || 0)),
+        total: 0,
+        paid: 0,
+        debt: 0,
+        note: body.note ? String(body.note) : undefined,
+        kitchenSentAt: body.sendToKitchen ? new Date().toISOString() : undefined,
+        items,
+        payments: [],
+        createdAt: new Date().toISOString(),
+      };
+      recalcOrder(order);
+
+      items.forEach((it) => adjustStock(db, orderStoreId, it.productId, -it.qty));
+      db.orders.unshift(order);
+
+      if (targetTable) {
+        targetTable.activeOrderId = order.id;
+        targetTable.occupiedSince = order.createdAt;
+      }
+
+      saveDb(db);
+      broadcastLocalEvent('order.created', {
+        orderId: order.id,
+        orderCode: order.code,
+        storeId: order.storeId,
+        tableId: order.tableId || undefined,
+        tableName: order.tableName,
+        total: order.total,
+        amount: order.total,
+        createdByName: order.createdByName,
+        createdByRole: order.createdByRole,
+        message: `${order.createdByName || actor.name} vừa tạo đơn #${order.code}${order.tableName ? ` (${order.tableName})` : ''} — ${money(order.total)}`,
+        at: order.createdAt,
+      });
+      if (body.sendToKitchen) {
+        broadcastLocalEvent('kitchen.sent', {
+          storeId: order.storeId,
+          tableId: order.tableId || undefined,
+          tableName: order.tableName,
+          orderId: order.id,
+          orderCode: order.code,
+          message: `🍳 Đã gửi bếp ${order.tableName} (#${order.code}) — ${items.length} món`,
+          at: order.kitchenSentAt,
+        });
+      }
+      return makeResponse(order, config, 201);
+    }
+  }
+
+  // Append items to an existing open order (for "➕ Gọi thêm món" on occupied table!)
+  const orderItemsMatch = path.match(/^\/orders\/([^/]+)\/items$/);
+  if (orderItemsMatch && method === 'POST') {
+    const order = db.orders.find((o) => o.id === orderItemsMatch[1]);
+    if (!order) return makeResponse({ message: 'Không tìm thấy đơn hàng' }, config, 404);
+    const prodMap = new Map(db.products.map((p) => [p.id, p]));
+    const rawItems = Array.isArray(body.items)
+      ? (body.items as {
+          productId: string;
+          qty: number;
+          price: number;
+          discount?: number;
+          modifiers?: SelectedModifier[];
+          note?: string;
+          isTimed?: boolean;
+          startedAt?: string;
+          durationMinutes?: number;
+          roundMinutes?: number;
+        }[])
+      : [];
+    const added: LocalOrderItem[] = rawItems.map((i) => {
+      const p = prodMap.get(i.productId);
+      const name = p?.name || i.productId;
+      return {
+        id: genId('oi'),
+        productId: i.productId,
+        qty: Number(i.qty || 1),
+        price: Math.round(Number(i.price ?? p?.price ?? 0)),
+        discount: Math.round(Number(i.discount || 0)),
+        name,
+        modifiers: Array.isArray(i.modifiers) ? i.modifiers : undefined,
+        note: i.note ? String(i.note) : undefined,
+        isTimed: i.isTimed ?? p?.isTimed,
+        startedAt: i.startedAt,
+        durationMinutes: i.durationMinutes,
+        roundMinutes: i.roundMinutes ?? p?.roundMinutes,
+        sentToKitchen: Boolean(body.sendToKitchen),
+        product: { name },
+      };
+    });
+    added.forEach((it) => {
+      order.items.push(it);
+      adjustStock(db, order.storeId, it.productId, -it.qty);
+    });
+    if (body.discount !== undefined) {
+      order.discount = Math.max(0, Math.round(Number(body.discount || 0)));
+    }
+    if (body.note) {
+      order.note = order.note ? `${order.note} | ${String(body.note)}` : String(body.note);
+    }
+    if (body.sendToKitchen) {
+      order.kitchenSentAt = new Date().toISOString();
+    }
+    recalcOrder(order);
+    saveDb(db);
+    broadcastLocalEvent('order.updated', {
+      orderId: order.id,
+      orderCode: order.code,
+      storeId: order.storeId,
+      tableId: order.tableId || undefined,
+      tableName: order.tableName,
+      total: order.total,
+      message: `➕ Gọi thêm ${added.length} món cho ${order.tableName || `#${order.code}`}`,
+    });
+    if (body.sendToKitchen) {
+      broadcastLocalEvent('kitchen.sent', {
+        storeId: order.storeId,
+        tableId: order.tableId || undefined,
+        tableName: order.tableName,
+        orderId: order.id,
+        orderCode: order.code,
+        message: `🍳 Đã gửi bếp thêm ${added.length} món — ${order.tableName || `#${order.code}`}`,
+      });
+    }
+    return makeResponse(order, config);
+  }
+
+  const orderKitchenMatch = path.match(/^\/orders\/([^/]+)\/kitchen$/);
+  if (orderKitchenMatch && method === 'POST') {
+    const order = db.orders.find((o) => o.id === orderKitchenMatch[1]);
+    if (order) {
+      order.items.forEach((i) => (i.sentToKitchen = true));
+      order.kitchenSentAt = new Date().toISOString();
+      saveDb(db);
+      broadcastLocalEvent('kitchen.sent', {
+        storeId: order.storeId,
+        tableId: order.tableId || undefined,
+        tableName: order.tableName,
+        orderId: order.id,
+        orderCode: order.code,
+        message: `🍳 Đã gửi bếp ${order.tableName || `#${order.code}`} — ${order.items.length} món`,
+        at: order.kitchenSentAt,
+      });
+      return makeResponse({ ok: true, order }, config);
+    }
+    return makeResponse({ ok: false }, config, 404);
+  }
+
+  const orderVietQrMatch = path.match(/^\/orders\/([^/]+)\/vietqr$/);
+  if (orderVietQrMatch && method === 'POST') {
+    const order = db.orders.find((o) => o.id === orderVietQrMatch[1]);
+    const bank = db.bankAccounts.find((b) => b.isDefault) || db.bankAccounts[0] || DEFAULT_BANK_ACCOUNT;
+    const amount = order ? Math.max(0, order.total - order.paid) || order.total : 0;
+    const rawCode = order?.code || 'ORDER';
+    const content = rawCode.startsWith('QT') ? rawCode : `QT${rawCode}`;
+    const bankName = bank.bankName || BANK_NAMES[bank.bankBin] || 'MB Bank';
+    const qrDataUrl = buildVietQrUrl(bank.bankBin, bank.accountNo, bank.accountName, amount, content);
+    const staticQrUrl = buildStaticVietQrUrl(bank.bankBin, bank.accountNo, bank.accountName);
+    return makeResponse(
+      {
+        qrDataUrl,
+        staticQrUrl,
+        qrString: `${bank.bankBin}|${bank.accountNo}|${amount}|${content}`,
+        amount,
+        content,
+        bankAccount: {
+          bankBin: bank.bankBin,
+          bankName,
+          accountNo: bank.accountNo,
+          accountName: bank.accountName,
+        },
+      },
+      config,
+    );
+  }
+
+  const orderPayMatch = path.match(/^\/orders\/([^/]+)\/pay$/);
+  if (orderPayMatch && method === 'POST') {
+    const order = db.orders.find((o) => o.id === orderPayMatch[1]);
+    if (order) {
+      const payMethod = String(body.method || 'CASH');
+      const amount = Math.max(0, Math.round(Number(body.amount ?? Math.max(0, order.total - order.paid))));
+      if (payMethod === 'DEBT') {
+        order.debt = Math.max(0, order.total - order.paid);
+        if (order.customerId) {
+          const cust = db.customers.find((c) => c.id === order.customerId);
+          if (cust) cust.debt = Number(cust.debt || 0) + order.debt;
+        }
+        order.payments.push({ id: genId('pay'), method: 'DEBT', amount, status: 'DEBT', createdAt: new Date().toISOString() });
+        releaseTableForOrder(db, order.id);
+      } else {
+        order.paid = Math.min(order.total, order.paid + amount);
+        order.debt = Math.max(0, order.total - order.paid);
+        if (order.paid >= order.total) {
+          order.status = 'PAID';
+          releaseTableForOrder(db, order.id);
+          if (db.einvoiceConfig.autoIssue && db.einvoiceConfig.connected) {
+            issueEInvoiceForOrder(db, order);
+          }
+        }
+        order.payments.push({ id: genId('pay'), method: payMethod, amount, status: 'SUCCESS', createdAt: new Date().toISOString() });
+
+        const openShift = db.shifts.find((s) => s.storeId === order.storeId && !s.closedAt);
+        if (openShift) {
+          if (payMethod === 'CASH') {
+            openShift.cashSales += amount;
+            openShift.expectedCash = openShift.openingCash + openShift.cashSales;
+          } else if (payMethod === 'VIETQR') {
+            openShift.vietqrSales += amount;
+          } else {
+            openShift.cardSales += amount;
+          }
+          openShift.totalSales += amount;
+          openShift.orderCount += 1;
+        }
+      }
+      saveDb(db);
+      const actor = resolveCurrentUser(db, config);
+      broadcastLocalEvent('payment.received', {
+        orderId: order.id,
+        orderCode: order.code,
+        storeId: order.storeId,
+        tableId: order.tableId || undefined,
+        tableName: order.tableName,
+        amount,
+        method: payMethod,
+        total: order.total,
+        createdByName: actor.name,
+        createdByRole: actor.role,
+        message: `Đã nhận ${money(amount)} (${payMethod}) — đơn #${order.code}${order.tableName ? ` (${order.tableName})` : ''}`,
+        at: new Date().toISOString(),
+      });
+      return makeResponse(order, config);
+    }
+    return makeResponse({ ok: true }, config);
+  }
+
+  const orderCancelMatch = path.match(/^\/orders\/([^/]+)\/cancel$/);
+  if (orderCancelMatch && method === 'POST') {
+    const order = db.orders.find((o) => o.id === orderCancelMatch[1]);
+    if (order && order.status !== 'CANCELLED') {
+      order.status = 'CANCELLED';
+      releaseTableForOrder(db, order.id);
+      order.items.forEach((it) => adjustStock(db, order.storeId, it.productId, it.qty));
+      saveDb(db);
+      broadcastLocalEvent('table.updated', { storeId: order.storeId, orderId: order.id, tableName: order.tableName });
+    }
+    return makeResponse(order || { ok: true }, config);
+  }
+
+  const orderRefundMatch = path.match(/^\/orders\/([^/]+)\/refund$/);
+  if (orderRefundMatch && method === 'POST') {
+    const order = db.orders.find((o) => o.id === orderRefundMatch[1]);
+    if (order && order.status !== 'REFUNDED') {
+      order.status = 'REFUNDED';
+      releaseTableForOrder(db, order.id);
+      order.items.forEach((it) => adjustStock(db, order.storeId, it.productId, it.qty));
+      saveDb(db);
+    }
+    return makeResponse(order || { ok: true }, config);
+  }
+
+  const orderGetMatch = path.match(/^\/orders\/([^/]+)$/);
+  if (orderGetMatch && method === 'GET') {
+    const order = db.orders.find((o) => o.id === orderGetMatch[1]);
+    return makeResponse(order || null, config);
+  }
+
+  // ---------------- SHIFTS ----------------
+  if (path === '/shifts/current' && method === 'GET') {
+    const current = db.shifts.find((s) => s.storeId === activeStoreId && !s.closedAt) || null;
+    return makeResponse(current, config);
+  }
+  if (path === '/shifts' && method === 'GET') {
+    const list = db.shifts.filter((s) => s.storeId === activeStoreId);
+    return makeResponse(paginate(list, page, limit), config);
+  }
+  if (path === '/shifts/open' && method === 'POST') {
+    const targetStore = String(body.storeId || activeStoreId);
+    const openingCash = Math.round(Number(body.openingCash || 0));
+    const actor = resolveCurrentUser(db, config);
+    const shift: LocalShift = {
+      id: genId('shift'),
+      storeId: targetStore,
+      openedAt: new Date().toISOString(),
+      closedAt: null,
+      openingCash,
+      closingCash: null,
+      expectedCash: openingCash,
+      cashSales: 0,
+      vietqrSales: 0,
+      cardSales: 0,
+      totalSales: 0,
+      orderCount: 0,
+      status: 'OPEN',
+      user: { id: actor.id, name: actor.name, email: actor.email },
+    };
+    db.shifts.unshift(shift);
+    saveDb(db);
+    return makeResponse(shift, config, 201);
+  }
+  const shiftCloseMatch = path.match(/^\/shifts\/([^/]+)\/close$/);
+  if (shiftCloseMatch && method === 'POST') {
+    const shift = db.shifts.find((s) => s.id === shiftCloseMatch[1]);
+    if (shift) {
+      shift.closedAt = new Date().toISOString();
+      shift.closingCash = Math.round(Number(body.closingCash ?? shift.expectedCash));
+      shift.note = body.note ? String(body.note) : undefined;
+      shift.status = 'CLOSED';
+      saveDb(db);
+      return makeResponse(shift, config);
+    }
+    return makeResponse({ ok: true }, config);
+  }
+
+  // ---------------- DEBTS ----------------
+  if (path === '/debts' && method === 'GET') {
+    const type = (params.type || 'CUSTOMER') as 'CUSTOMER' | 'SUPPLIER';
+    const transactions = db.debtTransactions.filter((t) => t.type === type);
+    const parties = type === 'CUSTOMER' ? db.customers : db.suppliers;
+    return makeResponse({ data: parties, transactions, total: parties.length }, config);
+  }
+  if (path === '/debts/pay' && method === 'POST') {
+    const type = (body.type || (body.supplierId ? 'SUPPLIER' : 'CUSTOMER')) as 'CUSTOMER' | 'SUPPLIER';
+    const amount = Math.max(0, Math.round(Number(body.amount || 0)));
+    const payMethod = String(body.method || 'CASH');
+    const note = body.note ? String(body.note) : undefined;
+    const tx: LocalDebtTx = {
+      id: genId('dtx'),
+      type,
+      amount,
+      method: payMethod,
+      note,
+      createdAt: new Date().toISOString(),
+    };
+    if (type === 'CUSTOMER' && body.customerId) {
+      const cust = db.customers.find((c) => c.id === body.customerId);
+      if (cust) {
+        cust.debt = Math.max(0, Number(cust.debt || 0) - amount);
+        tx.customerId = cust.id;
+        tx.customer = { name: cust.name };
+      }
+    } else if (type === 'SUPPLIER' && body.supplierId) {
+      const sup = db.suppliers.find((s) => s.id === body.supplierId);
+      if (sup) {
+        sup.debt = Math.max(0, Number(sup.debt || 0) - amount);
+        tx.supplierId = sup.id;
+        tx.supplier = { name: sup.name };
+      }
+    }
+    db.debtTransactions.unshift(tx);
+    saveDb(db);
+    return makeResponse(tx, config, 201);
+  }
+
+  // ---------------- REPORTS ----------------
+  const validOrders = () => {
+    const from = params.from ? new Date(`${params.from}T00:00:00`).getTime() : 0;
+    const to = params.to ? new Date(`${params.to}T23:59:59.999`).getTime() : Number.MAX_SAFE_INTEGER;
+    return db.orders.filter((o) => {
+      if (o.status === 'CANCELLED' || o.status === 'REFUNDED') return false;
+      if (activeStoreId && o.storeId !== activeStoreId) return false;
+      const t = new Date(o.createdAt).getTime();
+      return t >= from && t <= to;
+    });
+  };
+
+  if (path === '/reports/summary' && method === 'GET') {
+    const orders = validOrders();
+    const paidOrders = orders.filter((o) => o.status === 'PAID');
+    const prodMap = new Map(db.products.map((p) => [p.id, p]));
+    const revenue = paidOrders.reduce((s, o) => s + Number(o.total || 0), 0);
+    const cashRevenue = paidOrders.reduce(
+      (s, o) => s + o.payments.filter((p) => p.method === 'CASH').reduce((ps, p) => ps + Number(p.amount || 0), 0),
+      0,
+    );
+    const qrRevenue = paidOrders.reduce(
+      (s, o) => s + o.payments.filter((p) => p.method === 'VIETQR').reduce((ps, p) => ps + Number(p.amount || 0), 0),
+      0,
+    );
+    const cost = paidOrders.reduce(
+      (s, o) =>
+        s +
+        o.items.reduce((is, it) => {
+          const p = prodMap.get(it.productId);
+          return is + it.qty * Number(p?.cost || 0);
+        }, 0),
+      0,
+    );
+    const profit = Math.max(0, revenue - cost);
+    const orderCount = paidOrders.length;
+    return makeResponse(
+      {
+        revenue,
+        totalRevenue: revenue,
+        cashRevenue,
+        qrRevenue,
+        orders: orderCount,
+        orderCount,
+        profit,
+        grossProfit: profit,
+        avgOrderValue: orderCount > 0 ? Math.round(revenue / orderCount) : 0,
+        debt: orders.reduce((s, o) => s + Number(o.debt || 0), 0),
+      },
+      config,
+    );
+  }
+
+  if (path === '/reports/sales-by-day' && method === 'GET') {
+    const orders = validOrders().filter((o) => o.status === 'PAID');
+    const byDate = new Map<string, { date: string; revenue: number; orders: number }>();
+    orders.forEach((o) => {
+      const d = o.createdAt.slice(0, 10);
+      const cur = byDate.get(d) || { date: d, revenue: 0, orders: 0 };
+      cur.revenue += Number(o.total || 0);
+      cur.orders += 1;
+      byDate.set(d, cur);
+    });
+    const rows = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+    return makeResponse(rows, config);
+  }
+
+  if (path === '/reports/top-products' && method === 'GET') {
+    const orders = validOrders().filter((o) => o.status === 'PAID');
+    const map = new Map<string, { productId: string; name: string; qty: number; revenue: number }>();
+    orders.forEach((o) => {
+      o.items.forEach((it) => {
+        const cur = map.get(it.productId) || {
+          productId: it.productId,
+          name: it.product?.name || it.name || it.productId,
+          qty: 0,
+          revenue: 0,
+        };
+        cur.qty += Number(it.qty || 0);
+        cur.revenue += Number(it.qty || 0) * Number(it.price || 0) - Number(it.discount || 0);
+        map.set(it.productId, cur);
+      });
+    });
+    const rows = Array.from(map.values())
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, Number(params.limit || 10));
+    return makeResponse(rows, config);
+  }
+
+  if (path === '/reports/inventory-value' && method === 'GET') {
+    const prodMap = new Map(db.products.map((p) => [p.id, p]));
+    let totalCost = 0;
+    let totalRetail = 0;
+    let totalQty = 0;
+    const items = db.inventory
+      .filter((i) => i.storeId === activeStoreId && prodMap.has(i.productId) && prodMap.get(i.productId)?.trackStock !== false)
+      .map((i) => {
+        const p = prodMap.get(i.productId)!;
+        const val = i.qty * Number(p.cost || 0);
+        totalCost += val;
+        totalRetail += i.qty * Number(p.price || 0);
+        totalQty += i.qty;
+        return { productId: p.id, name: p.name, qty: i.qty, cost: p.cost, value: val };
+      });
+    return makeResponse({ totalValue: totalCost, totalCost, totalRetail, totalQty, items }, config);
+  }
+
+  // ---------------- SYNC ----------------
+  if (path === '/sync/push' && method === 'POST') {
+    const incoming = Array.isArray(body.orders) ? (body.orders as Record<string, unknown>[]) : [];
+    const prodMap = new Map(db.products.map((p) => [p.id, p]));
+    incoming.forEach((raw) => {
+      const clientId = raw.clientId ? String(raw.clientId) : undefined;
+      if (clientId && db.orders.some((o) => o.clientId === clientId)) return;
+      const items = (Array.isArray(raw.items) ? raw.items : []).map((it: Record<string, unknown>) => {
+        const pid = String(it.productId || '');
+        const name = String(it.name || prodMap.get(pid)?.name || pid);
+        return {
+          id: genId('oi'),
+          productId: pid,
+          qty: Number(it.qty || 1),
+          price: Number(it.price || 0),
+          discount: Number(it.discount || 0),
+          name,
+          product: { name },
+        };
+      });
+      const o: LocalOrder = {
+        id: genId('ord'),
+        clientId,
+        code: makeOrderCode(),
+        storeId: String(raw.storeId || activeStoreId),
+        customerId: raw.customerId ? String(raw.customerId) : null,
+        status: Number(raw.debt || 0) <= 0 ? 'PAID' : 'PENDING_PAYMENT',
+        subtotal: Number(raw.subtotal || 0),
+        discount: Number(raw.discount || 0),
+        total: Number(raw.total || 0),
+        paid: Number(raw.paid || 0),
+        debt: Number(raw.debt || 0),
+        tableName: raw.tableName ? String(raw.tableName) : 'Mang về',
+        note: raw.note ? String(raw.note) : undefined,
+        items,
+        payments: (Array.isArray(raw.payments) ? raw.payments : []).map((p: Record<string, unknown>) => ({
+          id: genId('pay'),
+          method: String(p.method || 'CASH'),
+          amount: Number(p.amount || 0),
+          status: 'SUCCESS',
+          createdAt: String(raw.createdAt || new Date().toISOString()),
+        })),
+        createdAt: String(raw.createdAt || new Date().toISOString()),
+      };
+      db.orders.unshift(o);
+    });
+    saveDb(db);
+    return makeResponse({ synced: incoming.length }, config);
+  }
+
+  if (path === '/sync/pull' && method === 'GET') {
+    return makeResponse(
+      {
+        stores: db.stores,
+        categories: db.categories,
+        products: db.products,
+        customers: db.customers,
+        promotions: db.promotions,
+        bankAccounts: db.bankAccounts,
+        tables: db.tables,
+      },
+      config,
+    );
+  }
+
+  return makeResponse({ data: [], total: 0 }, config);
+}

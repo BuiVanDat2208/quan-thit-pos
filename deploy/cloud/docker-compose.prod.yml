@@ -1,0 +1,141 @@
+# Biến thể CLOUD / VPS Production: PostgreSQL 16 + Redis 7 + Backend + Web + Nginx + Certbot SSL + Backup tự động.
+# Chạy: cd deploy/cloud && docker compose -f docker-compose.prod.yml up -d --build
+# File biến môi trường: deploy/cloud/.env (sao chép từ deploy/.env.example, bắt buộc đặt DOMAIN và LETSENCRYPT_EMAIL)
+name: mseller
+
+x-backend-env: &backend-env
+  DATABASE_URL: postgresql://${POSTGRES_USER:-mseller}:${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mseller}?schema=public
+  REDIS_URL: redis://redis:6379
+  JWT_SECRET: ${JWT_SECRET:?Thiếu JWT_SECRET}
+  JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Thiếu JWT_REFRESH_SECRET}
+  PORT: "3000"
+  CORS_ORIGINS: ${CORS_ORIGINS:-https://${DOMAIN}}
+  SEPAY_API_KEY: ${SEPAY_API_KEY:-}
+  CASSO_SECURE_TOKEN: ${CASSO_SECURE_TOKEN:-}
+  PAYOS_CLIENT_ID: ${PAYOS_CLIENT_ID:-}
+  PAYOS_API_KEY: ${PAYOS_API_KEY:-}
+  PAYOS_CHECKSUM_KEY: ${PAYOS_CHECKSUM_KEY:-}
+  FCM_SERVICE_ACCOUNT_JSON: ${FCM_SERVICE_ACCOUNT_JSON:-}
+  DEPLOY_MODE: cloud
+  TZ: Asia/Ho_Chi_Minh
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mseller}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-mseller}
+      TZ: Asia/Ho_Chi_Minh
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/backend.Dockerfile
+    image: mseller/backend:latest
+    restart: always
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/web.Dockerfile
+    image: mseller/web:latest
+    restart: always
+    depends_on:
+      - backend
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: always
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    environment:
+      DOMAIN: ${DOMAIN:?Thiếu DOMAIN trong deploy/cloud/.env}
+      NGINX_ENVSUBST_FILTER: "^DOMAIN$"
+    volumes:
+      - ../nginx/proxy-common.conf:/etc/nginx/snippets/proxy-common.conf:ro
+      - ./nginx-cloud.conf:/etc/nginx/templates/default.conf.template:ro
+      - certbot-etc:/etc/letsencrypt:ro
+      - certbot-www:/var/www/certbot:ro
+    depends_on:
+      - backend
+      - web
+    # Tự động reload Nginx mỗi 6 giờ để nhận chứng chỉ Let's Encrypt mới gia hạn
+    command: >
+      /bin/sh -c "/docker-entrypoint.sh nginx -t &&
+      (while :; do sleep 6h; nginx -s reload; done) &
+      exec /docker-entrypoint.sh nginx -g 'daemon off;'"
+
+  certbot:
+    image: certbot/certbot:latest
+    restart: unless-stopped
+    volumes:
+      - certbot-etc:/etc/letsencrypt
+      - certbot-www:/var/www/certbot
+    entrypoint: >
+      /bin/sh -c "trap exit TERM;
+      while :; do
+        certbot renew --webroot -w /var/www/certbot --quiet;
+        sleep 12h & wait $${!};
+      done"
+
+  # Sao lưu PostgreSQL tự động theo cron (mặc định 02:00 hằng ngày)
+  backup:
+    image: postgres:16-alpine
+    restart: always
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-mseller}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:-mseller}
+      BACKUP_DIR: /backups
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_CRON: ${BACKUP_CRON:-0 2 * * *}
+      TZ: Asia/Ho_Chi_Minh
+    volumes:
+      - ../scripts/backup.sh:/scripts/backup.sh:ro
+      - ./backups:/backups
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        apk add --no-cache tzdata >/dev/null 2>&1 || true
+        env | grep -E '^(PG|BACKUP_)' | sed 's/^/export /; s/=\(.*\)$$/="\1"/' > /scripts.env
+        echo "$$BACKUP_CRON . /scripts.env; /bin/sh /scripts/backup.sh >> /backups/backup.log 2>&1" > /etc/crontabs/root
+        echo "Lịch sao lưu: $$BACKUP_CRON"
+        exec crond -f -l 8
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  redisdata:
+  certbot-etc:
+  certbot-www:
