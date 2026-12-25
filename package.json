@@ -4,8 +4,9 @@
   "description": "Quan Thit POS — Ban nhanh, Thu chuan, Quan gon (Web POS + Android/iOS + VietQR + Loa bao tien + HDDT ND70)",
   "private": true,
   "scripts": {
-    "install:all": "npm --prefix backend install && npm --prefix web install",
-    "build": "npm --prefix backend install && npm --prefix backend run prisma:generate && npm --prefix backend run build && npm --prefix web install && npm --prefix web run build",
+    "install:all": "npm --prefix backend install --include=dev && npm --prefix web install --include=dev",
+    "build": "npm --prefix backend install --include=dev --no-audit --no-fund && node -e \"const cp=require('child_process'); cp.execSync('npx tsc src/common/utils/vietqr.ts src/common/utils/vietnamese-number.ts --rootDir src --outDir dist --module commonjs --target es2021 --esModuleInterop --skipLibCheck', {cwd:'backend', stdio:'inherit'})\" && npm --prefix web install --include=dev --no-audit --no-fund && npm --prefix web run build",
+    "build:full": "npm --prefix backend install --include=dev && npm --prefix backend run prisma:generate && npm --prefix backend run build && npm --prefix web install --include=dev && npm --prefix web run build",
     "start": "node backend/demo-server.js",
     "start:prod": "npm --prefix backend run start:prod"
   },

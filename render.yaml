@@ -8,8 +8,8 @@ services:
     startCommand: node backend/demo-server.js
     healthCheckPath: /api/v1/health
     envVars:
-      - key: NODE_ENV
-        value: production
+      - key: NPM_CONFIG_PRODUCTION
+        value: "false"
       - key: DEMO_PORT
         value: "10000"
       - key: PORT
