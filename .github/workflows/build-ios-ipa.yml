@@ -32,13 +32,13 @@ jobs:
         run: |
           flutter create --org vn.quanthit --project-name quan_thit --platforms=ios .
           sed -i '' 's/vn\.quanthit\.quanThit/vn.quanthit.pos/g' ios/Runner.xcodeproj/project.pbxproj
-          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = 12\.0/IPHONEOS_DEPLOYMENT_TARGET = 15.0/g' ios/Runner.xcodeproj/project.pbxproj
-          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = 13\.0/IPHONEOS_DEPLOYMENT_TARGET = 15.0/g' ios/Runner.xcodeproj/project.pbxproj
+          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = 12\.0/IPHONEOS_DEPLOYMENT_TARGET = 16.0/g' ios/Runner.xcodeproj/project.pbxproj
+          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = 13\.0/IPHONEOS_DEPLOYMENT_TARGET = 16.0/g' ios/Runner.xcodeproj/project.pbxproj
           flutter pub get
           dart run flutter_launcher_icons -f flutter_launcher_icons_ios.yaml
-          # Ensure Podfile exists with platform :ios, '15.0' (required by Firebase iOS SDK & Xcode 16+)
+          # Ensure Podfile exists with platform :ios, '16.0' (required by mobile_scanner 6.x & Firebase iOS SDK)
           cat <<'EOF' > ios/Podfile
-          platform :ios, '15.0'
+          platform :ios, '16.0'
           ENV['COCOAPODS_DISABLE_STATS'] = 'true'
 
           project 'Runner', {
@@ -73,7 +73,7 @@ jobs:
             installer.pods_project.targets.each do |target|
               flutter_additional_ios_build_settings(target)
               target.build_configurations.each do |config|
-                config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
+                config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '16.0'
               end
             end
           end
