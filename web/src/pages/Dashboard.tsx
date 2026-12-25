@@ -139,7 +139,7 @@ export default function Dashboard() {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
             <img
-              src="/logo.jpg"
+              src={`${import.meta.env.BASE_URL}logo.jpg`}
               alt="Quán Thịt — Since 2020"
               className="h-16 w-16 shrink-0 rounded-2xl bg-white p-1 object-contain shadow-md"
             />

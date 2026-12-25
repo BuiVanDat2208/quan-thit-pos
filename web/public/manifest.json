@@ -2,14 +2,14 @@
   "name": "Quán Thịt POS",
   "short_name": "Quán Thịt",
   "description": "Quán Thịt — Bán nhanh, Thu chuẩn, Quản gọn (POS, Sơ đồ bàn, Mang về, VietQR MB Bank, Loa Heo Vàng, HĐĐT NĐ70)",
-  "start_url": "/dashboard",
-  "scope": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#ffffff",
   "theme_color": "#C41E22",
   "icons": [
-    { "src": "/logo.jpg", "sizes": "192x192", "type": "image/jpeg", "purpose": "any maskable" },
-    { "src": "/logo.jpg", "sizes": "512x512", "type": "image/jpeg", "purpose": "any maskable" }
+    { "src": "./logo.jpg", "sizes": "192x192", "type": "image/jpeg", "purpose": "any maskable" },
+    { "src": "./logo.jpg", "sizes": "512x512", "type": "image/jpeg", "purpose": "any maskable" }
   ]
 }

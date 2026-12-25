@@ -402,7 +402,7 @@ export default function Settings() {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <img
-              src="/logo.jpg"
+              src={`${import.meta.env.BASE_URL}logo.jpg`}
               alt="Quán Thịt POS"
               className="h-12 w-12 shrink-0 rounded-2xl bg-white p-0.5 object-contain shadow-sm ring-1 ring-slate-200"
             />

@@ -4,6 +4,10 @@ import { handleLocalRequest } from './localDb';
 
 export const API_ROOT = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 export const API_BASE = `${API_ROOT}/api/v1`;
+export const IS_STATIC_HOST =
+  typeof window !== 'undefined' &&
+  window.location.hostname.endsWith('.github.io') &&
+  !API_ROOT;
 
 export const api = axios.create({ baseURL: API_BASE, timeout: 10000 });
 
@@ -11,7 +15,7 @@ api.interceptors.request.use((config) => {
   const { accessToken, storeId, standaloneMode } = useAuth.getState();
   if (accessToken) config.headers.Authorization = `Bearer ${accessToken}`;
   if (storeId) config.headers['X-Store-Id'] = storeId;
-  if (standaloneMode) {
+  if (standaloneMode || IS_STATIC_HOST) {
     config.adapter = async (cfg) => handleLocalRequest(cfg);
   }
   return config;

@@ -26,8 +26,9 @@ if (
   });
 
   window.addEventListener('load', () => {
+    const base = import.meta.env.BASE_URL || '/';
     navigator.serviceWorker
-      .register('/sw.js', { scope: '/' })
+      .register(`${base}sw.js`, { scope: base })
       .then((reg) => {
         // Proactively check for OTA updates when returning to the PWA on iPhone/Android
         const checkUpdate = () => {
@@ -48,7 +49,7 @@ const qc = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWin
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <QueryClientProvider client={qc}>
-      <BrowserRouter>
+      <BrowserRouter basename={import.meta.env.BASE_URL}>
         <App />
       </BrowserRouter>
     </QueryClientProvider>

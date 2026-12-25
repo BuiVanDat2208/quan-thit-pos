@@ -153,7 +153,7 @@ export default function VietQrPanel({
       ) : (
         <div className="mx-auto max-w-xs overflow-hidden rounded-2xl border-2 border-brand-500 bg-white shadow-md">
           <div className="flex items-center justify-center gap-2 bg-gradient-to-r from-brand-700 to-brand-500 px-4 py-2.5 text-white">
-            <img src="/logo.jpg" alt="Quán Thịt" className="h-8 w-8 rounded-lg bg-white p-0.5 object-contain shadow-sm" />
+            <img src={`${import.meta.env.BASE_URL}logo.jpg`} alt="Quán Thịt" className="h-8 w-8 rounded-lg bg-white p-0.5 object-contain shadow-sm" />
             <div className="text-left">
               <div className="text-sm font-bold tracking-wide">QUÁN THỊT — VIETQR TĨNH</div>
               <div className="text-[11px] opacity-90">Quét mã chuyển khoản nhanh</div>

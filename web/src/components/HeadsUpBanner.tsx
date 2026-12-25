@@ -45,7 +45,7 @@ export default function HeadsUpBanner() {
               {/* Left: Official Quán Thịt circular app icon (VietinBank iPay style) */}
               <div className="relative mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white p-0.5 shadow-md ring-2 ring-white/25">
                 <img
-                  src="/logo.jpg"
+                  src={`${import.meta.env.BASE_URL}logo.jpg`}
                   alt="Quán Thịt"
                   className="h-full w-full rounded-full object-contain"
                 />

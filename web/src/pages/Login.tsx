@@ -1,7 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import { API_BASE, errMsg, isBackendUnreachable } from '../lib/api';
+import { API_BASE, errMsg, IS_STATIC_HOST, isBackendUnreachable } from '../lib/api';
 import { getLocalDemoSession, handleLocalRequest } from '../lib/localDb';
 import { Store, useAuth, User } from '../store/auth';
 import Modal from '../components/Modal';
@@ -127,6 +127,12 @@ export default function Login() {
             password: f.password,
           };
     try {
+      if (IS_STATIC_HOST) {
+        const res = await handleLocalRequest({ method: 'POST', url: `/auth/${mode}`, data: body });
+        const data = res.data as AuthLoginResponse;
+        completeOfflineLogin(data, `Xin chào ${data.user?.name || data.user?.phone || ''}`);
+        return;
+      }
       setStandaloneMode(false);
       const { data } = await axios.post(`${API_BASE}/auth/${mode}`, body, { timeout: 6000 });
       setSession(data.accessToken, data.refreshToken, data.user);
@@ -159,7 +165,7 @@ export default function Login() {
       <form onSubmit={submit} className="w-full max-w-sm space-y-3 rounded-2xl bg-white p-6 shadow-2xl">
         <div className="text-center">
           <img
-            src="/logo.jpg"
+            src={`${import.meta.env.BASE_URL}logo.jpg`}
             alt="Quán Thịt — Since 2020"
             className="mx-auto mb-2 h-24 w-24 rounded-2xl bg-white p-1 object-contain shadow-md ring-1 ring-brand-100"
           />

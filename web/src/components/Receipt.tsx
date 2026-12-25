@@ -92,7 +92,7 @@ export function Receipt({ d, size }: { d: ReceiptData; size: '80' | '58' }) {
     <div className={`receipt w${size}`}>
       <div className="center" style={{ marginBottom: 4 }}>
         <img
-          src="/logo.jpg"
+          src={`${import.meta.env.BASE_URL}logo.jpg`}
           alt="Quán Thịt"
           style={{
             width: size === '58' ? 42 : 54,
@@ -203,7 +203,7 @@ function KitchenTicket({ d, size }: { d: KitchenTicketData; size: '80' | '58' })
     <div className={`receipt w${size}`}>
       <div className="center" style={{ marginBottom: 4 }}>
         <img
-          src="/logo.jpg"
+          src={`${import.meta.env.BASE_URL}logo.jpg`}
           alt="Quán Thịt"
           style={{
             width: 38,
@@ -286,7 +286,7 @@ function EInvoiceReceipt({ d, size }: { d: EInvoicePrintData; size: '80' | '58' 
     <div className={`receipt w${size}`}>
       <div className="center" style={{ marginBottom: 4 }}>
         <img
-          src="/logo.jpg"
+          src={`${import.meta.env.BASE_URL}logo.jpg`}
           alt="Quán Thịt"
           style={{ width: 42, height: 42, objectFit: 'contain', margin: '0 auto', borderRadius: 6 }}
         />

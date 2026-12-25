@@ -1,5 +1,5 @@
 import { io, Socket } from 'socket.io-client';
-import { API_ROOT } from './api';
+import { API_ROOT, IS_STATIC_HOST } from './api';
 import type { NotificationType } from '../store/notifications';
 
 export interface PaymentReceived {
@@ -86,7 +86,8 @@ export function connectSocket(token: string, storeId: string): Socket {
     auth: { token, storeId },
     query: { storeId },
     transports: ['websocket', 'polling'],
-    reconnection: true,
+    reconnection: !IS_STATIC_HOST,
+    autoConnect: !IS_STATIC_HOST,
   });
   socket.on('connect', () => {
     socket?.emit('join', { storeId });

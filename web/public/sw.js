@@ -1,5 +1,5 @@
-const CACHE_NAME = 'quanthit-pwa-v1';
-const CORE_ASSETS = ['/', '/index.html', '/manifest.json', '/logo.jpg'];
+const CACHE_NAME = 'quanthit-pwa-v2';
+const CORE_ASSETS = ['./', './index.html', './manifest.json', './logo.jpg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -67,7 +67,7 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE_NAME).then((cache) => {
             cache.put(request, clone).catch(() => undefined);
             if (isNavigation) {
-              cache.put('/index.html', networkRes.clone()).catch(() => undefined);
+              cache.put('./index.html', networkRes.clone()).catch(() => undefined);
             }
           });
         }
@@ -77,7 +77,7 @@ self.addEventListener('fetch', (event) => {
         const cached = await caches.match(request);
         if (cached) return cached;
         if (isNavigation) {
-          const fallback = (await caches.match('/index.html')) || (await caches.match('/'));
+          const fallback = (await caches.match('./index.html')) || (await caches.match('./'));
           if (fallback) return fallback;
         }
         return new Response('Ngoại tuyến — vui lòng kiểm tra kết nối mạng.', {

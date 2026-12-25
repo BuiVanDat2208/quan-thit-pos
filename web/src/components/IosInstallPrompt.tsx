@@ -45,7 +45,7 @@ export default function IosInstallPrompt() {
     <div className="fixed inset-x-3 bottom-[4.5rem] z-40 md:bottom-4 md:left-auto md:right-4 md:max-w-md">
       <div className="flex items-start gap-3 rounded-2xl border border-brand-200 bg-white/95 p-3 shadow-2xl ring-1 ring-black/5 backdrop-blur-md">
         <img
-          src="/logo.jpg"
+          src={`${import.meta.env.BASE_URL}logo.jpg`}
           alt="Quán Thịt"
           className="h-11 w-11 shrink-0 rounded-xl bg-white p-0.5 object-contain shadow-sm ring-1 ring-slate-200"
         />

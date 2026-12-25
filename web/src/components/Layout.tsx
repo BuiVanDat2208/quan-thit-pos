@@ -574,14 +574,14 @@ export default function Layout() {
         <div className="flex items-center justify-between border-b border-stone-800 px-3 py-3">
           {collapsed ? (
             <img
-              src="/logo.jpg"
+              src={`${import.meta.env.BASE_URL}logo.jpg`}
               alt="Quán Thịt"
               className="mx-auto h-9 w-9 rounded-xl bg-white p-0.5 object-contain shadow-sm"
             />
           ) : (
             <div className="flex min-w-0 items-center gap-2.5">
               <img
-                src="/logo.jpg"
+                src={`${import.meta.env.BASE_URL}logo.jpg`}
                 alt="Quán Thịt"
                 className="h-10 w-10 shrink-0 rounded-xl bg-white p-0.5 object-contain shadow-sm"
               />
@@ -633,7 +633,7 @@ export default function Layout() {
           {/* Mobile Brand Mark */}
           <div className="flex items-center gap-1.5 md:hidden">
             <img
-              src="/logo.jpg"
+              src={`${import.meta.env.BASE_URL}logo.jpg`}
               alt="Quán Thịt"
               className="h-7 w-7 rounded-lg bg-white p-0.5 object-contain shadow-sm ring-1 ring-slate-200"
             />
@@ -916,7 +916,7 @@ export default function Layout() {
             <div className="mb-3 flex items-center justify-between border-b pb-2">
               <div className="flex items-center gap-2">
                 <img
-                  src="/logo.jpg"
+                  src={`${import.meta.env.BASE_URL}logo.jpg`}
                   alt="Quán Thịt"
                   className="h-9 w-9 rounded-xl bg-white p-0.5 object-contain shadow-sm ring-1 ring-slate-200"
                 />
