@@ -17,7 +17,6 @@ import {
   IconReceipt,
   IconScan,
   IconSettings,
-  IconShift,
   IconTables,
   IconTakeaway,
   IconUsers,
@@ -86,6 +85,7 @@ export default function Dashboard() {
 
   const { data: salesByDay } = useQuery({
     queryKey: ['report-sales-by-day', storeId, weekStartStr, todayStr],
+    enabled: isOwnerOrManager,
     queryFn: async () =>
       listOf<SalesDay>((await api.get('/reports/sales-by-day', { params: { from: weekStartStr, to: todayStr } })).data),
   });
@@ -202,15 +202,8 @@ export default function Dashboard() {
             tint: 'bg-violet-50 text-violet-600',
           },
           {
-            title: 'Ca làm việc',
-            desc: 'Mở & chốt cuối ca',
-            to: '/shifts',
-            Icon: IconShift,
-            tint: 'bg-sky-50 text-sky-600',
-          },
-          {
             title: 'Cài đặt',
-            desc: 'Loa & máy in bill',
+            desc: 'Chỉ xem hệ thống',
             to: '/settings',
             Icon: IconSettings,
             tint: 'bg-slate-100 text-slate-700',
@@ -313,74 +306,100 @@ export default function Dashboard() {
         </div>
       </section>
 
-      {/* Compact 2x2 KPI Grid */}
-      <section className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-sm">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11.5px] font-semibold text-slate-500">Tạm tính trên bàn</span>
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-600">
-              <IconTables size={15} />
-            </span>
+      {/* Compact 2x2 KPI Grid — Warm Blush Cards matching Android Flutter 1-to-1 */}
+      <section>
+        <div className="mb-2 flex items-center justify-between px-0.5">
+          <div className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+            <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+            <span>Dòng tiền trực tiếp hôm nay</span>
           </div>
-          <div className="mt-1.5 truncate text-lg font-extrabold text-brand-700 tabular-nums sm:text-xl">
-            {money(provisionalTotal)}
+          <span className="text-[11px] font-semibold text-brand-700">
+            {String(today.getDate()).padStart(2, '0')}/{String(today.getMonth() + 1).padStart(2, '0')}/{today.getFullYear()}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+          <div className="rounded-2xl border border-[#F3DFDC] bg-[#FDF2F0] p-3.5 shadow-sm">
+            <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-700">
+              <IconFinance size={15} className="text-brand-600" />
+              <span className="truncate">Tổng thu hôm nay</span>
+            </div>
+            <div className="mt-3 truncate text-lg font-extrabold text-brand-700 tabular-nums sm:text-xl">
+              {money(todayMetrics.revenue)}
+            </div>
+            <div className="mt-0.5 truncate text-[11px] font-medium text-slate-500">
+              {fmt(todayMetrics.count)} đơn • TB {money(avgOrder)}
+            </div>
           </div>
-          <div className="mt-0.5 truncate text-[11px] font-medium text-slate-500">
-            {occupiedTables.length}/{tables.length} bàn đang dùng
+
+          <div className="rounded-2xl border border-[#F3DFDC] bg-[#FDF2F0] p-3.5 shadow-sm">
+            <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-700">
+              <IconReceipt size={15} className="text-emerald-600" />
+              <span className="truncate">Tiền mặt</span>
+            </div>
+            <div className="mt-3 truncate text-lg font-extrabold text-emerald-700 tabular-nums sm:text-xl">
+              {money(todayMetrics.cash)}
+            </div>
+            <div className="mt-0.5 truncate text-[11px] font-medium text-slate-500">
+              {cashRatio}% tỷ trọng
+            </div>
           </div>
+
+          <div className="rounded-2xl border border-[#F3DFDC] bg-[#FDF2F0] p-3.5 shadow-sm">
+            <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-700">
+              <IconScan size={15} className="text-indigo-600" />
+              <span className="truncate">VietQR / Chuyển khoản</span>
+            </div>
+            <div className="mt-3 truncate text-lg font-extrabold text-indigo-700 tabular-nums sm:text-xl">
+              {money(todayMetrics.qr)}
+            </div>
+            <div className="mt-0.5 truncate text-[11px] font-medium text-slate-500">
+              {qrRatio}% • MB Bank
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => nav(pendingTakeaways.length > 0 ? '/tables?tab=takeaway' : '/tables')}
+            className="rounded-2xl border border-[#F3DFDC] bg-[#FDF2F0] p-3.5 text-left shadow-sm transition active:scale-[0.98]"
+          >
+            <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-700">
+              <IconTakeaway size={15} className="text-orange-600" />
+              <span className="truncate">Đơn mang về</span>
+            </div>
+            <div className="mt-3 truncate text-lg font-extrabold text-orange-700 tabular-nums sm:text-xl">
+              {pendingTakeaways.length} đơn chờ
+            </div>
+            <div className="mt-0.5 truncate text-[11px] font-medium text-slate-500">
+              {emptyTableCount}/{tables.length} bàn trống • Tạm {money(provisionalTotal)}
+            </div>
+          </button>
         </div>
 
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-sm">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11.5px] font-semibold text-slate-500">Đơn đã thu</span>
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
-              <IconReceipt size={15} />
-            </span>
+        {/* Phân bổ Tiền mặt vs VietQR (Match Android Screenshot 1-to-1) */}
+        <div className="mt-2.5 rounded-2xl border border-[#F3DFDC] bg-[#FDF2F0] p-3.5 shadow-sm">
+          <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-slate-900">
+            <span>Phân bổ Tiền mặt vs VietQR</span>
+            <span className="text-[11px] font-bold text-orange-600">Hôm nay</span>
           </div>
-          <div className="mt-1.5 truncate text-lg font-extrabold text-slate-900 tabular-nums sm:text-xl">
-            {fmt(todayMetrics.count)} đơn
+          <div className="mt-2.5 flex h-2 w-full overflow-hidden rounded-full bg-slate-200">
+            <div className="h-full bg-emerald-500 transition-all duration-300" style={{ width: `${cashRatio}%` }} />
+            <div className="h-full bg-indigo-600 transition-all duration-300" style={{ width: `${qrRatio}%` }} />
           </div>
-          <div className="mt-0.5 truncate text-[11px] font-medium text-slate-500 tabular-nums">
-            TB {money(avgOrder)} / đơn
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => nav(pendingTakeaways.length > 0 ? '/tables?tab=takeaway' : '/tables')}
-          className="rounded-2xl border border-slate-200/80 bg-white p-3.5 text-left shadow-sm transition hover:border-amber-300 active:scale-[0.98]"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11.5px] font-semibold text-slate-500">Bàn trống</span>
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-600">
-              <IconTakeaway size={15} />
-            </span>
-          </div>
-          <div className="mt-1.5 flex items-baseline gap-1">
-            <span className="text-lg font-extrabold text-emerald-600 tabular-nums sm:text-xl">{emptyTableCount}</span>
-            <span className="text-xs font-medium text-slate-400">/ {tables.length} bàn</span>
-          </div>
-          <div className="mt-0.5 truncate text-[11px] font-medium text-slate-500">
-            {pendingTakeaways.length > 0 ? (
-              <span className="font-bold text-amber-700">{pendingTakeaways.length} đơn mang về chờ</span>
-            ) : (
-              'Sẵn sàng phục vụ'
-            )}
-          </div>
-        </button>
-
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-sm">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11.5px] font-semibold text-slate-500">Chuyển khoản QR</span>
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-50 text-sky-600">
-              <IconScan size={15} />
-            </span>
-          </div>
-          <div className="mt-1.5 truncate text-lg font-extrabold text-sky-700 tabular-nums sm:text-xl">
-            {qrRatio}%
-          </div>
-          <div className="mt-0.5 truncate text-[11px] font-medium text-slate-500 tabular-nums">
-            {money(todayMetrics.qr)} • VietQR
+          <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+            <div>
+              <div className="flex items-center gap-1.5 text-slate-600">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                <span>Tiền mặt</span>
+              </div>
+              <div className="mt-0.5 font-extrabold text-slate-900 tabular-nums">{money(todayMetrics.cash)}</div>
+            </div>
+            <div>
+              <div className="flex items-center gap-1.5 text-slate-600">
+                <span className="h-2 w-2 rounded-full bg-indigo-600" />
+                <span>VietQR / CK</span>
+              </div>
+              <div className="mt-0.5 font-extrabold text-slate-900 tabular-nums">{money(todayMetrics.qr)}</div>
+            </div>
           </div>
         </div>
       </section>
@@ -417,10 +436,10 @@ export default function Dashboard() {
         </div>
       </section>
 
-      {/* Bottom Grid: Live Table Occupancy + 7-day Revenue Chart */}
+      {/* Bottom Grid: Live Table Occupancy + 7-day Revenue Chart (OWNER/MANAGER ONLY) */}
       <div className="grid gap-3.5 lg:grid-cols-12">
         {/* Live Table Occupancy */}
-        <section className="card lg:col-span-5">
+        <section className={`card ${isOwnerOrManager ? 'lg:col-span-5' : 'lg:col-span-12'}`}>
           <div className="mb-3 flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-600">
@@ -490,7 +509,8 @@ export default function Dashboard() {
           )}
         </section>
 
-        {/* 7-day Revenue Mini Chart */}
+        {/* 7-day Revenue Mini Chart — CHỈ HIỂN THỊ CHO CHỦ SỞ HỮU & QUẢN LÝ */}
+        {isOwnerOrManager && (
         <section className="card lg:col-span-7">
           <div className="mb-3 flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
@@ -537,6 +557,7 @@ export default function Dashboard() {
             </ResponsiveContainer>
           </div>
         </section>
+        )}
       </div>
     </div>
   );

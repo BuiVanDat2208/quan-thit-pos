@@ -424,7 +424,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   void _scheduleCloudMirrorSync(Duration delay) {
     final settings = ref.read(settingsProvider);
     final user = ref.read(authProvider).user;
-    if (settings.standaloneMode || user == null || !user.isOwner) return;
+    if (settings.standaloneMode || user == null || !user.isManagerOrOwner) return;
     _cloudMirrorDebounce?.cancel();
     _cloudMirrorDebounce = Timer(delay, () {
       if (!mounted) return;
@@ -436,7 +436,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     if (!mounted) return;
     final settings = ref.read(settingsProvider);
     final user = ref.read(authProvider).user;
-    if (settings.standaloneMode || user == null || !user.isOwner) return;
+    if (settings.standaloneMode || user == null || !user.isManagerOrOwner) return;
 
     final result = await ref
         .read(cloudMirrorProvider.notifier)
@@ -937,21 +937,24 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                 subtitle: const Text('Tạo & quản lý tài khoản bằng SĐT'),
                 onTap: () => _openExtraScreen(const StaffScreen()),
               ),
-            ListTile(
-              leading: const Icon(Icons.people_outline),
-              title: const Text('Khách hàng & Công nợ'),
-              onTap: () => _openExtraScreen(const CustomersDebtsScreen()),
-            ),
-            ListTile(
-              leading: const Icon(Icons.schedule_outlined),
-              title: const Text('Ca làm việc (Mở / Đóng ca)'),
-              onTap: () => _openExtraScreen(const ShiftsScreen()),
-            ),
-            ListTile(
-              leading: const Icon(Icons.description_outlined),
-              title: const Text('Hóa đơn điện tử (NĐ70)'),
-              onTap: () => _openExtraScreen(const EInvoiceScreen()),
-            ),
+            if (isManagerOrOwner)
+              ListTile(
+                leading: const Icon(Icons.people_outline),
+                title: const Text('Khách hàng & Công nợ'),
+                onTap: () => _openExtraScreen(const CustomersDebtsScreen()),
+              ),
+            if (isManagerOrOwner)
+              ListTile(
+                leading: const Icon(Icons.schedule_outlined),
+                title: const Text('Ca làm việc (Mở / Đóng ca)'),
+                onTap: () => _openExtraScreen(const ShiftsScreen()),
+              ),
+            if (isManagerOrOwner)
+              ListTile(
+                leading: const Icon(Icons.description_outlined),
+                title: const Text('Hóa đơn điện tử (NĐ70)'),
+                onTap: () => _openExtraScreen(const EInvoiceScreen()),
+              ),
             if (isManagerOrOwner)
               ListTile(
                 leading: const Icon(Icons.bar_chart_outlined),
@@ -1172,30 +1175,30 @@ class _MoreMenuTab extends ConsumerWidget {
                 ),
                 const Divider(height: 1),
               ],
-              ListTile(
-                leading: Icon(Icons.people_outline, color: Colors.blue.shade700),
-                title: const Text('Khách hàng & Công nợ'),
-                subtitle: const Text('Tích điểm thành viên & thu/trả công nợ'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _push(context, const CustomersDebtsScreen()),
-              ),
-              const Divider(height: 1),
-              ListTile(
-                leading: Icon(Icons.schedule_outlined, color: Colors.teal.shade700),
-                title: const Text('Ca làm việc (Mở / Đóng ca)'),
-                subtitle: const Text('Kiểm đếm tiền mặt đầu ca và kết ca'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _push(context, const ShiftsScreen()),
-              ),
-              const Divider(height: 1),
-              ListTile(
-                leading: Icon(Icons.description_outlined, color: Colors.indigo.shade700),
-                title: const Text('Hóa đơn điện tử & Chữ ký số (NĐ70)'),
-                subtitle: const Text('MobiFone, Cyber Lotus, XCyber, VNPT, Viettel'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _push(context, const EInvoiceScreen()),
-              ),
               if (isManagerOrOwner) ...[
+                ListTile(
+                  leading: Icon(Icons.people_outline, color: Colors.blue.shade700),
+                  title: const Text('Khách hàng & Công nợ'),
+                  subtitle: const Text('Tích điểm thành viên & thu/trả công nợ'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _push(context, const CustomersDebtsScreen()),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(Icons.schedule_outlined, color: Colors.teal.shade700),
+                  title: const Text('Ca làm việc (Mở / Đóng ca)'),
+                  subtitle: const Text('Kiểm đếm tiền mặt đầu ca và kết ca'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _push(context, const ShiftsScreen()),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(Icons.description_outlined, color: Colors.indigo.shade700),
+                  title: const Text('Hóa đơn điện tử & Chữ ký số (NĐ70)'),
+                  subtitle: const Text('MobiFone, Cyber Lotus, XCyber, VNPT, Viettel'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _push(context, const EInvoiceScreen()),
+                ),
                 const Divider(height: 1),
                 ListTile(
                   leading: Icon(Icons.bar_chart_outlined, color: Colors.purple.shade700),
@@ -1210,12 +1213,16 @@ class _MoreMenuTab extends ConsumerWidget {
                     ),
                   ),
                 ),
+                const Divider(height: 1),
               ],
-              const Divider(height: 1),
               ListTile(
                 leading: Icon(Icons.settings_outlined, color: Colors.grey.shade800),
                 title: const Text('Cài đặt hệ thống'),
-                subtitle: const Text('Loa Heo Vàng, MB Bank VietQR, Máy in Bluetooth'),
+                subtitle: Text(
+                  isManagerOrOwner
+                      ? 'Loa Heo Vàng, MB Bank VietQR, Máy in Bluetooth'
+                      : 'Chỉ xem (Nhân viên không được chỉnh sửa)',
+                ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => _push(
                   context,

@@ -42,7 +42,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _loadBgAutoUpdate();
     Future.microtask(() {
       if (!mounted) return;
-      if (ref.read(authProvider).user?.isOwner == true) {
+      if (ref.read(authProvider).user?.isManagerOrOwner == true) {
         ref.read(cloudMirrorProvider.notifier).loadLocalStatus(
               probeServer: !ref.read(settingsProvider).standaloneMode,
             );
@@ -849,6 +849,81 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final einv = ref.watch(einvoiceProvider);
     final mirror = ref.watch(cloudMirrorProvider);
     final cs = Theme.of(context).colorScheme;
+    final isManagerOrOwner = auth.user?.isManagerOrOwner ?? false;
+
+    if (!isManagerOrOwner) {
+      return ListView(
+        padding: const EdgeInsets.all(14),
+        children: [
+          Card(
+            color: Colors.amber.shade50,
+            child: const ListTile(
+              leading: Icon(Icons.lock_outline_rounded, color: Colors.deepOrange),
+              title: Text(
+                'Tài khoản Nhân viên — Chỉ xem',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              subtitle: Text(
+                'Nhân viên không có quyền chỉnh sửa cài đặt hệ thống (Loa, VietQR, Máy in, Máy chủ). Liên hệ Chủ sở hữu hoặc Quản lý khi cần thay đổi.',
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.person_outline),
+                  title: Text(auth.user?.name ?? 'Nhân viên'),
+                  subtitle: Text('${auth.user?.phone ?? auth.user?.email ?? ''} • Nhân viên'),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(
+                    settings.speakerEnabled ? Icons.volume_up : Icons.volume_off,
+                    color: settings.speakerEnabled ? Colors.amber.shade800 : Colors.grey,
+                  ),
+                  title: const Text('Loa Heo Vàng'),
+                  trailing: Text(
+                    settings.speakerEnabled ? 'Đang bật' : 'Đang tắt',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.qr_code_2),
+                  title: const Text('VietQR nhận tiền'),
+                  subtitle: Text('${settings.bankName} • ${settings.accountNo} (${settings.accountName})'),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.system_update_outlined),
+                  title: const Text('Phiên bản ứng dụng'),
+                  subtitle: Text(
+                    _appVersion != null
+                        ? 'v${_appVersion!.version} (Build ${_appVersion!.buildNumber})'
+                        : 'Quán Thịt POS',
+                  ),
+                  trailing: TextButton(
+                    onPressed: _checkingUpdate ? null : _checkUpdateNow,
+                    child: Text(_checkingUpdate ? 'Đang kiểm tra...' : 'Kiểm tra OTA'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          OutlinedButton.icon(
+            onPressed: () => ref.read(authProvider.notifier).logout(),
+            icon: const Icon(Icons.logout, color: Colors.red),
+            label: const Text(
+              'Đăng xuất tài khoản',
+              style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      );
+    }
 
     return ListView(
       padding: const EdgeInsets.all(12),
@@ -956,8 +1031,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ),
         const SizedBox(height: 10),
 
-        // 1b. Bảo mật & Sao lưu Chủ sở hữu (chỉ hiển thị cho OWNER)
-        if (auth.user?.isOwner == true) ...[
+        // 1b. Bảo mật & Sao lưu (Chủ sở hữu & Quản lý)
+        if (isManagerOrOwner) ...[
           Card(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1344,7 +1419,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         const SizedBox(height: 10),
 
         // 6c. Xóa toàn bộ dữ liệu (chỉ dành cho Chủ sở hữu)
-        if (auth.user?.isOwner == true) ...[
+        if (isManagerOrOwner) ...[
           Card(
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),

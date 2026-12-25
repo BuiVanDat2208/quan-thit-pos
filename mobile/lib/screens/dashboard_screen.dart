@@ -12,7 +12,6 @@ import '../widgets/barcode_scanner_dialog.dart';
 import 'einvoice_screen.dart';
 import 'finance_payroll_screen.dart';
 import 'reports_screen.dart';
-import 'shifts_screen.dart';
 import 'staff_screen.dart';
 
 /// Trang chủ Tổng quan Quan Thit POS:
@@ -310,10 +309,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       Icons.takeout_dining,
                       '$activeTakeawayCount mang về',
                     ),
-                    _bannerStat(
-                      Icons.description_outlined,
-                      '${einv.records.length} HĐĐT',
-                    ),
+                    if (isManagerOrOwner)
+                      _bannerStat(
+                        Icons.description_outlined,
+                        '${einv.records.length} HĐĐT',
+                      ),
                   ],
                 ),
               ],
@@ -534,17 +534,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 color: Colors.teal.shade700,
                 onTap: _quickScanBarcode,
               ),
-              _quickTile(
-                context,
-                icon: Icons.description_rounded,
-                label: 'Hóa đơn ĐT',
-                color: Colors.indigo.shade600,
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const EInvoiceScreen()),
-                  );
-                },
-              ),
+              if (isManagerOrOwner)
+                _quickTile(
+                  context,
+                  icon: Icons.description_rounded,
+                  label: 'Hóa đơn ĐT',
+                  color: Colors.indigo.shade600,
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const EInvoiceScreen()),
+                    );
+                  },
+                ),
               _quickTile(
                 context,
                 icon: Icons.campaign_rounded,
@@ -563,23 +564,20 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   }
                 },
               ),
-              _quickTile(
-                context,
-                icon: isManagerOrOwner
-                    ? Icons.bar_chart_rounded
-                    : Icons.schedule_rounded,
-                label: isManagerOrOwner ? 'Báo cáo' : 'Ca làm việc',
-                color: Colors.purple.shade700,
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => isManagerOrOwner
-                          ? const _ReportsStandaloneWrapper()
-                          : const ShiftsScreen(),
-                    ),
-                  );
-                },
-              ),
+              if (isManagerOrOwner)
+                _quickTile(
+                  context,
+                  icon: Icons.bar_chart_rounded,
+                  label: 'Báo cáo',
+                  color: Colors.purple.shade700,
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const _ReportsStandaloneWrapper(),
+                      ),
+                    );
+                  },
+                ),
               if (isManagerOrOwner)
                 _quickTile(
                   context,

@@ -32,6 +32,11 @@ function Private({ children }: { children: ReactElement }) {
   return token ? children : <Navigate to="/login" replace />;
 }
 
+function ManagerOnly({ children }: { children: ReactElement }) {
+  const role = useAuth((s) => s.user?.role);
+  return role === 'OWNER' || role === 'MANAGER' ? children : <Navigate to="/dashboard" replace />;
+}
+
 export default function App() {
   return (
     <>
@@ -46,21 +51,21 @@ export default function App() {
           <Route path="/tables" element={<Tables />} />
           <Route path="/pos" element={<Pos />} />
           <Route path="/orders" element={<Orders />} />
-          <Route path="/finance" element={<Finance />} />
-          <Route path="/einvoice" element={<EInvoice />} />
-          <Route path="/products" element={<Products />} />
-          <Route path="/categories" element={<Categories />} />
-          <Route path="/inventory" element={<Inventory />} />
-          <Route path="/purchase-orders" element={<PurchaseOrders />} />
-          <Route path="/suppliers" element={<Suppliers />} />
-          <Route path="/customers" element={<Customers />} />
-          <Route path="/debts" element={<Debts />} />
-          <Route path="/promotions" element={<Promotions />} />
-          <Route path="/shifts" element={<Shifts />} />
-          <Route path="/reports" element={<Reports />} />
-          <Route path="/bank-accounts" element={<BankAccounts />} />
-          <Route path="/users" element={<Users />} />
-          <Route path="/stores" element={<Stores />} />
+          <Route path="/finance" element={<ManagerOnly><Finance /></ManagerOnly>} />
+          <Route path="/einvoice" element={<ManagerOnly><EInvoice /></ManagerOnly>} />
+          <Route path="/products" element={<ManagerOnly><Products /></ManagerOnly>} />
+          <Route path="/categories" element={<ManagerOnly><Categories /></ManagerOnly>} />
+          <Route path="/inventory" element={<ManagerOnly><Inventory /></ManagerOnly>} />
+          <Route path="/purchase-orders" element={<ManagerOnly><PurchaseOrders /></ManagerOnly>} />
+          <Route path="/suppliers" element={<ManagerOnly><Suppliers /></ManagerOnly>} />
+          <Route path="/customers" element={<ManagerOnly><Customers /></ManagerOnly>} />
+          <Route path="/debts" element={<ManagerOnly><Debts /></ManagerOnly>} />
+          <Route path="/promotions" element={<ManagerOnly><Promotions /></ManagerOnly>} />
+          <Route path="/shifts" element={<ManagerOnly><Shifts /></ManagerOnly>} />
+          <Route path="/reports" element={<ManagerOnly><Reports /></ManagerOnly>} />
+          <Route path="/bank-accounts" element={<ManagerOnly><BankAccounts /></ManagerOnly>} />
+          <Route path="/users" element={<ManagerOnly><Users /></ManagerOnly>} />
+          <Route path="/stores" element={<ManagerOnly><Stores /></ManagerOnly>} />
           <Route path="/settings" element={<Settings />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

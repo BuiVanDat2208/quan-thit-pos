@@ -193,14 +193,14 @@ const NAV: NavItem[] = [
   { to: '/inventory', label: 'Tồn kho', shortLabel: 'Tồn kho', Icon: IconBox, tint: 'bg-teal-50 text-teal-700', roles: ['OWNER', 'MANAGER'] },
   { to: '/purchase-orders', label: 'Nhập hàng', shortLabel: 'Nhập hàng', Icon: IconDownload, tint: 'bg-blue-50 text-blue-600', roles: ['OWNER', 'MANAGER'] },
   { to: '/suppliers', label: 'Nhà cung cấp', shortLabel: 'Nhà cung cấp', Icon: IconTruck, tint: 'bg-slate-100 text-slate-700', roles: ['OWNER', 'MANAGER'] },
-  { to: '/customers', label: 'Khách hàng', shortLabel: 'Khách hàng', Icon: IconUsers, tint: 'bg-emerald-50 text-emerald-700' },
+  { to: '/customers', label: 'Khách hàng', shortLabel: 'Khách hàng', Icon: IconUsers, tint: 'bg-emerald-50 text-emerald-700', roles: ['OWNER', 'MANAGER'] },
   { to: '/debts', label: 'Công nợ', shortLabel: 'Công nợ', Icon: IconCreditCard, tint: 'bg-orange-50 text-orange-700', roles: ['OWNER', 'MANAGER'] },
   { to: '/promotions', label: 'Khuyến mãi', shortLabel: 'Khuyến mãi', Icon: IconTag, tint: 'bg-pink-50 text-pink-600', roles: ['OWNER', 'MANAGER'] },
-  { to: '/shifts', label: 'Ca làm việc', shortLabel: 'Ca làm việc', Icon: IconShift, tint: 'bg-sky-50 text-sky-600' },
+  { to: '/shifts', label: 'Ca làm việc', shortLabel: 'Ca làm việc', Icon: IconShift, tint: 'bg-sky-50 text-sky-600', roles: ['OWNER', 'MANAGER'] },
   { to: '/einvoice', label: 'Hóa đơn điện tử', shortLabel: 'Hóa đơn ĐT', Icon: IconReceipt, tint: 'bg-purple-50 text-purple-600', roles: ['OWNER', 'MANAGER'] },
   { to: '/reports', label: 'Báo cáo', shortLabel: 'Báo cáo', Icon: IconChart, tint: 'bg-brand-50 text-brand-700', roles: ['OWNER', 'MANAGER'] },
-  { to: '/bank-accounts', label: 'Tài khoản NH', shortLabel: 'Tài khoản NH', Icon: IconBank, tint: 'bg-emerald-50 text-emerald-700', roles: ['OWNER'] },
-  { to: '/stores', label: 'Chi nhánh', shortLabel: 'Chi nhánh', Icon: IconStore, tint: 'bg-amber-50 text-amber-700', roles: ['OWNER'] },
+  { to: '/bank-accounts', label: 'Tài khoản NH', shortLabel: 'Tài khoản NH', Icon: IconBank, tint: 'bg-emerald-50 text-emerald-700', roles: ['OWNER', 'MANAGER'] },
+  { to: '/stores', label: 'Chi nhánh', shortLabel: 'Chi nhánh', Icon: IconStore, tint: 'bg-amber-50 text-amber-700', roles: ['OWNER', 'MANAGER'] },
   { to: '/settings', label: 'Cài đặt', shortLabel: 'Cài đặt', Icon: IconSettings, tint: 'bg-slate-100 text-slate-700' },
 ];
 
@@ -1074,28 +1074,33 @@ export default function Layout() {
           </button>
         )}
 
-        {/* ==================== MOBILE NATIVE iOS APPBAR ==================== */}
-        <header className="pt-safe sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md md:hidden">
-          <div className="flex h-[54px] items-center justify-between gap-2 px-3.5">
-            {/* Left: Logo + Title + Clickable Live Sync Subtitle */}
-            <div className="flex min-w-0 items-center gap-2.5">
+        {/* ==================== MOBILE NATIVE iOS APPBAR (Match Android Flutter 1-to-1) ==================== */}
+        <header className="pt-safe sticky top-0 z-30 border-b border-[#F3DFDC] bg-[#FFF9F7]/95 backdrop-blur-md md:hidden">
+          <div className="flex h-[56px] items-center justify-between gap-2 px-3">
+            {/* Left: Logo + Title + Role Pill + Live Sync Pill */}
+            <div className="flex min-w-0 items-center gap-2">
               <img
                 src={`${import.meta.env.BASE_URL}logo.jpg`}
                 alt="Quán Thịt"
-                className="h-[34px] w-[34px] shrink-0 rounded-xl border border-slate-200 bg-white p-0.5 object-contain shadow-sm"
+                className="h-[34px] w-[34px] shrink-0 rounded-xl border border-[#F3DFDC] bg-white p-0.5 object-contain shadow-sm"
               />
               <div className="min-w-0">
-                <div className="truncate text-[15px] font-extrabold leading-tight tracking-tight text-slate-900">
-                  Quán Thịt
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-[14px] font-extrabold leading-tight tracking-tight text-slate-900">
+                    Quán Thịt
+                  </span>
+                  <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-bold leading-none ${roleMeta.badgeCls}`}>
+                    {roleMeta.label}
+                  </span>
                 </div>
                 {standaloneMode ? (
                   <button
                     type="button"
                     onClick={switchToOnlineLogin}
-                    className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold leading-none text-orange-600"
+                    className="mt-1 inline-flex items-center gap-1 rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-bold leading-none text-orange-800"
                   >
                     <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-orange-500" />
-                    <span className="truncate">Offline • Bấm đăng nhập</span>
+                    <span className="truncate">Offline • Kết nối lại</span>
                   </button>
                 ) : (
                   <button
@@ -1104,7 +1109,7 @@ export default function Layout() {
                       closeAllMobileSheets();
                       setDevicesOpen(true);
                     }}
-                    className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold leading-none text-slate-500 active:opacity-70"
+                    className="mt-1 inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold leading-none text-emerald-800 active:opacity-75"
                   >
                     <span
                       className={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -1127,7 +1132,7 @@ export default function Layout() {
               </div>
             </div>
 
-            {/* Right: 3 Clean Circular Icon Buttons */}
+            {/* Right: Notification Bell + Speaker (read-only for CASHIER) + Account */}
             <div className="flex shrink-0 items-center gap-1.5">
               {pending > 0 && (
                 <button
@@ -1138,25 +1143,12 @@ export default function Layout() {
                       .catch(() => toast.error('Đồng bộ thất bại'))
                   }
                   aria-label="Đồng bộ đơn chờ"
-                  className="flex h-9 items-center gap-1 rounded-full bg-amber-100 px-2.5 text-[11px] font-bold text-amber-800 active:scale-95"
+                  className="flex h-8 items-center gap-1 rounded-full bg-amber-100 px-2 text-[10.5px] font-bold text-amber-800 active:scale-95"
                 >
-                  <IconRefresh size={13} />
+                  <IconRefresh size={12} />
                   <span>{pending}</span>
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={toggleSpeaker}
-                aria-label={speakerEnabled ? 'Tắt loa báo tiền' : 'Bật loa báo tiền'}
-                className={`flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95 ${
-                  speakerEnabled
-                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
-                    : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
-                }`}
-              >
-                {speakerEnabled ? <IconSpeaker size={18} /> : <IconSpeakerOff size={18} />}
-              </button>
 
               <button
                 type="button"
@@ -1165,14 +1157,33 @@ export default function Layout() {
                   setNotifOpen(true);
                 }}
                 aria-label="Thông báo"
-                className="relative flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-700 transition hover:bg-slate-200 active:scale-95"
+                className="relative flex h-9 w-9 items-center justify-center rounded-full bg-[#FDF2F0] text-slate-800 transition active:scale-95"
               >
                 <IconBell size={18} />
                 {unreadCount > 0 && (
-                  <span className="absolute -right-0.5 -top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-brand-600 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white">
+                  <span className="absolute -right-0.5 -top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-brand-600 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-[#FFF9F7]">
                     {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (user?.role === 'CASHIER') {
+                    toast.info('Nhân viên chỉ được xem trạng thái Loa báo tiền');
+                    return;
+                  }
+                  toggleSpeaker();
+                }}
+                aria-label={speakerEnabled ? 'Loa báo tiền đang bật' : 'Loa báo tiền đang tắt'}
+                className={`flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95 ${
+                  speakerEnabled
+                    ? 'bg-orange-50 text-orange-600 ring-1 ring-orange-200'
+                    : 'bg-slate-100 text-slate-400'
+                }`}
+              >
+                {speakerEnabled ? <IconSpeaker size={18} /> : <IconSpeakerOff size={18} />}
               </button>
 
               <button
@@ -1188,30 +1199,6 @@ export default function Layout() {
               </button>
             </div>
           </div>
-
-          {/* Compact Zero-Overflow Live Money Strip (Mobile) */}
-          {storeId && (
-            <div className="grid grid-cols-3 gap-1.5 border-t border-slate-200/70 bg-slate-50/90 px-3 py-1.5">
-              <div className="min-w-0 rounded-lg bg-white px-2 py-1 text-center ring-1 ring-slate-200/70">
-                <div className="truncate text-[10px] font-medium leading-tight text-slate-500">Tổng thu</div>
-                <div className="mt-0.5 truncate text-[11px] font-extrabold leading-tight text-brand-700 tabular-nums">
-                  {money(moneySync.todayRevenue)}
-                </div>
-              </div>
-              <div className="min-w-0 rounded-lg bg-white px-2 py-1 text-center ring-1 ring-slate-200/70">
-                <div className="truncate text-[10px] font-medium leading-tight text-slate-500">Tiền mặt</div>
-                <div className="mt-0.5 truncate text-[11px] font-extrabold leading-tight text-emerald-700 tabular-nums">
-                  {money(moneySync.todayCash)}
-                </div>
-              </div>
-              <div className="min-w-0 rounded-lg bg-white px-2 py-1 text-center ring-1 ring-slate-200/70">
-                <div className="truncate text-[10px] font-medium leading-tight text-slate-500">VietQR</div>
-                <div className="mt-0.5 truncate text-[11px] font-extrabold leading-tight text-sky-700 tabular-nums">
-                  {money(moneySync.todayVietQr)}
-                </div>
-              </div>
-            </div>
-          )}
         </header>
 
         {/* ==================== DESKTOP HEADER ==================== */}
@@ -1430,22 +1417,22 @@ export default function Layout() {
         )}
 
         {/* Main Content Area */}
-        <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-3 pb-24 sm:p-4 md:pb-4">
+        <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[#FFF9F7] p-3 pb-24 sm:p-4 md:bg-slate-100 md:pb-4">
           {storeId ? (
             <Outlet />
           ) : (
             <div className="card">
               Chưa có chi nhánh. Vui lòng tạo chi nhánh trong mục Chi nhánh.
-              {user?.role === 'OWNER' && <Outlet />}
+              {(user?.role === 'OWNER' || user?.role === 'MANAGER') && <Outlet />}
             </div>
           )}
         </main>
       </div>
 
-      {/* ==================== NATIVE 5-TAB BOTTOM NAVIGATION (MOBILE) ==================== */}
+      {/* ==================== NATIVE 5-TAB BOTTOM NAVIGATION (MATCH FLUTTER MATERIAL 3) ==================== */}
       <nav
         aria-label="Điều hướng chính"
-        className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-slate-200/80 bg-white/95 backdrop-blur-md md:hidden"
+        className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-[#F4D9D7] bg-[#FDEEEE]/95 backdrop-blur-md md:hidden"
       >
         <div className="grid grid-cols-5 items-center px-1.5 pt-1.5 pb-1">
           {mobilePrimary.map((n) => {
@@ -1461,22 +1448,22 @@ export default function Layout() {
                 {({ isActive }) => (
                   <>
                     <div
-                      className={`relative flex h-7 w-12 items-center justify-center rounded-full transition-colors ${
+                      className={`relative flex h-8 w-14 items-center justify-center rounded-full transition-colors ${
                         isActive
-                          ? 'bg-brand-50 text-brand-700'
-                          : 'text-slate-500 group-active:bg-slate-100'
+                          ? 'bg-[#FADAD8] text-[#B91C1C]'
+                          : 'text-slate-700 group-active:bg-[#FADAD8]/60'
                       }`}
                     >
-                      <Icon size={20} strokeWidth={isActive ? 2.1 : 1.85} />
+                      <Icon size={20} strokeWidth={isActive ? 2.2 : 1.85} />
                       {isTables && activeTableBadge > 0 && (
-                        <span className="absolute -right-0.5 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-brand-600 px-1 text-[9px] font-extrabold leading-none text-white ring-2 ring-white">
+                        <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-brand-600 px-1 text-[9px] font-extrabold leading-none text-white ring-2 ring-[#FDEEEE]">
                           {activeTableBadge > 99 ? '99+' : activeTableBadge}
                         </span>
                       )}
                     </div>
                     <span
                       className={`mt-0.5 max-w-full truncate text-[10.5px] leading-tight ${
-                        isActive ? 'font-bold text-brand-700' : 'font-medium text-slate-500'
+                        isActive ? 'font-bold text-[#B91C1C]' : 'font-medium text-slate-700'
                       }`}
                     >
                       {n.shortLabel}
@@ -1498,17 +1485,17 @@ export default function Layout() {
             className="group flex flex-col items-center justify-center py-0.5"
           >
             <div
-              className={`flex h-7 w-12 items-center justify-center rounded-full transition-colors ${
+              className={`flex h-8 w-14 items-center justify-center rounded-full transition-colors ${
                 moreOpen || isMoreRouteActive
-                  ? 'bg-brand-50 text-brand-700'
-                  : 'text-slate-500 group-active:bg-slate-100'
+                  ? 'bg-[#FADAD8] text-[#B91C1C]'
+                  : 'text-slate-700 group-active:bg-[#FADAD8]/60'
               }`}
             >
-              <IconMore size={20} strokeWidth={moreOpen || isMoreRouteActive ? 2.1 : 1.85} />
+              <IconMore size={20} strokeWidth={moreOpen || isMoreRouteActive ? 2.2 : 1.85} />
             </div>
             <span
               className={`mt-0.5 max-w-full truncate text-[10.5px] leading-tight ${
-                moreOpen || isMoreRouteActive ? 'font-bold text-brand-700' : 'font-medium text-slate-500'
+                moreOpen || isMoreRouteActive ? 'font-bold text-[#B91C1C]' : 'font-medium text-slate-700'
               }`}
             >
               Thêm

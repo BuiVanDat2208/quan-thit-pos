@@ -596,10 +596,10 @@ function requireOwner(req, res) {
   const actor = token
     ? resolveUserFromToken(token, { allowInactive: true })
     : getActorUser(req);
-  if (!actor || actor.active === false || actor.role !== 'OWNER') {
+  if (!actor || actor.active === false || (actor.role !== 'OWNER' && actor.role !== 'MANAGER')) {
     res.status(403).json({
       statusCode: 403,
-      message: 'Chỉ Chủ sở hữu (OWNER) đang hoạt động mới có quyền thực hiện thao tác này',
+      message: 'Chỉ Chủ sở hữu hoặc Quản lý mới có quyền thực hiện thao tác này',
     });
     return null;
   }
@@ -2293,6 +2293,7 @@ api.get('/einvoice/config', (_req, res) => {
 });
 
 api.put('/einvoice/config', (req, res) => {
+  if (!requireOwner(req, res)) return;
   const body = req.body || {};
   if (body.provider && !VALID_EINVOICE_PROVIDERS.includes(body.provider)) {
     return res.status(400).json({
@@ -3053,7 +3054,10 @@ api.get('/reports/summary', (req, res) => {
 
 api.get('/reports/sales-by-day', (req, res) => {
   const storeId = getStoreId(req);
-  const days = Math.max(1, Math.min(90, Number(req.query.days || 7)));
+  const actor = getActorUser(req);
+  // Nhân viên (CASHIER) chỉ được xem doanh thu NGÀY HÔM ĐÓ, không được xem 7 ngày
+  const requestedDays = actor?.role === 'CASHIER' ? 1 : Number(req.query.days || 7);
+  const days = Math.max(1, Math.min(90, requestedDays));
   const dayMap = new Map();
   const now = new Date();
 
@@ -3066,7 +3070,8 @@ api.get('/reports/sales-by-day', (req, res) => {
     if (o.status !== 'PAID') continue;
     if (storeId && o.storeId && o.storeId !== storeId) continue;
     const dateKey = String(o.createdAt || nowIso()).slice(0, 10);
-    const cur = dayMap.get(dateKey) || { date: dateKey, revenue: 0, orders: 0 };
+    if (!dayMap.has(dateKey)) continue;
+    const cur = dayMap.get(dateKey);
     cur.revenue += Number(o.total || 0);
     cur.orders += 1;
     dayMap.set(dateKey, cur);
@@ -3410,6 +3415,7 @@ api.get('/einvoices/config', (_req, res) => {
 });
 
 api.put('/einvoices/config', (req, res) => {
+  if (!requireOwner(req, res)) return;
   Object.assign(db.einvoiceConfig, req.body, {
     serial: req.body?.symbol || req.body?.serial || db.einvoiceConfig.serial,
     templateCode: req.body?.templateNo || req.body?.templateCode || db.einvoiceConfig.templateCode,

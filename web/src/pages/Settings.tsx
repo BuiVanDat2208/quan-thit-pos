@@ -392,18 +392,63 @@ export default function Settings() {
   };
 
   const staticQrPreview = buildStaticVietQrUrl(bankForm.bankBin, bankForm.accountNo, bankForm.accountName);
+  const isManagerOrOwner = user?.role === 'OWNER' || user?.role === 'MANAGER';
+
+  if (!isManagerOrOwner) {
+    return (
+      <div className="mx-auto max-w-2xl space-y-4 pb-16 md:pb-4">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Cài đặt hệ thống — Quán Thịt</h1>
+          <p className="text-xs text-slate-500">Chế độ chỉ xem dành cho tài khoản Nhân viên</p>
+        </div>
+
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 shadow-sm">
+          <div className="font-bold">🔒 Tài khoản Nhân viên chỉ được xem</div>
+          <p className="mt-1 text-xs text-amber-800">
+            Bạn không có quyền chỉnh sửa Loa báo tiền, tài khoản ngân hàng VietQR, máy in, máy chủ hoặc các thiết lập hệ thống. Vui lòng liên hệ Chủ sở hữu hoặc Quản lý nếu cần thay đổi.
+          </p>
+        </div>
+
+        <div className="card space-y-2.5 border border-[#F3DFDC] bg-[#FDF2F0]">
+          <h2 className="text-sm font-bold text-slate-900">Thông tin tài khoản</h2>
+          <div className="flex justify-between text-xs">
+            <span className="text-slate-500">Họ tên</span>
+            <span className="font-bold text-slate-900">{user?.name || 'Nhân viên'}</span>
+          </div>
+          <div className="flex justify-between text-xs">
+            <span className="text-slate-500">Số điện thoại / Email</span>
+            <span className="font-semibold text-slate-800">{user?.phone || user?.email || '-'}</span>
+          </div>
+          <div className="flex justify-between text-xs">
+            <span className="text-slate-500">Vai trò</span>
+            <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800">Nhân viên</span>
+          </div>
+          <div className="flex justify-between text-xs">
+            <span className="text-slate-500">Loa báo tiền (Loa Heo Vàng)</span>
+            <span className="font-bold text-slate-800">{speakerEnabled ? 'Đang bật' : 'Đang tắt'}</span>
+          </div>
+          <div className="flex justify-between text-xs">
+            <span className="text-slate-500">Tài khoản VietQR nhận tiền</span>
+            <span className="font-bold text-slate-800">
+              {BANK_NAMES[bankForm.bankBin] || 'MB Bank'} • {bankForm.accountNo} ({bankForm.accountName})
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-4xl space-y-4 pb-16 md:pb-4">
       <div>
         <h1 className="text-xl font-bold text-slate-900">⚙️ Cài đặt hệ thống — Quan Thit</h1>
         <p className="text-xs text-slate-500">
-          Bảo mật Chủ sở hữu, Thông báo kiểu điện thoại, Loa báo tiền (Loa Heo Vàng), VietQR MB Bank &amp; máy in nhiệt
+          Bảo mật Chủ sở hữu / Quản lý, Thông báo kiểu điện thoại, Loa báo tiền (Loa Heo Vàng), VietQR MB Bank &amp; máy in nhiệt
         </p>
       </div>
 
-      {/* 🔐 Bảo mật — Đổi mật khẩu Chủ sở hữu (OWNER only) */}
-      {user?.role === 'OWNER' && (
+      {/* 🔐 Bảo mật — Đổi mật khẩu Chủ sở hữu / Quản lý */}
+      {isManagerOrOwner && (
         <div className="card space-y-4 border-2 border-brand-200 bg-gradient-to-br from-brand-50/40 via-white to-orange-50/20">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
@@ -503,7 +548,7 @@ export default function Settings() {
       )}
 
       {/* 💾 Sao lưu & Khôi phục dữ liệu (OWNER only) */}
-      {user?.role === 'OWNER' && (
+      {isManagerOrOwner && (
         <div className="card space-y-4 border-2 border-emerald-200 bg-gradient-to-br from-emerald-50/50 via-white to-teal-50/30">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
