@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/settings.dart';
@@ -74,16 +75,25 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
   final _searchCtrl = TextEditingController();
   bool _loading = true;
   bool _offlineMode = false;
+  String? _errorText;
   List<_StaffItem> _staff = [];
+  StreamSubscription<Map<String, dynamic>>? _dataChangedSub;
 
   @override
   void initState() {
     super.initState();
     Future.microtask(_loadStaff);
+    _dataChangedSub = ref
+        .read(socketServiceProvider)
+        .dataChangedStream
+        .listen((_) {
+      if (mounted) _loadStaff();
+    });
   }
 
   @override
   void dispose() {
+    _dataChangedSub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -94,7 +104,10 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
   }
 
   Future<void> _loadStaff() async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _errorText = null;
+    });
     final settings = ref.read(settingsProvider);
 
     if (!settings.standaloneMode) {
@@ -110,12 +123,20 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
           setState(() {
             _staff = list;
             _offlineMode = false;
+            _errorText = null;
             _loading = false;
           });
         }
         return;
-      } catch (_) {
-        // Rơi về SQLite cục bộ khi không kết nối được máy chủ
+      } catch (e) {
+        if (mounted) {
+          setState(() {
+            _offlineMode = false;
+            _errorText = _cleanError(e);
+            _loading = false;
+          });
+        }
+        return;
       }
     }
 
@@ -125,6 +146,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
       setState(() {
         _staff = list;
         _offlineMode = true;
+        _errorText = null;
         _loading = false;
       });
     }
@@ -274,35 +296,31 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                       final storeId = ref.read(selectedStoreIdProvider);
 
                       try {
-                        bool savedOnline = false;
                         if (!settings.standaloneMode) {
+                          // Chế độ Online: BẮT BUỘC lưu lên máy chủ chung trước để đồng bộ tất cả máy
+                          await ref.read(apiClientProvider).post('/users', {
+                            'fullName': cleanName,
+                            'phone': cleanPhone,
+                            'email': '$cleanPhone@quanthit.vn',
+                            'password': pwd,
+                            'role': role,
+                            if (storeId != null) 'storeIds': [storeId],
+                          });
                           try {
-                            await ref.read(apiClientProvider).post('/users', {
-                              'fullName': cleanName,
-                              'phone': cleanPhone,
-                              'email': '$cleanPhone@quanthit.vn',
-                              'password': pwd,
-                              'role': role,
-                              if (storeId != null) 'storeIds': [storeId],
-                            });
-                            savedOnline = true;
-                          } catch (e) {
-                            if (!isNetworkError(e)) {
-                              rethrow;
-                            }
-                          }
-                        }
-
-                        // Lưu thêm/fallback vào SQLite cục bộ để nhân viên đăng nhập Offline bằng SĐT
-                        try {
+                            await ref.read(localDbProvider).createLocalStaff(
+                                  name: cleanName,
+                                  phone: cleanPhone,
+                                  password: pwd,
+                                  role: role,
+                                );
+                          } catch (_) {}
+                        } else {
                           await ref.read(localDbProvider).createLocalStaff(
                                 name: cleanName,
                                 phone: cleanPhone,
                                 password: pwd,
                                 role: role,
                               );
-                        } catch (localErr) {
-                          if (!savedOnline) rethrow;
                         }
 
                         final roleTxt =
@@ -427,21 +445,22 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                         errText = null;
                       });
                       try {
-                        if (!_offlineMode &&
-                            !ref.read(settingsProvider).standaloneMode) {
+                        if (!ref.read(settingsProvider).standaloneMode) {
+                          await ref
+                              .read(apiClientProvider)
+                              .patch('/users/${item.id}', {
+                            'password': newPass,
+                          });
                           try {
                             await ref
-                                .read(apiClientProvider)
-                                .patch('/users/${item.id}', {
-                              'password': newPass,
-                            });
-                          } catch (e) {
-                            if (!isNetworkError(e)) rethrow;
-                          }
+                                .read(localDbProvider)
+                                .updateLocalUserPassword(item.id, newPass);
+                          } catch (_) {}
+                        } else {
+                          await ref
+                              .read(localDbProvider)
+                              .updateLocalUserPassword(item.id, newPass);
                         }
-                        await ref
-                            .read(localDbProvider)
-                            .updateLocalUserPassword(item.id, newPass);
                         if (ctx.mounted) Navigator.of(ctx).pop(true);
                       } catch (e) {
                         setDlg(() {
@@ -468,18 +487,20 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
   Future<void> _toggleStaffActive(_StaffItem item) async {
     final nextActive = !item.isActive;
     try {
-      if (!_offlineMode && !ref.read(settingsProvider).standaloneMode) {
+      if (!ref.read(settingsProvider).standaloneMode) {
+        await ref.read(apiClientProvider).patch('/users/${item.id}', {
+          'isActive': nextActive,
+        });
         try {
-          await ref.read(apiClientProvider).patch('/users/${item.id}', {
-            'isActive': nextActive,
-          });
-        } catch (e) {
-          if (!isNetworkError(e)) rethrow;
-        }
+          await ref
+              .read(localDbProvider)
+              .toggleLocalUserActive(item.id, nextActive);
+        } catch (_) {}
+      } else {
+        await ref
+            .read(localDbProvider)
+            .toggleLocalUserActive(item.id, nextActive);
       }
-      await ref
-          .read(localDbProvider)
-          .toggleLocalUserActive(item.id, nextActive);
       await _loadStaff();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -525,14 +546,14 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
     if (confirmed != true) return;
 
     try {
-      if (!_offlineMode && !ref.read(settingsProvider).standaloneMode) {
+      if (!ref.read(settingsProvider).standaloneMode) {
+        await ref.read(apiClientProvider).delete('/users/${item.id}');
         try {
-          await ref.read(apiClientProvider).delete('/users/${item.id}');
-        } catch (e) {
-          if (!isNetworkError(e)) rethrow;
-        }
+          await ref.read(localDbProvider).deleteLocalUser(item.id);
+        } catch (_) {}
+      } else {
+        await ref.read(localDbProvider).deleteLocalUser(item.id);
       }
-      await ref.read(localDbProvider).deleteLocalUser(item.id);
       await _loadStaff();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -604,8 +625,32 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
               color: Colors.amber.shade50,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
               child: const Text(
-                'Đang quản lý nhân viên cục bộ (Offline SQLite) — Nhân viên đăng nhập bằng SĐT & mật khẩu ngay trên máy.',
+                'Đang quản lý nhân viên cục bộ (Offline SQLite — chỉ lưu riêng máy này).',
                 style: TextStyle(fontSize: 12),
+              ),
+            ),
+          if (_errorText != null)
+            Container(
+              width: double.infinity,
+              color: Colors.red.shade50,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Không tải được danh sách từ máy chủ: $_errorText',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.red.shade900,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _loadStaff,
+                    child: const Text('Thử lại'),
+                  ),
+                ],
               ),
             ),
           Padding(

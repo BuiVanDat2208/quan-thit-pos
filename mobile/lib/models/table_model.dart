@@ -325,4 +325,49 @@ class DiningTable {
           : null,
     );
   }
+
+  factory DiningTable.fromJson(Map<String, dynamic> j) {
+    List<dynamic> rawItems = const [];
+    if (j['items'] is List) {
+      rawItems = j['items'] as List<dynamic>;
+    } else if (j['itemsJson'] is String && (j['itemsJson'] as String).isNotEmpty) {
+      try {
+        final decoded = jsonDecode(j['itemsJson'] as String);
+        if (decoded is List) rawItems = decoded;
+      } catch (_) {}
+    }
+
+    Customer? cust;
+    if (j['customer'] is Map) {
+      cust = Customer.fromJson(asMap(j['customer']));
+    } else if (j['customerJson'] is String &&
+        (j['customerJson'] as String).isNotEmpty) {
+      try {
+        cust = Customer.fromJson(asMap(jsonDecode(j['customerJson'] as String)));
+      } catch (_) {}
+    }
+
+    final rounding = asInt(j['roundingMinutes']);
+    final isTimed = j['isTimedRoom'] == true || asInt(j['isTimedRoom']) == 1;
+    return DiningTable(
+      id: asStr(j['id']) ?? '',
+      name: asStr(j['name']) ?? '',
+      area: asStr(j['area']) ?? outdoorAreaName,
+      status: (asStr(j['status']) ?? 'EMPTY').toUpperCase(),
+      guestCount: asInt(j['guestCount']),
+      isTimedRoom: isTimed,
+      hourlyRate: asInt(j['hourlyRate']),
+      roundingMinutes: rounding > 0 ? rounding : 15,
+      startedAt: j['startedAt'] != null
+          ? DateTime.tryParse(j['startedAt'].toString())
+          : null,
+      items: rawItems.map((e) => TableOrderItem.fromJson(asMap(e))).toList(),
+      discount: asInt(j['discount']),
+      note: asStr(j['note']) ?? '',
+      customer: cust,
+      updatedAt: j['updatedAt'] != null
+          ? DateTime.tryParse(j['updatedAt'].toString())
+          : null,
+    );
+  }
 }

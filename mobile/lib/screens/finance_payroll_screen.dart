@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
@@ -50,6 +51,7 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
   late DateTime _selectedMonthDate;
   List<StaffPayroll> _payrolls = [];
   List<_StaffOption> _allUsers = [];
+  StreamSubscription<Map<String, dynamic>>? _dataChangedSub;
 
   String get _monthKey =>
       '${_selectedMonthDate.year}-${_selectedMonthDate.month.toString().padLeft(2, '0')}';
@@ -63,6 +65,18 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
     final now = DateTime.now();
     _selectedMonthDate = DateTime(now.year, now.month);
     Future.microtask(_loadAll);
+    _dataChangedSub = ref
+        .read(socketServiceProvider)
+        .dataChangedStream
+        .listen((_) {
+      if (mounted) _loadAll();
+    });
+  }
+
+  @override
+  void dispose() {
+    _dataChangedSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadAll() async {
@@ -582,11 +596,19 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
                               date: editing?.date ?? DateTime.now(),
                             );
 
-                            await _saveCashbookEntry(
-                              entry,
-                              isEdit: editing != null,
-                            );
-                            if (ctx.mounted) Navigator.of(ctx).pop(true);
+                            try {
+                              await _saveCashbookEntry(
+                                entry,
+                                isEdit: editing != null,
+                              );
+                              if (ctx.mounted) Navigator.of(ctx).pop(true);
+                            } catch (e) {
+                              setDlg(() {
+                                saving = false;
+                                errText = apiErrorMessage(e)
+                                    .replaceFirst(RegExp(r'^Exception:\s*'), '');
+                              });
+                            }
                           },
                     style: FilledButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 14),
@@ -646,17 +668,13 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
     CashbookEntry persisted = entry;
 
     if (!settings.standaloneMode) {
-      try {
-        final api = ref.read(apiClientProvider);
-        final res = isEdit
-            ? await api.patch('/cashbook/${entry.id}', entry.toJson())
-            : await api.post('/cashbook', entry.toJson());
-        final remote = CashbookEntry.fromJson(asMap(res.data));
-        if (remote.id.isNotEmpty) {
-          persisted = remote;
-        }
-      } catch (_) {
-        // Fallback SQLite hoàn hảo khi offline hoặc backend chưa bật route
+      final api = ref.read(apiClientProvider);
+      final res = isEdit
+          ? await api.patch('/cashbook/${entry.id}', entry.toJson())
+          : await api.post('/cashbook', entry.toJson());
+      final remote = CashbookEntry.fromJson(asMap(res.data));
+      if (remote.id.isNotEmpty) {
+        persisted = remote;
       }
     }
 
@@ -703,7 +721,17 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
     if (!ref.read(settingsProvider).standaloneMode) {
       try {
         await ref.read(apiClientProvider).delete('/cashbook/${entry.id}');
-      } catch (_) {}
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: Colors.red.shade700,
+              content: Text('Không xóa được trên máy chủ: ${apiErrorMessage(e)}'),
+            ),
+          );
+        }
+        return;
+      }
     }
 
     await ref.read(localDbProvider).deleteCashbookEntry(entry.id);
@@ -726,14 +754,22 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
 
   Future<void> _persistPayroll(StaffPayroll updated) async {
     final db = ref.read(localDbProvider);
-    await db.upsertPayroll(updated);
+    StaffPayroll persisted = updated;
 
     if (!ref.read(settingsProvider).standaloneMode) {
-      try {
-        await ref.read(apiClientProvider).post('/payroll', updated.toJson());
-      } catch (_) {}
+      final res = await ref
+          .read(apiClientProvider)
+          .post('/payroll', updated.toJson());
+      final remoteMap = asMap(res.data);
+      if (remoteMap.isNotEmpty && asStr(remoteMap['id']) != null) {
+        final remote = StaffPayroll.fromJson(remoteMap);
+        if (remote.id.isNotEmpty) {
+          persisted = remote;
+        }
+      }
     }
 
+    await db.upsertPayroll(persisted);
     final refreshed = await db.getPayrolls(_monthKey);
     if (mounted) {
       setState(() => _payrolls = refreshed);
@@ -744,7 +780,18 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
     if (payroll.isPaid) return;
     final nextUnits = (payroll.workUnits + delta).clamp(0.0, 999.0).toDouble();
     final updated = payroll.copyWith(workUnits: nextUnits);
-    await _persistPayroll(updated);
+    try {
+      await _persistPayroll(updated);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.red.shade700,
+            content: Text('Không lưu được bảng lương lên máy chủ: ${apiErrorMessage(e)}'),
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _openEditPayrollSheet(StaffPayroll payroll) async {
@@ -1026,8 +1073,22 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
                               totalSalary: previewTotal,
                               note: noteCtrl.text.trim(),
                             );
-                            await _persistPayroll(updated);
-                            if (ctx.mounted) Navigator.of(ctx).pop(true);
+                            try {
+                              await _persistPayroll(updated);
+                              if (ctx.mounted) Navigator.of(ctx).pop(true);
+                            } catch (e) {
+                              setDlg(() => saving = false);
+                              if (ctx.mounted) {
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: Colors.red.shade700,
+                                    content: Text(
+                                      'Không lưu được bảng lương lên máy chủ: ${apiErrorMessage(e)}',
+                                    ),
+                                  ),
+                                );
+                              }
+                            }
                           },
                     style: FilledButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 14),
@@ -1165,16 +1226,26 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
     final db = ref.read(localDbProvider);
     final settings = ref.read(settingsProvider);
 
-    // 1) Đánh dấu bảng lương đã thanh toán
-    await db.markPayrollPaid(payroll.id, paidAt: now);
+    // 1) Đánh dấu bảng lương đã thanh toán (Online: gọi máy chủ trước)
     if (!settings.standaloneMode) {
       try {
         await ref.read(apiClientProvider).post('/payroll/${payroll.id}/pay', {
           'method': method,
           'paidAt': now.toIso8601String(),
         });
-      } catch (_) {}
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: Colors.red.shade700,
+              content: Text('Không chi trả lương được trên máy chủ: ${apiErrorMessage(e)}'),
+            ),
+          );
+        }
+        return;
+      }
     }
+    await db.markPayrollPaid(payroll.id, paidAt: now);
 
     // 2) Tự động ghi 1 khoản Chi "Trả lương nhân viên" vào Sổ Thu chi
     final expenseEntry = CashbookEntry(
@@ -1189,14 +1260,23 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
           'Chi trả lương $_monthLabel • ${payroll.staffName} (${payroll.salaryTypeLabel})',
       date: now,
     );
-    await db.upsertCashbookEntry(expenseEntry);
     if (!settings.standaloneMode) {
       try {
         await ref
             .read(apiClientProvider)
             .post('/cashbook', expenseEntry.toJson());
-      } catch (_) {}
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: Colors.orange.shade800,
+              content: Text('Đã trả lương nhưng lỗi ghi sổ chi máy chủ: ${apiErrorMessage(e)}'),
+            ),
+          );
+        }
+      }
     }
+    await db.upsertCashbookEntry(expenseEntry);
 
     // 3) Gửi thông báo trong app & thông báo nổi hệ thống
     final methodLabel = method == 'CASH' ? 'Tiền mặt' : 'Chuyển khoản';

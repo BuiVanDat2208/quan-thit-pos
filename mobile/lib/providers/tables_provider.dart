@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../core/settings.dart';
 import '../core/system_notification_service.dart';
+import '../core/utils.dart';
 import '../models/models.dart';
 import 'app_providers.dart';
 import 'notification_provider.dart';
@@ -75,6 +76,26 @@ class TablesNotifier extends StateNotifier<TablesState> {
   Future<void> load() async {
     state = state.copyWith(loading: true);
     final db = _ref.read(localDbProvider);
+
+    if (!_ref.read(settingsProvider).standaloneMode) {
+      try {
+        final res = await _ref.read(apiClientProvider).get('/tables');
+        final remote = unwrapList(res.data)
+            .map((e) => DiningTable.fromJson(asMap(e)))
+            .where((t) => t.id.isNotEmpty)
+            .toList();
+        if (remote.isNotEmpty) {
+          for (final t in remote) {
+            await db.upsertTable(t);
+          }
+          state = state.copyWith(loading: false, tables: remote);
+          return;
+        }
+      } catch (_) {
+        // Nếu tạm mất mạng hoặc server chưa có dữ liệu bàn, hiển thị cache SQLite
+      }
+    }
+
     await db.seedTablesIfEmpty();
     final list = await db.getTables();
     state = state.copyWith(loading: false, tables: list);
@@ -90,30 +111,48 @@ class TablesNotifier extends StateNotifier<TablesState> {
   }
 
   Future<void> _persistAndSync(DiningTable updated) async {
-    final db = _ref.read(localDbProvider);
-    await db.upsertTable(updated);
-    final next = state.tables
-        .map((t) => t.id == updated.id ? updated : t)
-        .toList();
-    state = state.copyWith(tables: next);
+    DiningTable persisted = updated;
 
-    // Đồng bộ ngầm lên server khi trực tuyến (không chặn thao tác offline)
+    // Khi đang ở chế độ Online (!standaloneMode), LUÔN gửi lên máy chủ trước
+    // và báo lỗi thực tế nếu mất mạng (không âm thầm chỉ lưu vào SQLite).
     if (!_ref.read(settingsProvider).standaloneMode) {
       try {
-        await _ref.read(apiClientProvider).patch('/tables/${updated.id}', {
+        final res =
+            await _ref.read(apiClientProvider).patch('/tables/${updated.id}', {
+          'name': updated.name,
+          'area': updated.area,
           'status': updated.status,
           'guestCount': updated.guestCount,
           'discount': updated.discount,
           'note': updated.note,
+          'isTimedRoom': updated.isTimedRoom,
+          'hourlyRate': updated.hourlyRate,
+          'roundingMinutes': updated.roundingMinutes,
+          'startedAt': updated.startedAt?.toIso8601String(),
           'items': updated.items.map((e) => e.toJson()).toList(),
+          'customer': updated.customer?.toJson(),
         });
-      } catch (_) {
-        // Server có thể chưa bật endpoint /tables hoặc đang offline -> giữ SQLite
+        final remoteMap = asMap(res.data);
+        if (remoteMap.isNotEmpty && asStr(remoteMap['id']) != null) {
+          final parsed = DiningTable.fromJson(remoteMap);
+          if (parsed.id.isNotEmpty) {
+            persisted = parsed;
+          }
+        }
+      } catch (e) {
+        throw Exception(apiErrorMessage(e));
       }
     }
+
+    final db = _ref.read(localDbProvider);
+    await db.upsertTable(persisted);
+    final next = state.tables
+        .map((t) => t.id == persisted.id ? persisted : t)
+        .toList();
+    state = state.copyWith(tables: next);
   }
 
-  /// Tạo bàn Ngoài sân mới (lưu SQLite + đồng bộ online + thông báo nổi hệ thống).
+  /// Tạo bàn Ngoài sân mới (Online: gửi máy chủ trước; Offline: lưu SQLite).
   Future<DiningTable> createTable({
     required String name,
     String area = outdoorAreaName,
@@ -121,7 +160,7 @@ class TablesNotifier extends StateNotifier<TablesState> {
     final now = DateTime.now();
     final effectiveArea =
         area.trim().isEmpty ? outdoorAreaName : area.trim();
-    final newTable = DiningTable(
+    var newTable = DiningTable(
       id: 'tbl-${now.millisecondsSinceEpoch}',
       name: name.trim(),
       area: effectiveArea,
@@ -132,21 +171,30 @@ class TablesNotifier extends StateNotifier<TablesState> {
       updatedAt: now,
     );
 
-    final db = _ref.read(localDbProvider);
-    await db.upsertTable(newTable);
-    state = state.copyWith(tables: [...state.tables, newTable]);
-
     if (!_ref.read(settingsProvider).standaloneMode) {
       try {
-        await _ref.read(apiClientProvider).post('/tables', {
+        final res = await _ref.read(apiClientProvider).post('/tables', {
           'id': newTable.id,
           'name': newTable.name,
           'area': newTable.area,
           'isTimedRoom': false,
           'hourlyRate': 0,
         });
-      } catch (_) {}
+        final remoteMap = asMap(res.data);
+        if (remoteMap.isNotEmpty && asStr(remoteMap['id']) != null) {
+          final parsed = DiningTable.fromJson(remoteMap);
+          if (parsed.id.isNotEmpty) {
+            newTable = parsed;
+          }
+        }
+      } catch (e) {
+        throw Exception(apiErrorMessage(e));
+      }
     }
+
+    final db = _ref.read(localDbProvider);
+    await db.upsertTable(newTable);
+    state = state.copyWith(tables: [...state.tables, newTable]);
 
     final staffName = _ref.read(authProvider).user?.name;
     await _ref.read(notificationProvider.notifier).notify(

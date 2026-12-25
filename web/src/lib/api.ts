@@ -2,20 +2,63 @@ import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { useAuth } from '../store/auth';
 import { handleLocalRequest } from './localDb';
 
-export const API_ROOT = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
-export const API_BASE = `${API_ROOT}/api/v1`;
-export const IS_STATIC_HOST =
-  typeof window !== 'undefined' &&
-  window.location.hostname.endsWith('.github.io') &&
-  !API_ROOT;
+export const SERVER_URL_STORAGE_KEY = 'quanthit-server-url';
+export const DEFAULT_CLOUD_SERVER_URL = 'https://quan-thit-pos.onrender.com';
 
-export const api = axios.create({ baseURL: API_BASE, timeout: 10000 });
+export function getSavedServerUrl(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return (window.localStorage.getItem(SERVER_URL_STORAGE_KEY) || '').trim().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export function getDefaultApiRoot(): string {
+  const envUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+  if (envUrl) return envUrl;
+  if (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io')) {
+    return DEFAULT_CLOUD_SERVER_URL;
+  }
+  return '';
+}
+
+export function getApiRoot(): string {
+  return getSavedServerUrl() || getDefaultApiRoot();
+}
+
+export function getApiBase(): string {
+  return `${getApiRoot()}/api/v1`;
+}
+
+export function setSavedServerUrl(url: string): void {
+  if (typeof window === 'undefined') return;
+  const normalized = url.trim().replace(/\/+$/, '');
+  try {
+    if (normalized) {
+      window.localStorage.setItem(SERVER_URL_STORAGE_KEY, normalized);
+    } else {
+      window.localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+    }
+  } catch {
+    /* ignore storage quota/privacy errors */
+  }
+  api.defaults.baseURL = getApiBase();
+}
+
+export const API_ROOT = getApiRoot();
+export const API_BASE = getApiBase();
+export const IS_STATIC_HOST = false;
+
+export const api = axios.create({ baseURL: getApiBase(), timeout: 45000 });
 
 api.interceptors.request.use((config) => {
   const { accessToken, storeId, standaloneMode } = useAuth.getState();
+  config.baseURL = getApiBase();
   if (accessToken) config.headers.Authorization = `Bearer ${accessToken}`;
   if (storeId) config.headers['X-Store-Id'] = storeId;
-  if (standaloneMode || IS_STATIC_HOST) {
+  // ONLY divert to localStorage offline DB when user explicitly chose Offline mode
+  if (standaloneMode) {
     config.adapter = async (cfg) => handleLocalRequest(cfg);
   }
   return config;
@@ -31,7 +74,11 @@ async function doRefresh(): Promise<string | null> {
     return null;
   }
   try {
-    const res = await axios.post(`${API_BASE}/auth/refresh`, { refreshToken });
+    const res = await axios.post(
+      `${getApiBase()}/auth/refresh`,
+      { refreshToken },
+      { timeout: 45000 },
+    );
     const at = res.data.accessToken as string;
     setTokens(at, res.data.refreshToken || refreshToken);
     return at;
@@ -44,6 +91,7 @@ async function doRefresh(): Promise<string | null> {
 export function isBackendUnreachable(error: unknown): boolean {
   const ax = error as AxiosError;
   if (!ax) return false;
+  if (ax.code === 'ECONNABORTED' || ax.code === 'ERR_NETWORK') return true;
   if (!ax.response) return true;
   const s = ax.response.status;
   return s === 502 || s === 503 || s === 504;
@@ -71,13 +119,14 @@ api.interceptors.response.use(
   (r) => r,
   async (error: AxiosError) => {
     const original = error.config as (InternalAxiosRequestConfig & { _retry?: boolean }) | undefined;
-    if (original && isBackendUnreachable(error)) {
-      if (!useAuth.getState().standaloneMode) {
-        useAuth.getState().setStandaloneMode(true);
-      }
-      return handleLocalRequest(original);
-    }
-    if (original && error.response?.status === 404 && isLocalFallbackRoute(original.url)) {
+    // NEVER automatically flip standaloneMode=true on transient errors or timeouts!
+    // Only allow local fallback routes when the user explicitly entered standaloneMode.
+    if (
+      original &&
+      useAuth.getState().standaloneMode &&
+      error.response?.status === 404 &&
+      isLocalFallbackRoute(original.url)
+    ) {
       return handleLocalRequest(original);
     }
     if (error.response?.status === 401 && original && !original._retry && !original.url?.includes('/auth/')) {
@@ -98,7 +147,12 @@ export function errMsg(e: unknown): string {
   const m = ax?.response?.data?.message;
   if (Array.isArray(m)) return m.join(', ');
   if (m) return m;
-  if (ax?.message === 'Network Error') return 'Không kết nối được máy chủ';
+  if (ax?.code === 'ECONNABORTED') {
+    return 'Máy chủ đang khởi động hoặc phản hồi chậm — vui lòng bấm Thử lại';
+  }
+  if (ax?.message === 'Network Error' || (ax?.isAxiosError && !ax?.response)) {
+    return 'Không kết nối được máy chủ chung — hãy kiểm tra mạng hoặc bấm Thử lại';
+  }
   return (e as Error)?.message || 'Đã có lỗi xảy ra';
 }
 

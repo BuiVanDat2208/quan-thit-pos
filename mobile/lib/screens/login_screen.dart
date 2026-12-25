@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/settings.dart';
@@ -16,9 +17,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _identifierCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   bool _obscure = true;
+  bool _slowLogin = false;
+  Timer? _slowLoginTimer;
 
   @override
   void dispose() {
+    _slowLoginTimer?.cancel();
     _identifierCtrl.dispose();
     _passCtrl.dispose();
     super.dispose();
@@ -27,9 +31,31 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
-    await ref
-        .read(authProvider.notifier)
-        .login(_identifierCtrl.text, _passCtrl.text);
+    _slowLoginTimer?.cancel();
+    setState(() => _slowLogin = false);
+    _slowLoginTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) {
+        setState(() => _slowLogin = true);
+      }
+    });
+    try {
+      await ref
+          .read(authProvider.notifier)
+          .login(_identifierCtrl.text, _passCtrl.text);
+    } finally {
+      _slowLoginTimer?.cancel();
+      if (mounted) {
+        setState(() => _slowLogin = false);
+      }
+    }
+  }
+
+  String _serverHostLabel(String url) {
+    final uri = Uri.tryParse(url.trim());
+    if (uri != null && uri.host.isNotEmpty) {
+      return uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+    }
+    return url.replaceFirst(RegExp(r'^https?://'), '');
   }
 
   String _cleanExceptionMessage(Object e) =>
@@ -363,16 +389,43 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             color: cs.onSurfaceVariant,
                           ),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 8),
+                    Center(
+                      child: InkWell(
+                        onTap: () => ServerConfigDialog.show(context),
+                        borderRadius: BorderRadius.circular(999),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.green.shade50,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: Colors.green.shade300),
+                          ),
+                          child: Text(
+                            '☁️ Máy chủ chung: ${_serverHostLabel(settings.serverUrl)}',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.green.shade900,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
                     Text(
-                      'Máy chủ: ${settings.serverUrl}',
+                      'Đăng nhập bằng SĐT + Mật khẩu để đồng bộ thời gian thực trên tất cả máy trong quán',
                       textAlign: TextAlign.center,
                       style: Theme.of(context)
                           .textTheme
                           .bodySmall
                           ?.copyWith(color: cs.onSurfaceVariant),
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 20),
                     TextFormField(
                       controller: _identifierCtrl,
                       keyboardType: TextInputType.text,
@@ -437,25 +490,67 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                               ),
                             )
                           : const Text(
-                              'Đăng nhập',
+                              'Đăng nhập Online (Đồng bộ nhiều máy)',
                               style: TextStyle(
-                                fontSize: 16,
+                                fontSize: 15.5,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
                     ),
-                    const SizedBox(height: 16),
+                    if (auth.loading && _slowLogin) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.amber.shade300),
+                        ),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.amber.shade900,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Đang kết nối máy chủ chung (có thể mất 15–30s lần đầu)...',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.amber.shade900,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
                     Row(
                       children: [
                         const Expanded(child: Divider()),
                         Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
                           child: Text(
-                            'Dùng ngay Offline (100% không cần máy chủ)',
+                            'Offline (Chỉ lưu riêng máy này — không đồng bộ máy khác)',
+                            textAlign: TextAlign.center,
                             style: Theme.of(context)
                                 .textTheme
                                 .bodySmall
-                                ?.copyWith(color: cs.onSurfaceVariant),
+                                ?.copyWith(
+                                  color: Colors.orange.shade900,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 11,
+                                ),
                           ),
                         ),
                         const Expanded(child: Divider()),
@@ -465,15 +560,29 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     FilledButton.tonalIcon(
                       onPressed: auth.loading ? null : _showOwnerOfflineDialog,
                       style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 12,
+                          horizontal: 12,
+                        ),
                       ),
                       icon: const Icon(Icons.vpn_key_outlined),
-                      label: const Text(
-                        '👑 Chủ sở hữu (Cần mật khẩu riêng)',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                        ),
+                      label: const Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '👑 Chủ sở hữu Offline (Cần mật khẩu riêng)',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            '(Chỉ lưu riêng máy này — không đồng bộ máy khác)',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 11),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -481,15 +590,29 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       onPressed:
                           auth.loading ? null : _showStaffPhoneLoginDialog,
                       style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 12,
+                          horizontal: 12,
+                        ),
                       ),
                       icon: const Icon(Icons.phone_android_outlined),
-                      label: const Text(
-                        '👤 Nhân viên (Đăng nhập bằng SĐT)',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                        ),
+                      label: const Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '👤 Nhân viên Offline (Đăng nhập bằng SĐT)',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            '(Chỉ lưu riêng máy này — không đồng bộ máy khác)',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 11),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(height: 10),

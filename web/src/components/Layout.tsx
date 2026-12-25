@@ -1,16 +1,20 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, errMsg, listOf } from '../lib/api';
+import { api, errMsg, getApiRoot, listOf } from '../lib/api';
 import { Role, Store, useAuth, User, useSettings } from '../store/auth';
 import { AppNotification, NotificationType, useMoneySync, useNotifications } from '../store/notifications';
 import {
   connectSocket,
+  DataChangedEvent,
+  DevicesOnlineEvent,
   disconnectSocket,
   NotificationPushEvent,
+  OnlineDeviceInfo,
   OrderCreatedEvent,
   PaymentReceived,
   SyncMoneyEvent,
+  UserPermissionsUpdatedEvent,
 } from '../lib/socket';
 import { getLocalDefaultBankAccountNo, getLocalDemoSession, handleLocalRequest } from '../lib/localDb';
 import { playNotificationChime, RealtimeEventPayload, subscribeLocalEvent } from '../lib/realtimeBus';
@@ -35,6 +39,49 @@ const ROLE_BADGE: Record<Role, { label: string; cls: string }> = {
   MANAGER: { label: '🛡️ Quản lý', cls: 'bg-blue-100 text-blue-800 border border-blue-200' },
   CASHIER: { label: '👤 Nhân viên', cls: 'bg-emerald-100 text-emerald-800 border border-emerald-200' },
 };
+
+const DATA_CHANGED_QUERY_KEYS = [
+  ['users'],
+  ['products'],
+  ['products-all'],
+  ['pos-products'],
+  ['pos-top-products'],
+  ['categories'],
+  ['categories-all'],
+  ['pos-categories'],
+  ['tables'],
+  ['orders'],
+  ['takeaway'],
+  ['takeaway-orders'],
+  ['customers'],
+  ['pos-customers'],
+  ['customers-debt'],
+  ['cashbook'],
+  ['payroll'],
+  ['shifts'],
+  ['shift-current'],
+  ['shifts-list'],
+  ['reports'],
+  ['report-summary'],
+  ['report-sales-by-day'],
+  ['report-top-products'],
+  ['report-inventory-value'],
+  ['bank-accounts'],
+  ['einvoices'],
+  ['inventory'],
+  ['stores-all'],
+  ['debts'],
+  ['promotions'],
+  ['pos-promotions'],
+  ['suppliers'],
+  ['purchase-orders'],
+] as const;
+
+function roleEmoji(role?: string): string {
+  if (role === 'OWNER') return '👑';
+  if (role === 'MANAGER') return '🛡️';
+  return '👤';
+}
 
 const NOTIF_ICON: Record<NotificationType, string> = {
   payment: '💰',
@@ -76,6 +123,10 @@ export default function Layout() {
   const qc = useQueryClient();
 
   const [online, setOnline] = useState(navigator.onLine);
+  const [socketConnected, setSocketConnected] = useState(false);
+  const [onlineDevices, setOnlineDevices] = useState<OnlineDeviceInfo[]>([]);
+  const [onlineDeviceCount, setOnlineDeviceCount] = useState(0);
+  const [devicesOpen, setDevicesOpen] = useState(false);
   const [pending, setPending] = useState(0);
   const [collapsed, setCollapsed] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -96,9 +147,42 @@ export default function Layout() {
   const [staffSwitchLoading, setStaffSwitchLoading] = useState(false);
 
   const notifRef = useRef<HTMLDivElement>(null);
+  const devicesRef = useRef<HTMLDivElement>(null);
+  const lastPingRef = useRef<number>(Date.now());
   const seenEventsRef = useRef<Set<string>>(new Set());
 
   const unreadCount = notifications.filter((n) => !n.read).length;
+
+  useEffect(() => {
+    if (!devicesOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (devicesRef.current && !devicesRef.current.contains(e.target as Node)) {
+        setDevicesOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [devicesOpen]);
+
+  // 4-minute keep-alive ping while logged in Online so Render Free stays awake continuously
+  useEffect(() => {
+    if (!accessToken || standaloneMode) return;
+    const sendKeepAlive = () => {
+      lastPingRef.current = Date.now();
+      api.get('/ping').catch(() => {});
+    };
+    const timer = window.setInterval(sendKeepAlive, 4 * 60 * 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastPingRef.current > 2 * 60 * 1000) {
+        sendKeepAlive();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [accessToken, standaloneMode]);
 
   useEffect(() => {
     if (!notifOpen) return;
@@ -371,6 +455,60 @@ export default function Layout() {
       qc.invalidateQueries({ queryKey: ['report-summary'] });
     };
 
+    const handleDataChanged = (_p?: DataChangedEvent) => {
+      for (const key of DATA_CHANGED_QUERY_KEYS) {
+        qc.invalidateQueries({ queryKey: [...key] });
+      }
+      void hydrateRealtimeState();
+    };
+
+    const handleDevicesOnline = (p?: DevicesOnlineEvent) => {
+      const list = Array.isArray(p?.devices)
+        ? p.devices
+        : Array.isArray(p?.users)
+          ? p.users
+          : [];
+      const count =
+        typeof p?.count === 'number'
+          ? p.count
+          : typeof p?.total === 'number'
+            ? p.total
+            : list.length;
+      setOnlineDevices(list);
+      setOnlineDeviceCount(Math.max(count, list.length));
+    };
+
+    const handleUserPermissionsUpdated = async (p?: UserPermissionsUpdatedEvent) => {
+      qc.invalidateQueries({ queryKey: ['users'] });
+      const currentUser = useAuth.getState().user;
+      const targetId = p?.userId || p?.id;
+      if (!currentUser || (targetId && targetId !== currentUser.id)) return;
+
+      if (p?.deleted || p?.active === false || p?.isActive === false) {
+        toast.error('Tài khoản của bạn đã bị Chủ sở hữu khóa/xóa');
+        disconnectSocket();
+        logoutLocal();
+        qc.clear();
+        nav('/login', { replace: true });
+        return;
+      }
+
+      try {
+        const me = (await api.get('/auth/me')).data;
+        const nextUser = me?.user || me;
+        if (nextUser?.id) {
+          useAuth.getState().setUser(nextUser);
+        }
+        qc.invalidateQueries({ queryKey: ['me'] });
+        qc.invalidateQueries({ queryKey: ['stores-all'] });
+        if (p?.role && p.role !== currentUser.role) {
+          toast.info('Quyền truy cập của bạn vừa được Chủ sở hữu cập nhật');
+        }
+      } catch {
+        /* ignore transient refresh failure */
+      }
+    };
+
     // 1) Local BroadcastChannel / storage listener (zero-delay cross-tab even in Offline mode)
     const unsubLocal = subscribeLocalEvent((eventName, payload) => {
       if (eventName === 'sync.money') handleSyncMoney(payload);
@@ -387,14 +525,26 @@ export default function Layout() {
 
     // 2) Socket.IO listener (when connected to backend)
     if (!storeId || standaloneMode) {
+      setSocketConnected(false);
+      setOnlineDevices([]);
+      setOnlineDeviceCount(0);
       return () => {
         unsubLocal();
       };
     }
 
     const s = connectSocket(accessToken, storeId);
-    const onConnect = () => void hydrateRealtimeState();
+    setSocketConnected(s.connected);
+    const onConnect = () => {
+      setSocketConnected(true);
+      setOnlineDeviceCount((prev) => (prev > 0 ? prev : 1));
+      void hydrateRealtimeState();
+    };
+    const onDisconnect = () => {
+      setSocketConnected(false);
+    };
     s.on('connect', onConnect);
+    s.on('disconnect', onDisconnect);
     s.on('sync.money', handleSyncMoney);
     s.on('notification.push', handleNotificationPush);
     s.on('order.created', handleOrderCreated);
@@ -405,9 +555,13 @@ export default function Layout() {
     s.on('table.updated', handleTableUpdated);
     s.on('inventory.updated', handleInv);
     s.on('order.updated', handleOrderUpdated);
+    s.on('data.changed', handleDataChanged);
+    s.on('devices.online', handleDevicesOnline);
+    s.on('user.permissions.updated', handleUserPermissionsUpdated);
     return () => {
       unsubLocal();
       s.off('connect', onConnect);
+      s.off('disconnect', onDisconnect);
       s.off('sync.money', handleSyncMoney);
       s.off('notification.push', handleNotificationPush);
       s.off('order.created', handleOrderCreated);
@@ -418,8 +572,11 @@ export default function Layout() {
       s.off('table.updated', handleTableUpdated);
       s.off('inventory.updated', handleInv);
       s.off('order.updated', handleOrderUpdated);
+      s.off('data.changed', handleDataChanged);
+      s.off('devices.online', handleDevicesOnline);
+      s.off('user.permissions.updated', handleUserPermissionsUpdated);
     };
-  }, [accessToken, storeId, standaloneMode, qc, hydrateRealtimeState]);
+  }, [accessToken, storeId, standaloneMode, qc, hydrateRealtimeState, logoutLocal, nav]);
 
   const handleEnableSystemNotifications = async () => {
     const res = await requestBrowserNotificationPermission();
@@ -565,6 +722,21 @@ export default function Layout() {
   const switchBtnLabel =
     user?.role === 'OWNER' ? '👤 Chuyển sang Nhân viên' : '👑 Chuyển sang Chủ sở hữu';
 
+  const switchToOnlineLogin = () => {
+    disconnectSocket();
+    logoutLocal();
+    qc.clear();
+    nav('/login');
+  };
+
+  const liveDeviceCount = Math.max(onlineDeviceCount, onlineDevices.length, socketConnected ? 1 : 0);
+  const displayedDevices: OnlineDeviceInfo[] =
+    onlineDevices.length > 0
+      ? onlineDevices
+      : socketConnected && user
+        ? [{ userId: user.id, name: user.name || user.phone || user.email, role: user.role }]
+        : [];
+
   return (
     <div className="flex h-screen bg-slate-100">
       {/* Desktop Sidebar */}
@@ -628,6 +800,19 @@ export default function Layout() {
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
+        {standaloneMode && (
+          <button
+            type="button"
+            onClick={switchToOnlineLogin}
+            className="flex w-full flex-wrap items-center justify-center gap-2 bg-orange-500 px-3 py-2 text-center text-xs font-semibold text-white shadow-sm transition hover:bg-orange-600"
+          >
+            <span>⚠️ Chế độ Offline — chỉ lưu trên máy này, KHÔNG đồng bộ với các máy khác.</span>
+            <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-orange-700 shadow-sm">
+              Đăng nhập máy chủ chung
+            </span>
+          </button>
+        )}
+
         <header className="pt-safe border-b bg-white shadow-sm md:pt-0">
           <div className="flex flex-wrap items-center gap-2 px-3 py-2 sm:px-4">
           {/* Mobile Brand Mark */}
@@ -656,20 +841,89 @@ export default function Layout() {
           </select>
 
           {standaloneMode ? (
-            <span
-              className="hidden rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 sm:inline-block"
-              title="Dữ liệu đang lưu cục bộ trên trình duyệt"
+            <button
+              type="button"
+              onClick={switchToOnlineLogin}
+              className="rounded-full bg-orange-100 px-2.5 py-0.5 text-xs font-semibold text-orange-800 ring-1 ring-orange-300 transition hover:bg-orange-200"
+              title="Dữ liệu đang lưu cục bộ trên máy này — bấm để đăng nhập máy chủ chung"
             >
-              ⚡ Offline (Nội bộ)
-            </span>
+              ⚠️ Offline
+            </button>
           ) : (
-            <span
-              className={`hidden rounded-full px-2.5 py-0.5 text-xs font-medium sm:inline-block ${
-                online ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'
-              }`}
-            >
-              {online ? '● Online' : '● Ngoại tuyến'}
-            </span>
+            <div className="relative" ref={devicesRef}>
+              <button
+                type="button"
+                onClick={() => setDevicesOpen((o) => !o)}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold transition ${
+                  !online
+                    ? 'bg-red-100 text-red-700 ring-1 ring-red-200'
+                    : socketConnected
+                      ? 'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300 hover:bg-emerald-200'
+                      : 'bg-amber-100 text-amber-800 ring-1 ring-amber-300 hover:bg-amber-200'
+                }`}
+                title="Xem danh sách các thiết bị đang đồng bộ trực tiếp"
+              >
+                {!online
+                  ? '🔴 Mất mạng'
+                  : socketConnected
+                    ? `🟢 Đồng bộ • ${liveDeviceCount} máy`
+                    : '🟡 Đang kết nối...'}
+              </button>
+
+              {devicesOpen && (
+                <div className="absolute left-0 z-50 mt-2 w-72 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+                  <div className="flex items-center justify-between border-b bg-emerald-50/80 px-3.5 py-2.5">
+                    <span className="text-xs font-bold text-emerald-900">
+                      🟢 Đang đồng bộ ({liveDeviceCount} máy)
+                    </span>
+                    <span className="text-[10px] font-medium text-emerald-700">
+                      {socketConnected ? 'Realtime' : 'Đang kết nối lại'}
+                    </span>
+                  </div>
+                  <div className="max-h-64 divide-y divide-slate-100 overflow-y-auto">
+                    {displayedDevices.length === 0 ? (
+                      <div className="px-3.5 py-4 text-center text-xs text-slate-400">
+                        Đang chờ danh sách thiết bị từ máy chủ...
+                      </div>
+                    ) : (
+                      displayedDevices.map((d, idx) => {
+                        const displayName = d.name || d.userName || d.phone || d.email || `Thiết bị #${idx + 1}`;
+                        const isMe = Boolean(user?.id && d.userId === user.id);
+                        return (
+                          <div
+                            key={d.socketId || d.id || `${d.userId || 'dev'}-${idx}`}
+                            className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate font-semibold text-slate-800">
+                                {roleEmoji(d.role)} {displayName}
+                              </div>
+                              {(d.deviceName || d.device || d.phone) && (
+                                <div className="truncate text-[11px] text-slate-400">
+                                  {d.deviceName || d.device || d.phone}
+                                </div>
+                              )}
+                            </div>
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                isMe
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {isMe ? 'Máy này' : 'Online'}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                  <div className="border-t bg-slate-50 px-3.5 py-1.5 text-[10px] text-slate-500">
+                    Máy chủ: <span className="font-mono">{getApiRoot() || window.location.host}</span>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {pending > 0 && (

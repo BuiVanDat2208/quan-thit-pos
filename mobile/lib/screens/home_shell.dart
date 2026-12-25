@@ -6,6 +6,7 @@ import '../core/settings.dart';
 import '../core/system_notification_service.dart';
 import '../core/utils.dart';
 import '../providers/app_providers.dart';
+import '../providers/einvoice_provider.dart';
 import '../providers/live_money_provider.dart';
 import '../providers/notification_provider.dart';
 import '../providers/pos_provider.dart';
@@ -57,7 +58,14 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   StreamSubscription<Map<String, dynamic>>? _tableCreatedSub;
   StreamSubscription<Map<String, dynamic>>? _moneySyncSub;
   StreamSubscription<Map<String, dynamic>>? _notificationPushSub;
+  StreamSubscription<Map<String, dynamic>>? _dataChangedSub;
+  StreamSubscription<Map<String, dynamic>>? _devicesOnlineSub;
+  StreamSubscription<Map<String, dynamic>>? _userPermissionsSub;
   StreamSubscription<bool>? _socketConnSub;
+  Timer? _keepAliveTimer;
+  Timer? _dataChangedDebounce;
+  bool _socketConnected = false;
+  int _onlineDevices = 0;
   final Set<String> _seenPushIds = <String>{};
 
   @override
@@ -69,11 +77,96 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       ref.read(takeawayOrdersProvider.notifier).load();
     });
     final socket = ref.read(socketServiceProvider);
-    _socketConnSub = socket.onConnectionChanged.listen((connected) {
-      if (connected) {
-        ref.read(liveMoneyProvider.notifier).refresh();
-        ref.read(takeawayOrdersProvider.notifier).load();
+    _socketConnected = socket.isConnected;
+    _onlineDevices = socket.lastOnlineDevicesCount;
+
+    _socketConnSub = socket.connectionStatusStream.listen((connected) {
+      if (mounted) {
+        setState(() {
+          _socketConnected = connected;
+          if (!connected) _onlineDevices = 0;
+        });
       }
+      if (connected) {
+        _reloadAllSyncedProviders();
+      }
+    });
+
+    _devicesOnlineSub = socket.devicesOnlineStream.listen((payload) {
+      final rawDevices = payload['devices'];
+      final count = rawDevices is List
+          ? rawDevices.length
+          : asInt(
+              payload['count'] ?? payload['onlineCount'] ?? payload['total'],
+            );
+      if (mounted) {
+        setState(() => _onlineDevices = count);
+      }
+    });
+
+    _dataChangedSub = socket.dataChangedStream.listen((_) {
+      _dataChangedDebounce?.cancel();
+      _dataChangedDebounce = Timer(const Duration(milliseconds: 250), () {
+        if (!mounted) return;
+        _reloadAllSyncedProviders();
+      });
+    });
+
+    _userPermissionsSub =
+        socket.userPermissionsUpdatedStream.listen((payload) async {
+      final currentUser = ref.read(authProvider).user;
+      if (currentUser == null) return;
+
+      final targetUserId = asStr(payload['userId'] ?? payload['id'])?.trim();
+      final targetPhone = asStr(payload['phone'])?.trim();
+      final curPhone = (currentUser.phone ?? '').trim();
+
+      final hasTargetId = targetUserId != null && targetUserId.isNotEmpty;
+      final hasTargetPhone = targetPhone != null && targetPhone.isNotEmpty;
+      if (hasTargetId || hasTargetPhone) {
+        final idMatches = hasTargetId && targetUserId == currentUser.id;
+        final phoneMatches = hasTargetPhone &&
+            curPhone.isNotEmpty &&
+            targetPhone == curPhone;
+        if (!idMatches && !phoneMatches) return;
+      }
+
+      final isDeleted = payload['deleted'] == true;
+      final isLocked =
+          payload['active'] == false || payload['isActive'] == false;
+      if (isDeleted || isLocked) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              backgroundColor: Colors.red,
+              duration: Duration(seconds: 5),
+              content: Text('Tài khoản đã bị Chủ sở hữu khóa/xóa'),
+            ),
+          );
+        }
+        await ref.read(authProvider.notifier).logout();
+        return;
+      }
+
+      final prevRole = currentUser.role;
+      await ref.read(authProvider.notifier).refreshProfile();
+      final nextRole = ref.read(authProvider).user?.role;
+      if (mounted && nextRole != null && nextRole != prevRole) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Theme.of(context).colorScheme.primary,
+            content: const Text(
+              'Quyền hạn tài khoản vừa được Chủ sở hữu cập nhật',
+            ),
+          ),
+        );
+      }
+    });
+
+    _keepAliveTimer = Timer.periodic(const Duration(minutes: 4), (_) {
+      if (!mounted) return;
+      if (ref.read(settingsProvider).standaloneMode) return;
+      unawaited(_pingKeepAlive());
     });
 
     _moneySyncSub = socket.moneySyncStream.listen((payload) {
@@ -320,13 +413,163 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     }
   }
 
+  void _reloadAllSyncedProviders() {
+    unawaited(ref.read(productsProvider.notifier).load());
+    unawaited(ref.read(tablesProvider.notifier).load());
+    unawaited(ref.read(takeawayOrdersProvider.notifier).load());
+    unawaited(ref.read(customersProvider.notifier).load());
+    unawaited(ref.read(liveMoneyProvider.notifier).refresh());
+    unawaited(ref.read(notificationProvider.notifier).load());
+    unawaited(ref.read(einvoiceProvider.notifier).loadRecords());
+  }
+
+  Future<void> _pingKeepAlive() async {
+    try {
+      final api = ref.read(apiClientProvider);
+      await api.dio.get('/ping');
+    } catch (_) {
+      // Giữ ấm Render âm thầm khi đang online
+    }
+  }
+
+  Future<void> _showSwitchToOnlineDialog() async {
+    final goOnline = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.cloud_sync_rounded, color: Colors.green),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Chuyển sang đồng bộ Online',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: const Text(
+          'Thiết bị đang chạy ở chế độ Offline (chỉ lưu riêng máy này, không đồng bộ với các điện thoại khác).\n\n'
+          'Chuyển sang đăng nhập Online trên máy chủ chung:\n'
+          '$defaultCloudUrl\n\n'
+          'Tất cả máy dùng SĐT + Mật khẩu sẽ tự động đồng bộ tức thời!',
+          style: TextStyle(fontSize: 13.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Để sau'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            icon: const Icon(Icons.login_rounded, size: 18),
+            label: const Text('Đăng nhập Online'),
+          ),
+        ],
+      ),
+    );
+    if (goOnline != true) return;
+    final cur = ref.read(settingsProvider);
+    await ref.read(settingsProvider.notifier).update(
+          cur.copyWith(
+            mode: DeployMode.cloud,
+            cloudUrl: defaultCloudUrl,
+            standaloneMode: false,
+            clearStandaloneUserId: true,
+          ),
+        );
+    await ref.read(authProvider.notifier).logout();
+  }
+
+  Widget _buildSyncStatusBadge(AppSettings settings) {
+    if (settings.standaloneMode) {
+      return GestureDetector(
+        onTap: _showSwitchToOnlineDialog,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+          decoration: BoxDecoration(
+            color: Colors.orange.shade100,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: Colors.orange.shade300),
+          ),
+          child: Text(
+            '🟠 Offline (chỉ máy này)',
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              color: Colors.orange.shade900,
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (_socketConnected) {
+      final count = _onlineDevices > 0 ? _onlineDevices : 1;
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          color: Colors.green.shade100,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: Colors.green.shade300),
+        ),
+        child: Text(
+          '🟢 Đồng bộ • $count máy',
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            color: Colors.green.shade900,
+          ),
+        ),
+      );
+    }
+
+    return GestureDetector(
+      onTap: () {
+        final access = ref.read(tokenStoreProvider).access;
+        if (access != null) {
+          ref.read(socketServiceProvider).connect(
+                serverUrl: settings.serverUrl,
+                accessToken: access,
+                storeId: ref.read(selectedStoreIdProvider),
+              );
+        }
+        _reloadAllSyncedProviders();
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          color: Colors.amber.shade100,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: Colors.amber.shade400),
+        ),
+        child: Text(
+          '🟡 Đang kết nối...',
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            color: Colors.amber.shade900,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
+    _keepAliveTimer?.cancel();
+    _dataChangedDebounce?.cancel();
     _paymentSub?.cancel();
     _orderCreatedSub?.cancel();
     _tableCreatedSub?.cancel();
     _moneySyncSub?.cancel();
     _notificationPushSub?.cancel();
+    _dataChangedSub?.cancel();
+    _devicesOnlineSub?.cancel();
+    _userPermissionsSub?.cancel();
     _socketConnSub?.cancel();
     super.dispose();
   }
@@ -461,26 +704,32 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                       _buildRoleBadge(context, isManagerOrOwner, roleBadgeText),
                     ],
                   ),
-                  if (currentStore != null)
-                    GestureDetector(
-                      onTap: auth.stores.length > 1
-                          ? () => _showStoreSwitcher(context)
-                          : null,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              currentStore.name,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ),
-                          if (auth.stores.length > 1)
-                            const Icon(Icons.arrow_drop_down, size: 16),
-                        ],
+                  const SizedBox(height: 2),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: _buildSyncStatusBadge(settings),
                       ),
-                    ),
+                      if (currentStore != null && auth.stores.length > 1) ...[
+                        const SizedBox(width: 6),
+                        GestureDetector(
+                          onTap: () => _showStoreSwitcher(context),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                currentStore.name,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                              const Icon(Icons.arrow_drop_down, size: 16),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ],
               ),
             ),

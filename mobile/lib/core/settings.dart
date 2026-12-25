@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'vietqr_local.dart';
+
+const String defaultCloudUrl = 'https://quan-thit-pos.onrender.com';
 
 enum DeployMode { onprem, cloud }
 
@@ -24,7 +27,7 @@ class AppSettings {
   const AppSettings({
     this.mode = DeployMode.cloud,
     this.onpremUrl = 'http://192.168.1.10:3000',
-    this.cloudUrl = 'https://api.quanthit.vn',
+    this.cloudUrl = defaultCloudUrl,
     this.printerMac,
     this.printerName,
     this.paper80 = false,
@@ -83,10 +86,25 @@ class AppSettings {
             : (standaloneUserId ?? this.standaloneUserId),
       );
 
+  static String _resolveCloudUrl(SharedPreferences p) {
+    final raw = (p.getString('cloudUrl') ?? '').trim();
+    final normalized =
+        raw.endsWith('/') ? raw.substring(0, raw.length - 1) : raw;
+    if (normalized.isEmpty ||
+        normalized == 'https://api.quanthit.vn' ||
+        normalized == 'http://10.0.2.2:3000') {
+      if (raw != defaultCloudUrl) {
+        unawaited(p.setString('cloudUrl', defaultCloudUrl));
+      }
+      return defaultCloudUrl;
+    }
+    return normalized;
+  }
+
   static AppSettings load(SharedPreferences p) => AppSettings(
         mode: p.getString('mode') == 'onprem' ? DeployMode.onprem : DeployMode.cloud,
         onpremUrl: p.getString('onpremUrl') ?? const AppSettings().onpremUrl,
-        cloudUrl: p.getString('cloudUrl') ?? const AppSettings().cloudUrl,
+        cloudUrl: _resolveCloudUrl(p),
         printerMac: p.getString('printerMac'),
         printerName: p.getString('printerName'),
         paper80: p.getBool('paper80') ?? false,

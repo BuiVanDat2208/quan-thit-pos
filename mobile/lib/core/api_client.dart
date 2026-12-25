@@ -82,9 +82,9 @@ class ApiClient {
 
   BaseOptions _options() => BaseOptions(
         baseUrl: '$baseUrl/api/v1',
-        connectTimeout: const Duration(seconds: 8),
-        receiveTimeout: const Duration(seconds: 20),
-        sendTimeout: const Duration(seconds: 20),
+        connectTimeout: const Duration(seconds: 45),
+        receiveTimeout: const Duration(seconds: 45),
+        sendTimeout: const Duration(seconds: 30),
         contentType: Headers.jsonContentType,
       );
 

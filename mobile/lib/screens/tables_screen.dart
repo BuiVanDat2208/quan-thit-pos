@@ -213,11 +213,19 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
                   setDlg(() => errText = 'Vui lòng nhập tên bàn');
                   return;
                 }
-                await ref.read(tablesProvider.notifier).createTable(
-                      name: name,
-                      area: outdoorAreaName,
-                    );
-                if (ctx.mounted) Navigator.of(ctx).pop(true);
+                setDlg(() => errText = null);
+                try {
+                  await ref.read(tablesProvider.notifier).createTable(
+                        name: name,
+                        area: outdoorAreaName,
+                      );
+                  if (ctx.mounted) Navigator.of(ctx).pop(true);
+                } catch (e) {
+                  setDlg(
+                    () => errText = apiErrorMessage(e)
+                        .replaceFirst(RegExp(r'^Exception:\s*'), ''),
+                  );
+                }
               },
               child: const Text('Tạo bàn'),
             ),
@@ -509,13 +517,16 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
             });
           }
         }
-      } catch (_) {
-        await ref.read(localDbProvider).savePendingOrder(
-              clientId: clientId,
-              storeId: storeId,
-              payload: orderPayload,
-            );
-        await ref.read(syncProvider.notifier).refreshPendingCount();
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: Colors.red.shade700,
+              content: Text('Không gửi được đơn lên máy chủ: ${apiErrorMessage(e)}'),
+            ),
+          );
+        }
+        return;
       }
     } else {
       await ref.read(localDbProvider).savePendingOrder(
@@ -1014,8 +1025,24 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
 
   Future<void> _sendToKitchen(DiningTable table) async {
     setState(() => _busy = true);
-    final sentItems =
-        await ref.read(tablesProvider.notifier).sendToKitchen(table.id);
+    late final List<TableOrderItem> sentItems;
+    try {
+      sentItems =
+          await ref.read(tablesProvider.notifier).sendToKitchen(table.id);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _busy = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.red.shade700,
+            content: Text(
+              apiErrorMessage(e).replaceFirst(RegExp(r'^Exception:\s*'), ''),
+            ),
+          ),
+        );
+      }
+      return;
+    }
     if (sentItems.isNotEmpty) {
       await SystemNotificationService.instance.showOrderAlert(
         orderCode: table.name,
@@ -1242,14 +1269,27 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
       ),
     );
     if (target == null) return;
-    final ok = await ref
-        .read(tablesProvider.notifier)
-        .transferTable(table.id, target.id);
-    if (ok && mounted) {
-      Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Đã chuyển ${table.name} → ${target.name}')),
-      );
+    try {
+      final ok = await ref
+          .read(tablesProvider.notifier)
+          .transferTable(table.id, target.id);
+      if (ok && mounted) {
+        Navigator.of(context).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Đã chuyển ${table.name} → ${target.name}')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.red.shade700,
+            content: Text(
+              apiErrorMessage(e).replaceFirst(RegExp(r'^Exception:\s*'), ''),
+            ),
+          ),
+        );
+      }
     }
   }
 
@@ -1289,13 +1329,27 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
       ),
     );
     if (target == null) return;
-    final ok =
-        await ref.read(tablesProvider.notifier).mergeTables(table.id, target.id);
-    if (ok && mounted) {
-      Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Đã gộp ${table.name} vào ${target.name}')),
-      );
+    try {
+      final ok = await ref
+          .read(tablesProvider.notifier)
+          .mergeTables(table.id, target.id);
+      if (ok && mounted) {
+        Navigator.of(context).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Đã gộp ${table.name} vào ${target.name}')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.red.shade700,
+            content: Text(
+              apiErrorMessage(e).replaceFirst(RegExp(r'^Exception:\s*'), ''),
+            ),
+          ),
+        );
+      }
     }
   }
 
@@ -1429,11 +1483,26 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
     );
 
     if (confirmed != true) return;
-    final moved = await ref.read(tablesProvider.notifier).splitTable(
-          sourceTableId: table.id,
-          targetTableId: directCheckoutSplit ? null : targetId,
-          splitQuantities: splitQty,
+    late final List<TableOrderItem> moved;
+    try {
+      moved = await ref.read(tablesProvider.notifier).splitTable(
+            sourceTableId: table.id,
+            targetTableId: directCheckoutSplit ? null : targetId,
+            splitQuantities: splitQty,
+          );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.red.shade700,
+            content: Text(
+              apiErrorMessage(e).replaceFirst(RegExp(r'^Exception:\s*'), ''),
+            ),
+          ),
         );
+      }
+      return;
+    }
     if (!mounted || moved.isEmpty) return;
 
     if (directCheckoutSplit) {
@@ -1615,13 +1684,17 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
             'amount': total,
           });
         }
-      } catch (_) {
-        await ref.read(localDbProvider).savePendingOrder(
-              clientId: clientId,
-              storeId: storeId,
-              payload: orderPayload,
-            );
-        await ref.read(syncProvider.notifier).refreshPendingCount();
+      } catch (e) {
+        if (mounted) {
+          setState(() => _busy = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: Colors.red.shade700,
+              content: Text('Không gửi được thanh toán lên máy chủ: ${apiErrorMessage(e)}'),
+            ),
+          );
+        }
+        return;
       }
     } else {
       await ref.read(localDbProvider).savePendingOrder(

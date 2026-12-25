@@ -1,5 +1,5 @@
 import CrudPage from '../components/CrudPage';
-import { API_BASE } from '../lib/api';
+import { getApiBase } from '../lib/api';
 import { toast } from '../components/Toast';
 
 interface BankAccount {
@@ -31,7 +31,8 @@ const BANKS = [
 const BANK_MAP = new Map(BANKS.map((b) => [b.value, b.label]));
 
 function webhookBaseUrl() {
-  const origin = API_BASE.startsWith('http') ? API_BASE : `${window.location.origin}${API_BASE}`;
+  const apiBase = getApiBase();
+  const origin = apiBase.startsWith('http') ? apiBase : `${window.location.origin}${apiBase}`;
   return origin.replace(/\/$/, '');
 }
 

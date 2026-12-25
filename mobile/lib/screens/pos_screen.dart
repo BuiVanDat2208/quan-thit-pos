@@ -1540,15 +1540,31 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
 
     setState(() => _submitting = true);
     final tableItems = cart.items.map((e) => e.toTableOrderItem()).toList();
-    final updated = await ref.read(tablesProvider.notifier).saveTableOrder(
-          tableId: targetTable.id,
-          items: tableItems,
-          discount: cart.discount,
-          note: _orderNoteCtrl.text.trim(),
-          customer: cart.customer,
-          guestCount: cart.guestCount,
-          sendToKitchen: true,
+    DiningTable? updated;
+    try {
+      updated = await ref.read(tablesProvider.notifier).saveTableOrder(
+            tableId: targetTable.id,
+            items: tableItems,
+            discount: cart.discount,
+            note: _orderNoteCtrl.text.trim(),
+            customer: cart.customer,
+            guestCount: cart.guestCount,
+            sendToKitchen: true,
+          );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _submitting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.red.shade700,
+            content: Text(
+              'Không lưu được đơn bàn lên máy chủ: ${apiErrorMessage(e).replaceFirst(RegExp(r'^Exception:\s*'), '')}',
+            ),
+          ),
         );
+      }
+      return;
+    }
 
     final settings = ref.read(settingsProvider);
     if (updated != null && settings.printerMac != null) {
@@ -1613,7 +1629,9 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       await ref.read(einvoiceProvider.notifier).issueForOrder(paidOrder);
     }
     if (activeTableId != null) {
-      await ref.read(tablesProvider.notifier).clearTable(activeTableId);
+      try {
+        await ref.read(tablesProvider.notifier).clearTable(activeTableId);
+      } catch (_) {}
     }
     if (activeTakeawayOrderId != null) {
       await ref

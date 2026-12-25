@@ -94,17 +94,12 @@ class _ProductsScreenState extends ConsumerState<ProductsScreen> {
           );
       await ref.read(productsProvider.notifier).load(query: _searchCtrl.text);
     } catch (e) {
-      if (isNetworkError(e)) {
-        await ref.read(localDbProvider).deleteProduct(p.id);
-        await ref.read(notificationProvider.notifier).notify(
-              'Đã xóa sản phẩm (Offline)',
-              p.name,
-              type: 'product',
-            );
-        await ref.read(productsProvider.notifier).load(query: _searchCtrl.text);
-      } else if (mounted) {
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(apiErrorMessage(e))),
+          SnackBar(
+            backgroundColor: Colors.red.shade700,
+            content: Text(apiErrorMessage(e)),
+          ),
         );
       }
     }
@@ -321,11 +316,14 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
 
     try {
       final api = ref.read(apiClientProvider);
-      if (!isEdit) {
-        await api.post('/products', payload);
-      } else {
-        await api.patch('/products/${widget.product!.id}', payload);
-      }
+      final res = !isEdit
+          ? await api.post('/products', payload)
+          : await api.patch('/products/${widget.product!.id}', payload);
+      final remoteMap = asMap(res.data);
+      final persisted = (remoteMap.isNotEmpty && asStr(remoteMap['id']) != null)
+          ? Product.fromJson(remoteMap)
+          : localProduct;
+      await ref.read(localDbProvider).upsertProduct(persisted);
       await ref.read(notificationProvider.notifier).notify(
             isEdit ? 'Cập nhật sản phẩm' : 'Thêm sản phẩm mới',
             '$name • ${fmtMoney(price)}',
@@ -333,17 +331,12 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
           );
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
-      if (isNetworkError(e)) {
-        await ref.read(localDbProvider).upsertProduct(localProduct);
-        await ref.read(notificationProvider.notifier).notify(
-              isEdit ? 'Cập nhật sản phẩm (Offline)' : 'Thêm sản phẩm mới (Offline)',
-              '$name • ${fmtMoney(price)}',
-              type: 'product',
-            );
-        if (mounted) Navigator.of(context).pop(true);
-      } else if (mounted) {
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(apiErrorMessage(e))),
+          SnackBar(
+            backgroundColor: Colors.red.shade700,
+            content: Text(apiErrorMessage(e)),
+          ),
         );
       }
     } finally {

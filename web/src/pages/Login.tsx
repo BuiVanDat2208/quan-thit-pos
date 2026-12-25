@@ -1,7 +1,15 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import { API_BASE, errMsg, IS_STATIC_HOST, isBackendUnreachable } from '../lib/api';
+import {
+  DEFAULT_CLOUD_SERVER_URL,
+  errMsg,
+  getApiBase,
+  getApiRoot,
+  getSavedServerUrl,
+  isBackendUnreachable,
+  setSavedServerUrl,
+} from '../lib/api';
 import { getLocalDemoSession, handleLocalRequest } from '../lib/localDb';
 import { Store, useAuth, User } from '../store/auth';
 import Modal from '../components/Modal';
@@ -23,6 +31,13 @@ export default function Login() {
   const [showPw, setShowPw] = useState(false);
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(false);
+  const [slowHint, setSlowHint] = useState(false);
+  const [canRetry, setCanRetry] = useState(false);
+
+  // Configurable Cloud / LAN server URL
+  const [serverConfigOpen, setServerConfigOpen] = useState(false);
+  const [serverInput, setServerInput] = useState(() => getSavedServerUrl());
+  const [activeServerLabel, setActiveServerLabel] = useState(() => getApiRoot() || window.location.origin);
 
   // Offline Owner Password Modal (Private Password Gate)
   const [ownerModalOpen, setOwnerModalOpen] = useState(false);
@@ -37,6 +52,16 @@ export default function Login() {
   const [staffErr, setStaffErr] = useState('');
   const [staffLoading, setStaffLoading] = useState(false);
 
+  const slowTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (slowTimerRef.current !== null) {
+        window.clearTimeout(slowTimerRef.current);
+      }
+    };
+  }, []);
+
   if (accessToken) return <Navigate to="/dashboard" replace />;
 
   const completeOfflineLogin = (data: AuthLoginResponse, greeting?: string) => {
@@ -46,6 +71,15 @@ export default function Login() {
     setStores(data.stores?.length ? data.stores : fallbackStores);
     toast.success(greeting || `Đăng nhập Quan Thit (Offline) — Xin chào ${data.user.name || data.user.phone}`);
     nav('/dashboard');
+  };
+
+  const handleSaveServerUrl = () => {
+    setSavedServerUrl(serverInput);
+    const nextRoot = getApiRoot() || window.location.origin;
+    setActiveServerLabel(nextRoot);
+    setServerConfigOpen(false);
+    setErr('');
+    toast.success(`Đã cập nhật máy chủ chung: ${nextRoot}`);
   };
 
   const handleOwnerOfflineSubmit = async (e: FormEvent) => {
@@ -107,13 +141,24 @@ export default function Login() {
   const quickFill = (identifier: string) => {
     setMode('login');
     setErr('');
+    setCanRetry(false);
     setF((prev) => ({ ...prev, identifier, password: '' }));
   };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setErr('');
+    setCanRetry(false);
+    setSlowHint(false);
     setLoading(true);
+
+    if (slowTimerRef.current !== null) {
+      window.clearTimeout(slowTimerRef.current);
+    }
+    slowTimerRef.current = window.setTimeout(() => {
+      setSlowHint(true);
+    }, 3000);
+
     const idVal = f.identifier.trim();
     const body =
       mode === 'login'
@@ -127,33 +172,31 @@ export default function Login() {
             password: f.password,
           };
     try {
-      if (IS_STATIC_HOST) {
-        const res = await handleLocalRequest({ method: 'POST', url: `/auth/${mode}`, data: body });
-        const data = res.data as AuthLoginResponse;
-        completeOfflineLogin(data, `Xin chào ${data.user?.name || data.user?.phone || ''}`);
-        return;
-      }
       setStandaloneMode(false);
-      const { data } = await axios.post(`${API_BASE}/auth/${mode}`, body, { timeout: 6000 });
+      const { data } = await axios.post<AuthLoginResponse>(`${getApiBase()}/auth/${mode}`, body, {
+        timeout: 45000,
+      });
+      setStandaloneMode(false);
       setSession(data.accessToken, data.refreshToken, data.user);
-      toast.success(`Đăng nhập thành công — ${data.user?.name || data.user?.phone || data.user?.email || ''}`);
+      if (data.stores?.length) {
+        setStores(data.stores);
+      }
+      toast.success(`🟢 Đã kết nối máy chủ chung — Xin chào ${data.user?.name || data.user?.phone || data.user?.email || ''}`);
       nav('/dashboard');
     } catch (e2) {
+      // NEVER silently divert an Online login attempt into Offline localDb!
       if (isBackendUnreachable(e2)) {
-        try {
-          const res = await handleLocalRequest({ method: 'POST', url: `/auth/${mode}`, data: body });
-          const data = res.data as AuthLoginResponse;
-          completeOfflineLogin(
-            data,
-            `Máy chủ ngoại tuyến — đã đăng nhập Offline (${data.user?.name || data.user?.phone})`,
-          );
-        } catch (localErr) {
-          setErr(errMsg(localErr));
-        }
+        setErr('Không kết nối được máy chủ chung — hãy kiểm tra mạng hoặc bấm Thử lại');
+        setCanRetry(true);
       } else {
         setErr(errMsg(e2));
       }
     } finally {
+      if (slowTimerRef.current !== null) {
+        window.clearTimeout(slowTimerRef.current);
+        slowTimerRef.current = null;
+      }
+      setSlowHint(false);
       setLoading(false);
     }
   };
@@ -174,43 +217,55 @@ export default function Login() {
           <p className="mt-0.5 text-xs font-medium text-slate-500">Bán nhanh – Thu chuẩn – Quản gọn</p>
         </div>
 
-        {/* Chế độ Offline — Yêu cầu mật khẩu riêng */}
-        <div className="space-y-2 rounded-xl border border-amber-200/80 bg-amber-50/70 p-3">
-          <div className="text-center text-xs font-semibold uppercase tracking-wide text-amber-800">
-            ⚡ Chế độ Offline (Không cần máy chủ)
+        {/* Cloud / Multi-device Sync Indicator */}
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-900">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate font-semibold" title={activeServerLabel}>
+              🟢 Đồng bộ nhiều máy (Cloud)
+            </span>
+            <button
+              type="button"
+              onClick={() => setServerConfigOpen((v) => !v)}
+              className="shrink-0 text-[11px] font-semibold text-emerald-700 underline hover:text-emerald-900"
+            >
+              {serverConfigOpen ? 'Ẩn' : '⚙️ Đổi máy chủ'}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setOwnerPassword('');
-              setOwnerErr('');
-              setOwnerModalOpen(true);
-            }}
-            className="w-full rounded-xl bg-gradient-to-r from-brand-500 to-orange-500 px-3.5 py-2.5 text-sm font-semibold text-white shadow-md transition hover:from-brand-600 hover:to-orange-600 active:scale-[0.99]"
-          >
-            👑 Vào bằng Chủ sở hữu (Offline)
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setStaffPhone('');
-              setStaffPassword('');
-              setStaffErr('');
-              setStaffModalOpen(true);
-            }}
-            className="w-full rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-3.5 py-2.5 text-sm font-semibold text-white shadow-md transition hover:from-emerald-600 hover:to-teal-700 active:scale-[0.99]"
-          >
-            👤 Đăng nhập Nhân viên (Offline)
-          </button>
-          <div className="text-center text-[11px] text-amber-800/80">
-            🔐 Tài khoản Chủ sở hữu được bảo vệ bằng mật khẩu riêng (mặc định: <span className="font-mono font-bold">123456</span>)
-          </div>
-        </div>
-
-        <div className="relative flex items-center py-1">
-          <div className="flex-grow border-t border-slate-200" />
-          <span className="mx-2 shrink text-xs text-slate-400">hoặc đăng nhập trực tiếp</span>
-          <div className="flex-grow border-t border-slate-200" />
+          <div className="mt-0.5 truncate font-mono text-[10px] text-emerald-700/90">{activeServerLabel}</div>
+          {serverConfigOpen && (
+            <div className="mt-2 space-y-1.5 border-t border-emerald-200 pt-2">
+              <input
+                type="url"
+                className="input bg-white py-1 text-xs font-mono"
+                placeholder={DEFAULT_CLOUD_SERVER_URL}
+                value={serverInput}
+                onChange={(e) => setServerInput(e.target.value)}
+              />
+              <div className="flex items-center justify-between gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setServerInput('');
+                    setSavedServerUrl('');
+                    const nextRoot = getApiRoot() || window.location.origin;
+                    setActiveServerLabel(nextRoot);
+                    setServerConfigOpen(false);
+                    toast.info(`Đã đặt lại máy chủ mặc định: ${nextRoot}`);
+                  }}
+                  className="text-[11px] text-slate-600 hover:underline"
+                >
+                  Mặc định
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveServerUrl}
+                  className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                >
+                  Lưu địa chỉ
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {mode === 'login' && (
@@ -285,10 +340,29 @@ export default function Login() {
           </div>
         </div>
 
-        {err && <div className="rounded-lg bg-red-50 p-2.5 text-xs font-medium text-red-600">{err}</div>}
+        {slowHint && (
+          <div className="rounded-lg border border-blue-200 bg-blue-50 p-2.5 text-xs font-medium text-blue-800">
+            ⏳ Đang đánh thức máy chủ chung Cloud (lần đầu mất 15–30 giây), vui lòng đợi...
+          </div>
+        )}
+
+        {err && (
+          <div className="space-y-1.5 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs font-medium text-red-700">
+            <div>⚠️ {err}</div>
+            {canRetry && (
+              <button
+                type="submit"
+                disabled={loading}
+                className="rounded-md bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
+              >
+                🔄 Thử lại kết nối
+              </button>
+            )}
+          </div>
+        )}
 
         <button className="btn-primary w-full" disabled={loading}>
-          {loading ? 'Đang xử lý...' : mode === 'login' ? 'Đăng nhập' : 'Đăng ký'}
+          {loading ? 'Đang kết nối máy chủ chung...' : mode === 'login' ? '🌐 Đăng nhập đồng bộ (Online)' : 'Đăng ký'}
         </button>
 
         <button
@@ -296,11 +370,56 @@ export default function Login() {
           className="w-full text-sm text-brand-600 hover:underline"
           onClick={() => {
             setErr('');
+            setCanRetry(false);
             setMode(mode === 'login' ? 'register' : 'login');
           }}
         >
           {mode === 'login' ? 'Chưa có tài khoản? Đăng ký' : 'Đã có tài khoản? Đăng nhập'}
         </button>
+
+        <div className="relative flex items-center py-1">
+          <div className="flex-grow border-t border-slate-200" />
+          <span className="mx-2 shrink text-[11px] text-slate-400">hoặc dùng riêng không cần mạng</span>
+          <div className="flex-grow border-t border-slate-200" />
+        </div>
+
+        {/* Chế độ Offline — Tách riêng rõ ràng */}
+        <div className="space-y-2 rounded-xl border border-amber-200/80 bg-amber-50/70 p-3">
+          <div className="text-center">
+            <div className="text-xs font-semibold uppercase tracking-wide text-amber-900">
+              ⚡ Chế độ Offline
+            </div>
+            <div className="text-[11px] font-medium text-amber-800">
+              (Chỉ lưu riêng trên máy này — không đồng bộ máy khác)
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setOwnerPassword('');
+              setOwnerErr('');
+              setOwnerModalOpen(true);
+            }}
+            className="w-full rounded-xl bg-gradient-to-r from-brand-500 to-orange-500 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:from-brand-600 hover:to-orange-600 active:scale-[0.99]"
+          >
+            👑 Vào Chủ sở hữu (Offline — chỉ lưu riêng trên máy này)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStaffPhone('');
+              setStaffPassword('');
+              setStaffErr('');
+              setStaffModalOpen(true);
+            }}
+            className="w-full rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:from-emerald-600 hover:to-teal-700 active:scale-[0.99]"
+          >
+            👤 Vào Nhân viên (Offline — chỉ lưu riêng trên máy này)
+          </button>
+          <div className="text-center text-[11px] text-amber-800/80">
+            🔐 Mật khẩu Chủ sở hữu Offline mặc định: <span className="font-mono font-bold">123456</span>
+          </div>
+        </div>
       </form>
 
       {/* Modal 1: Mật khẩu riêng của Chủ sở hữu (Offline) */}
@@ -311,6 +430,9 @@ export default function Login() {
         width="max-w-sm"
       >
         <form onSubmit={handleOwnerOfflineSubmit} className="space-y-3">
+          <div className="rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-xs font-medium text-orange-800">
+            ⚠️ Chế độ Offline: Chỉ lưu riêng trên máy này — không đồng bộ máy khác.
+          </div>
           <p className="text-xs text-slate-600">
             Nhập <b>Mật khẩu riêng của Chủ sở hữu</b> để truy cập toàn quyền quản trị, báo cáo doanh thu và quản lý nhân viên.
           </p>
@@ -349,6 +471,9 @@ export default function Login() {
         width="max-w-sm"
       >
         <form onSubmit={handleStaffOfflineSubmit} className="space-y-3">
+          <div className="rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-xs font-medium text-orange-800">
+            ⚠️ Chế độ Offline: Chỉ lưu riêng trên máy này — không đồng bộ máy khác.
+          </div>
           <p className="text-xs text-slate-600">
             Nhập <b>Số điện thoại</b> và <b>Mật khẩu</b> của tài khoản nhân viên do Chủ sở hữu tạo trong mục <b>Nhân viên</b>.
           </p>

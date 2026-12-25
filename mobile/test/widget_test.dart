@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quan_thit/core/local_db.dart';
+import 'package:quan_thit/core/settings.dart';
+import 'package:quan_thit/core/socket_service.dart';
 import 'package:quan_thit/core/utils.dart';
 import 'package:quan_thit/core/vietqr_local.dart';
 import 'package:quan_thit/models/finance.dart';
@@ -10,6 +12,7 @@ import 'package:quan_thit/models/table_model.dart';
 import 'package:quan_thit/models/user.dart';
 import 'package:quan_thit/providers/pos_provider.dart';
 import 'package:quan_thit/widgets/paid_bill_dialog.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   test('VietQR local EMVCo generator produces valid MB Bank payload', () {
@@ -287,5 +290,64 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('THANH TOÁN THÀNH CÔNG'), findsNothing);
+  });
+
+  test('AppSettings defaults to Render cloud server and auto-migrates legacy URLs', () async {
+    expect(const AppSettings().cloudUrl, 'https://quan-thit-pos.onrender.com');
+    expect(const AppSettings().serverUrl, 'https://quan-thit-pos.onrender.com');
+
+    for (final legacy in <String?>[
+      null,
+      '',
+      'https://api.quanthit.vn',
+      'https://api.quanthit.vn/',
+      'http://10.0.2.2:3000',
+    ]) {
+      SharedPreferences.setMockInitialValues(
+        legacy == null ? <String, Object>{} : <String, Object>{'cloudUrl': legacy},
+      );
+      final prefs = await SharedPreferences.getInstance();
+      final loaded = AppSettings.load(prefs);
+      expect(loaded.cloudUrl, 'https://quan-thit-pos.onrender.com');
+    }
+
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'cloudUrl': 'https://custom.quanthit.example.com',
+    });
+    final customPrefs = await SharedPreferences.getInstance();
+    expect(
+      AppSettings.load(customPrefs).cloudUrl,
+      'https://custom.quanthit.example.com',
+    );
+  });
+
+  test('SocketService exposes multi-device sync streams and DiningTable.fromJson works', () {
+    final socket = SocketService();
+    expect(socket.isConnected, isFalse);
+    expect(socket.dataChangedStream.isBroadcast, isTrue);
+    expect(socket.devicesOnlineStream.isBroadcast, isTrue);
+    expect(socket.userPermissionsUpdatedStream.isBroadcast, isTrue);
+    expect(socket.connectionStatusStream.isBroadcast, isTrue);
+    socket.dispose();
+
+    final table = DiningTable.fromJson(const {
+      'id': 'tbl-1',
+      'name': 'Bàn 01',
+      'area': 'Ngoài sân',
+      'status': 'OCCUPIED',
+      'guestCount': 4,
+      'discount': 10000,
+      'items': [
+        {
+          'lineId': 'l1',
+          'qty': 2,
+          'product': {'id': 'p1', 'name': 'Ba chỉ nướng', 'price': 95000},
+        },
+      ],
+    });
+    expect(table.id, 'tbl-1');
+    expect(table.isOccupied, isTrue);
+    expect(table.totalItemCount, 2);
+    expect(table.provisionalTotal, 180000);
   });
 }

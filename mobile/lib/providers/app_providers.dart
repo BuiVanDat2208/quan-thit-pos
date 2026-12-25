@@ -357,6 +357,27 @@ class AuthNotifier extends StateNotifier<AuthState> {
     _connectRealtime(storeId);
   }
 
+  /// Tải lại thông tin & quyền hạn tài khoản từ `/auth/me` khi nhận sự kiện
+  /// `user.permissions.updated` từ máy chủ.
+  Future<void> refreshProfile() async {
+    final settings = _ref.read(settingsProvider);
+    if (settings.standaloneMode) return;
+    final access = _ref.read(tokenStoreProvider).access;
+    if (access == null) return;
+    try {
+      final api = _ref.read(apiClientProvider);
+      final meRes = await api.get('/auth/me');
+      final meMap = asMap(meRes.data);
+      final userMap = meMap['user'] is Map ? asMap(meMap['user']) : meMap;
+      final user = User.fromJson(userMap);
+      if (!user.isActive) {
+        await logout();
+        return;
+      }
+      state = state.copyWith(user: user, clearError: true);
+    } catch (_) {}
+  }
+
   void _connectRealtime(String? storeId) {
     final access = _ref.read(tokenStoreProvider).access;
     if (access == null) return;

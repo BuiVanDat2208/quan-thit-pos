@@ -1,5 +1,5 @@
 import { io, Socket } from 'socket.io-client';
-import { API_ROOT, IS_STATIC_HOST } from './api';
+import { getApiRoot } from './api';
 import type { NotificationType } from '../store/notifications';
 
 export interface PaymentReceived {
@@ -74,20 +74,73 @@ export interface NotificationPushEvent {
   at?: string;
 }
 
+export interface DataChangedEvent {
+  entity?: string;
+  resource?: string;
+  action?: 'created' | 'updated' | 'deleted' | 'reset' | string;
+  id?: string;
+  storeId?: string;
+  tenantId?: string;
+  actorId?: string;
+  actorName?: string;
+  at?: string;
+}
+
+export interface OnlineDeviceInfo {
+  socketId?: string;
+  id?: string;
+  userId?: string;
+  name?: string;
+  userName?: string;
+  phone?: string;
+  email?: string;
+  role?: 'OWNER' | 'MANAGER' | 'CASHIER' | string;
+  deviceName?: string;
+  device?: string;
+  userAgent?: string;
+  connectedAt?: string;
+}
+
+export interface DevicesOnlineEvent {
+  storeId?: string;
+  tenantId?: string;
+  count?: number;
+  total?: number;
+  devices?: OnlineDeviceInfo[];
+  users?: OnlineDeviceInfo[];
+  at?: string;
+}
+
+export interface UserPermissionsUpdatedEvent {
+  userId?: string;
+  id?: string;
+  role?: 'OWNER' | 'MANAGER' | 'CASHIER' | string;
+  active?: boolean;
+  isActive?: boolean;
+  deleted?: boolean;
+  storeIds?: string[];
+  reason?: string;
+  at?: string;
+}
+
 let socket: Socket | null = null;
 let currentKey = '';
 
 export function connectSocket(token: string, storeId: string): Socket {
-  const key = `${token}|${storeId}`;
+  const root = getApiRoot();
+  const key = `${root}|${token}|${storeId}`;
   if (socket && currentKey === key) return socket;
   socket?.disconnect();
   currentKey = key;
-  socket = io(`${API_ROOT}/realtime`, {
+  socket = io(`${root}/realtime`, {
     auth: { token, storeId },
     query: { storeId },
     transports: ['websocket', 'polling'],
-    reconnection: !IS_STATIC_HOST,
-    autoConnect: !IS_STATIC_HOST,
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 1000,
+    reconnectionDelayMax: 10000,
+    autoConnect: true,
   });
   socket.on('connect', () => {
     socket?.emit('join', { storeId });

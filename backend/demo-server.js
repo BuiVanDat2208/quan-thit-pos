@@ -8,6 +8,7 @@
  *   - Socket.IO /realtime + VietQR EMVCo thật (MB Bank 6522082003 - BUI VAN DAT)
  *   - Khởi tạo sạch: chỉ có tài khoản Chủ sở hữu (OWNER), 1 cơ sở, 2 danh mục trống & MB Bank
  */
+const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
@@ -19,6 +20,7 @@ const { buildPaymentSpeechText } = require('./dist/common/utils/vietnamese-numbe
 
 const PORT = Number(process.env.PORT || process.env.DEMO_PORT || 3000);
 const WEB_DIST = path.resolve(__dirname, '../web/dist');
+const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'quanthit-db.json');
 
 const app = express();
 app.use(express.json({ limit: '5mb' }));
@@ -38,62 +40,108 @@ const io = new Server(server, {
 });
 
 const realtime = io.of('/realtime');
+const connectedDevices = new Map();
+
+function getOnlineDevices(storeId) {
+  const uniqueDevices = [];
+  for (const device of connectedDevices.values()) {
+    if (!storeId || device.storeId === storeId) {
+      uniqueDevices.push({ ...device });
+    }
+  }
+  return {
+    count: uniqueDevices.length,
+    devices: uniqueDevices,
+    updatedAt: nowIso(),
+  };
+}
+
+function broadcastOnlineDevices(storeId) {
+  const targetStoreId = storeId || 'store-1';
+  const payload = getOnlineDevices(targetStoreId);
+  realtime.to(`store:${targetStoreId}`).emit('devices.online', payload);
+  return payload;
+}
+
 realtime.on('connection', (socket) => {
-  const storeId = socket.handshake.auth?.storeId || socket.handshake.query?.storeId || 'store-1';
-  socket.join(`store:${storeId}`);
-  socket.emit('sync.money', computeLiveMoneySummary(storeId));
+  const initialStoreId = String(socket.handshake.auth?.storeId || socket.handshake.query?.storeId || 'store-1');
+  const rawToken =
+    socket.handshake.auth?.token ||
+    socket.handshake.query?.token ||
+    socket.handshake.headers?.authorization ||
+    '';
+  const user = resolveUserFromToken(rawToken);
+
+  connectedDevices.set(socket.id, {
+    socketId: socket.id,
+    storeId: initialStoreId,
+    userId: user?.id || null,
+    userName: user?.name || 'Khách / Chưa đăng nhập',
+    userRole: user?.role || 'GUEST',
+    connectedAt: nowIso(),
+  });
+
+  socket.join(`store:${initialStoreId}`);
+  socket.emit('sync.money', computeLiveMoneySummary(initialStoreId));
+  broadcastOnlineDevices(initialStoreId);
+
   socket.on('join', (payload) => {
-    if (payload?.storeId) {
-      socket.join(`store:${payload.storeId}`);
-      socket.emit('sync.money', computeLiveMoneySummary(payload.storeId));
+    const current = connectedDevices.get(socket.id);
+    const nextStoreId = String(payload?.storeId || current?.storeId || 'store-1');
+    const prevStoreId = current?.storeId || initialStoreId;
+    const nextUser = payload?.token ? resolveUserFromToken(payload.token) : null;
+
+    if (prevStoreId && prevStoreId !== nextStoreId) {
+      socket.leave(`store:${prevStoreId}`);
+    }
+    socket.join(`store:${nextStoreId}`);
+
+    connectedDevices.set(socket.id, {
+      socketId: socket.id,
+      storeId: nextStoreId,
+      userId: nextUser ? nextUser.id : (current?.userId || null),
+      userName: nextUser ? nextUser.name : (current?.userName || 'Khách / Chưa đăng nhập'),
+      userRole: nextUser ? nextUser.role : (current?.userRole || 'GUEST'),
+      connectedAt: current?.connectedAt || nowIso(),
+    });
+
+    socket.emit('sync.money', computeLiveMoneySummary(nextStoreId));
+    broadcastOnlineDevices(nextStoreId);
+    if (prevStoreId && prevStoreId !== nextStoreId) {
+      broadcastOnlineDevices(prevStoreId);
+    }
+  });
+
+  socket.on('disconnect', () => {
+    const info = connectedDevices.get(socket.id);
+    connectedDevices.delete(socket.id);
+    if (info?.storeId) {
+      broadcastOnlineDevices(info.storeId);
     }
   });
 });
 
-// ======================== DỮ LIỆU MẪU QUAN THIT (IN-MEMORY) ========================
+// ======================== DỮ LIỆU QUAN THIT (AUTO-PERSIST DISK) ========================
 const nowIso = () => new Date().toISOString();
 const uid = () => crypto.randomUUID();
 
 const VALID_EINVOICE_PROVIDERS = ['MOBIFONE', 'CYBER_LOTUS', 'XCYBER', 'VNPT', 'VIETTEL'];
 
-const db = {
-  tenant: {
-    id: 'tenant-1',
-    code: 'QUANTHIT',
-    name: 'Quán Thịt',
-  },
-  stores: [
-    { id: 'store-1', code: 'QT01', name: 'Quán Thịt', address: '', phone: '0901234567', createdAt: nowIso() },
-  ],
-  users: [
-    { id: 'user-1', email: 'admin@demo.vn', name: 'Bùi Văn Đạt (Chủ quán)', phone: '0901234567', password: '123456', role: 'OWNER', storeIds: ['store-1'], active: true },
-  ],
-  areas: [
-    { id: 'area-1', name: 'Ngoài sân' },
-  ],
-  categories: [
-    { id: 'cat-1', name: 'Món nướng' },
-    { id: 'cat-2', name: 'Đồ uống' },
-  ],
-  bankAccounts: [
-    { id: 'bank-1', bankBin: '970422', bankName: 'MB Bank', accountNo: '6522082003', accountName: 'BUI VAN DAT', provider: 'SEPAY', webhookSecret: 'demo-sepay-key', active: true },
-  ],
-  products: [],
-  inventory: [],
-  tables: [],
-  orders: [],
-  purchaseOrders: [],
-  suppliers: [],
-  customers: [],
-  promotions: [],
-  shifts: [],
-  debts: [],
-  cashbook: [],
-  payrolls: [],
-  einvoices: [],
-  kitchenTickets: [],
-  notifications: [],
-  einvoiceConfig: {
+function createDefaultOwner() {
+  return {
+    id: 'user-1',
+    email: 'admin@demo.vn',
+    name: 'Bùi Văn Đạt (Chủ quán)',
+    phone: '0901234567',
+    password: '123456',
+    role: 'OWNER',
+    storeIds: ['store-1'],
+    active: true,
+  };
+}
+
+function createDefaultEinvoiceConfig() {
+  return {
     provider: 'MOBIFONE',
     taxCode: '',
     companyName: 'Quán Thịt',
@@ -111,13 +159,218 @@ const db = {
       status: 'INACTIVE',
     },
     updatedAt: nowIso(),
-  },
-};
+  };
+}
+
+function createDefaultDb() {
+  return {
+    tenant: {
+      id: 'tenant-1',
+      code: 'QUANTHIT',
+      name: 'Quán Thịt',
+    },
+    stores: [
+      { id: 'store-1', code: 'QT01', name: 'Quán Thịt', address: '', phone: '0901234567', createdAt: nowIso() },
+    ],
+    users: [createDefaultOwner()],
+    areas: [
+      { id: 'area-1', name: 'Ngoài sân' },
+    ],
+    categories: [
+      { id: 'cat-1', name: 'Món nướng' },
+      { id: 'cat-2', name: 'Đồ uống' },
+    ],
+    bankAccounts: [
+      { id: 'bank-1', bankBin: '970422', bankName: 'MB Bank', accountNo: '6522082003', accountName: 'BUI VAN DAT', provider: 'SEPAY', webhookSecret: 'demo-sepay-key', active: true },
+    ],
+    products: [],
+    inventory: [],
+    tables: [],
+    orders: [],
+    purchaseOrders: [],
+    suppliers: [],
+    customers: [],
+    promotions: [],
+    shifts: [],
+    debts: [],
+    cashbook: [],
+    payrolls: [],
+    einvoices: [],
+    kitchenTickets: [],
+    notifications: [],
+    einvoiceConfig: createDefaultEinvoiceConfig(),
+  };
+}
+
+const db = createDefaultDb();
 
 let orderSeq = 1001;
 let takeawaySeq = 1;
 let kitchenSeq = 1;
 let einvoiceSeq = 1;
+
+function loadDbFromDisk() {
+  try {
+    if (!fs.existsSync(DATA_FILE)) return;
+    const rawText = fs.readFileSync(DATA_FILE, 'utf8');
+    if (!rawText || !rawText.trim()) return;
+    const parsed = JSON.parse(rawText);
+    const source = parsed && typeof parsed === 'object'
+      ? (parsed.db && typeof parsed.db === 'object' ? parsed.db : parsed)
+      : {};
+    const defaults = createDefaultDb();
+
+    const arrayKeys = [
+      'stores', 'users', 'areas', 'categories', 'bankAccounts', 'products',
+      'inventory', 'tables', 'orders', 'purchaseOrders', 'suppliers',
+      'customers', 'promotions', 'shifts', 'debts', 'cashbook', 'payrolls',
+      'einvoices', 'kitchenTickets', 'notifications',
+    ];
+    for (const key of arrayKeys) {
+      db[key] = Array.isArray(source[key]) ? source[key] : defaults[key];
+    }
+
+    db.tenant = {
+      ...defaults.tenant,
+      ...(source.tenant && typeof source.tenant === 'object' ? source.tenant : {}),
+    };
+
+    const srcEinv = source.einvoiceConfig && typeof source.einvoiceConfig === 'object'
+      ? source.einvoiceConfig
+      : {};
+    db.einvoiceConfig = {
+      ...defaults.einvoiceConfig,
+      ...srcEinv,
+      digitalSignature: {
+        ...defaults.einvoiceConfig.digitalSignature,
+        ...(srcEinv.digitalSignature && typeof srcEinv.digitalSignature === 'object' ? srcEinv.digitalSignature : {}),
+      },
+    };
+
+    // Đảm bảo luôn có ít nhất 1 tài khoản OWNER đang hoạt động
+    const hasActiveOwner = db.users.some((u) => u && u.role === 'OWNER' && u.active !== false);
+    if (!hasActiveOwner) {
+      const existingOwner = db.users.find((u) => u && (u.role === 'OWNER' || u.id === 'user-1'));
+      if (existingOwner) {
+        existingOwner.role = 'OWNER';
+        existingOwner.active = true;
+      } else {
+        db.users.unshift(createDefaultOwner());
+      }
+    }
+    if (!db.stores.length) {
+      db.stores.push(...defaults.stores);
+    }
+
+    const seq = (parsed && typeof parsed._seq === 'object' && parsed._seq)
+      || (parsed && typeof parsed.seq === 'object' && parsed.seq)
+      || {};
+    orderSeq = Math.max(1001, Number(seq.orderSeq || 1001), 1001 + db.orders.length);
+    takeawaySeq = Math.max(1, Number(seq.takeawaySeq || 1));
+    kitchenSeq = Math.max(1, Number(seq.kitchenSeq || 1), 1 + db.kitchenTickets.length);
+    einvoiceSeq = Math.max(1, Number(seq.einvoiceSeq || 1), 1 + db.einvoices.length);
+
+    console.log(`[QUAN THIT DB] Đã khôi phục dữ liệu từ ${DATA_FILE} (${db.users.length} nhân sự, ${db.products.length} món, ${db.orders.length} đơn)`);
+  } catch (err) {
+    console.error(`[QUAN THIT DB] Không thể đọc ${DATA_FILE}, dùng dữ liệu mặc định:`, err?.message || err);
+  }
+}
+
+let saveDbTimer = null;
+
+function writeDbSnapshotSync() {
+  try {
+    const dir = path.dirname(DATA_FILE);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const snapshot = JSON.stringify(
+      {
+        ...db,
+        _seq: {
+          orderSeq,
+          takeawaySeq,
+          kitchenSeq,
+          einvoiceSeq,
+        },
+        _savedAt: nowIso(),
+      },
+      null,
+      2,
+    );
+    const tmpFile = `${DATA_FILE}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpFile, snapshot, 'utf8');
+    fs.renameSync(tmpFile, DATA_FILE);
+  } catch (err) {
+    console.error('[QUAN THIT DB] Lỗi lưu dữ liệu xuống đĩa:', err?.message || err);
+  }
+}
+
+function saveDbToDisk(immediate = false) {
+  if (immediate) {
+    if (saveDbTimer) {
+      clearTimeout(saveDbTimer);
+      saveDbTimer = null;
+    }
+    writeDbSnapshotSync();
+    return;
+  }
+  if (saveDbTimer) clearTimeout(saveDbTimer);
+  saveDbTimer = setTimeout(() => {
+    saveDbTimer = null;
+    writeDbSnapshotSync();
+  }, 100);
+}
+
+function flushPendingSave() {
+  if (saveDbTimer) {
+    clearTimeout(saveDbTimer);
+    saveDbTimer = null;
+    writeDbSnapshotSync();
+  }
+}
+
+process.on('SIGINT', () => {
+  flushPendingSave();
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  flushPendingSave();
+  process.exit(0);
+});
+process.on('beforeExit', () => {
+  flushPendingSave();
+});
+
+loadDbFromDisk();
+
+function emitDataChanged(storeId, resource, action, actorUser, extra = {}) {
+  const targetStoreId = storeId || 'store-1';
+  const { immediateSave, ...restExtra } = extra || {};
+  saveDbToDisk(Boolean(immediateSave));
+  const payload = {
+    resource,
+    action,
+    actorName: actorUser?.name || 'Hệ thống',
+    at: nowIso(),
+    ...restExtra,
+  };
+  realtime.to(`store:${targetStoreId}`).emit('data.changed', payload);
+  return payload;
+}
+
+function emitUserPermissionsUpdated({ userId, active, role, deleted = false, storeIds = [] }) {
+  const payload = {
+    userId,
+    active: Boolean(active),
+    role: role || null,
+    deleted: Boolean(deleted),
+    storeIds: Array.isArray(storeIds) ? storeIds : [],
+    at: nowIso(),
+  };
+  realtime.emit('user.permissions.updated', payload);
+  return payload;
+}
 
 // ======================== HELPER FUNCTIONS ========================
 function paged(arr, req) {
@@ -146,9 +399,35 @@ function sanitizeUser(user) {
   return safe;
 }
 
+function extractToken(raw) {
+  if (!raw) return '';
+  return String(raw).trim().replace(/^Bearer\s+/i, '').trim();
+}
+
+function resolveUserFromToken(rawToken, { allowInactive = false } = {}) {
+  const token = extractToken(rawToken);
+  if (!token) return null;
+
+  let user = null;
+  if (token.startsWith('demo-access-token-')) {
+    const userId = token.slice('demo-access-token-'.length);
+    user = db.users.find((u) => u.id === userId) || null;
+  } else if (token.startsWith('demo-refresh-token-')) {
+    const userId = token.slice('demo-refresh-token-'.length);
+    user = db.users.find((u) => u.id === userId) || null;
+  } else {
+    user = db.users.find((u) => `demo-access-token-${u.id}` === token) || null;
+  }
+
+  if (!user) return null;
+  if (!allowInactive && user.active === false) return null;
+  return user;
+}
+
 function getActorUser(req) {
-  const authHeader = String(req.headers.authorization || '');
-  return db.users.find((u) => authHeader.includes(u.id)) || db.users[0];
+  const resolved = resolveUserFromToken(req.headers.authorization, { allowInactive: true });
+  if (resolved) return resolved;
+  return db.users.find((u) => u.role === 'OWNER') || db.users[0];
 }
 
 function getDefaultBankAccount(bankAccountId) {
@@ -465,8 +744,18 @@ api.get('/health', (_req, res) => {
   res.json({
     status: 'ok',
     brand: 'Quan Thit',
-    mode: 'demo-in-memory',
+    mode: 'demo-persistent',
+    onlineDevices: connectedDevices.size,
     timestamp: nowIso(),
+  });
+});
+
+api.get('/ping', (_req, res) => {
+  res.json({
+    ok: true,
+    brand: 'Quan Thit',
+    onlineDevices: connectedDevices.size,
+    serverTime: nowIso(),
   });
 });
 
@@ -520,11 +809,13 @@ api.post('/auth/change-owner-password', (req, res) => {
   }
 
   owner.password = newPassword;
+  emitDataChanged(getStoreId(req), 'users', 'password_changed', owner, { id: owner.id });
   res.json({ ok: true, message: 'Đã đổi mật khẩu thành công' });
 });
 
 api.post('/auth/change-password', (req, res) => {
-  const user = getActorUser(req);
+  const token = extractToken(req.headers.authorization);
+  const user = token ? resolveUserFromToken(token, { allowInactive: false }) : getActorUser(req);
   const currentPassword = String(req.body?.currentPassword ?? '');
   const newPassword = String(req.body?.newPassword ?? '').trim();
 
@@ -536,6 +827,7 @@ api.post('/auth/change-password', (req, res) => {
   }
 
   user.password = newPassword;
+  emitDataChanged(getStoreId(req), 'users', 'password_changed', user, { id: user.id });
   res.json({ ok: true, message: 'Đã đổi mật khẩu thành công' });
 });
 
@@ -568,6 +860,7 @@ api.post('/auth/register', (req, res) => {
     active: true,
   };
   db.users.push(user);
+  emitDataChanged(getStoreId(req), 'users', 'created', user, { id: user.id });
   res.json({
     accessToken: `demo-access-token-${user.id}`,
     refreshToken: `demo-refresh-token-${user.id}`,
@@ -576,7 +869,14 @@ api.post('/auth/register', (req, res) => {
 });
 
 api.post('/auth/refresh', (req, res) => {
-  const user = getActorUser(req);
+  const token = req.body?.refreshToken || req.headers.authorization;
+  const user = resolveUserFromToken(token, { allowInactive: false });
+  if (!user) {
+    return res.status(401).json({
+      statusCode: 401,
+      message: 'Phiên đăng nhập không hợp lệ hoặc tài khoản đã bị khóa',
+    });
+  }
   res.json({
     accessToken: `demo-access-token-${user.id}`,
     refreshToken: `demo-refresh-token-${user.id}`,
@@ -585,7 +885,20 @@ api.post('/auth/refresh', (req, res) => {
 
 api.post('/auth/logout', (_req, res) => res.json({ ok: true }));
 api.get('/auth/me', (req, res) => {
-  const user = getActorUser(req);
+  const token = extractToken(req.headers.authorization);
+  if (!token) {
+    return res.status(401).json({
+      statusCode: 401,
+      message: 'Chưa đăng nhập',
+    });
+  }
+  const user = resolveUserFromToken(token, { allowInactive: true });
+  if (!user || user.active === false) {
+    return res.status(401).json({
+      statusCode: 401,
+      message: 'Tài khoản đã bị khóa hoặc không tồn tại',
+    });
+  }
   res.json({ ...sanitizeUser(user), tenant: db.tenant, stores: db.stores });
 });
 
@@ -600,22 +913,27 @@ function mountCrud(pathName, key, defaults = () => ({})) {
   api.post(`/${pathName}`, (req, res) => {
     const item = { id: uid(), ...defaults(req), ...req.body, createdAt: nowIso() };
     db[key].unshift(item);
+    emitDataChanged(item.storeId || getStoreId(req), pathName, 'created', getActorUser(req), { id: item.id });
     res.status(201).json(item);
   });
   api.patch(`/${pathName}/:id`, (req, res) => {
     const idx = db[key].findIndex((x) => x.id === req.params.id);
     if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy' });
     db[key][idx] = { ...db[key][idx], ...req.body };
+    emitDataChanged(db[key][idx].storeId || getStoreId(req), pathName, 'updated', getActorUser(req), { id: db[key][idx].id });
     res.json(db[key][idx]);
   });
   api.put(`/${pathName}/:id`, (req, res) => {
     const idx = db[key].findIndex((x) => x.id === req.params.id);
     if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy' });
     db[key][idx] = { ...db[key][idx], ...req.body };
+    emitDataChanged(db[key][idx].storeId || getStoreId(req), pathName, 'updated', getActorUser(req), { id: db[key][idx].id });
     res.json(db[key][idx]);
   });
   api.delete(`/${pathName}/:id`, (req, res) => {
+    const removed = db[key].find((x) => x.id === req.params.id) || null;
     db[key] = db[key].filter((x) => x.id !== req.params.id);
+    emitDataChanged(removed?.storeId || getStoreId(req), pathName, 'deleted', getActorUser(req), { id: req.params.id });
     res.json({ deleted: true });
   });
 }
@@ -729,11 +1047,26 @@ api.post('/users', (req, res) => {
     actorRole: actorUser.role,
     createdAt: item.createdAt,
   });
+  emitDataChanged(storeId, 'users', 'created', actorUser, { id: safeUser.id });
 
   res.status(201).json(safeUser);
 });
 
-api.patch('/users/:id', (req, res) => {
+function syncConnectedDevicesForUser(updatedUser) {
+  const touchedStores = new Set();
+  for (const dev of connectedDevices.values()) {
+    if (dev.userId === updatedUser.id) {
+      dev.userName = updatedUser.name || dev.userName;
+      dev.userRole = updatedUser.role || dev.userRole;
+      if (dev.storeId) touchedStores.add(dev.storeId);
+    }
+  }
+  for (const sId of touchedStores) {
+    broadcastOnlineDevices(sId);
+  }
+}
+
+function handleUpdateUser(req, res) {
   const idx = db.users.findIndex((x) => x.id === req.params.id);
   if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy nhân viên' });
 
@@ -762,43 +1095,41 @@ api.patch('/users/:id', (req, res) => {
   }
 
   db.users[idx] = { ...db.users[idx], ...updates };
-  res.json(sanitizeUser(db.users[idx]));
-});
+  const updated = db.users[idx];
+  const actorUser = getActorUser(req);
+  const storeId = getStoreId(req);
 
-api.put('/users/:id', (req, res) => {
-  const idx = db.users.findIndex((x) => x.id === req.params.id);
-  if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy nhân viên' });
+  syncConnectedDevicesForUser(updated);
+  emitDataChanged(storeId, 'users', 'updated', actorUser, { id: updated.id });
+  emitUserPermissionsUpdated({
+    userId: updated.id,
+    active: updated.active !== false,
+    role: updated.role,
+    deleted: false,
+    storeIds: updated.storeIds || ['store-1'],
+  });
 
-  const updates = { ...req.body };
-  if (updates.phone !== undefined) {
-    const phone = normalizePhone(updates.phone);
-    if (phone) {
-      const dupPhone = db.users.find((u) => u.id !== req.params.id && normalizePhone(u.phone) === phone);
-      if (dupPhone) {
-        return res.status(400).json({ statusCode: 400, message: 'Số điện thoại này đã tồn tại' });
-      }
-    }
-    updates.phone = phone;
-  }
-  if (updates.fullName && !updates.name) updates.name = updates.fullName;
-  if (updates.name && !updates.fullName) updates.fullName = updates.name;
-  if (updates.password !== undefined) {
-    const pwd = String(updates.password).trim();
-    if (!pwd) {
-      delete updates.password;
-    } else if (pwd.length < 4) {
-      return res.status(400).json({ statusCode: 400, message: 'Mật khẩu phải có ít nhất 4 ký tự' });
-    } else {
-      updates.password = pwd;
-    }
-  }
+  res.json(sanitizeUser(updated));
+}
 
-  db.users[idx] = { ...db.users[idx], ...updates };
-  res.json(sanitizeUser(db.users[idx]));
-});
+api.patch('/users/:id', handleUpdateUser);
+api.put('/users/:id', handleUpdateUser);
 
 api.delete('/users/:id', (req, res) => {
+  const removed = db.users.find((x) => x.id === req.params.id) || null;
   db.users = db.users.filter((x) => x.id !== req.params.id);
+  const actorUser = getActorUser(req);
+  const storeId = getStoreId(req);
+
+  emitDataChanged(storeId, 'users', 'deleted', actorUser, { id: req.params.id });
+  emitUserPermissionsUpdated({
+    userId: req.params.id,
+    active: false,
+    role: removed?.role || null,
+    deleted: true,
+    storeIds: removed?.storeIds || [],
+  });
+
   res.json({ deleted: true });
 });
 
@@ -835,6 +1166,7 @@ api.post('/areas', (req, res) => {
     createdAt: nowIso(),
   };
   db.areas.push(area);
+  emitDataChanged(area.storeId, 'areas', 'created', getActorUser(req), { id: area.id });
   res.status(201).json(area);
 });
 
@@ -900,6 +1232,7 @@ api.post('/tables', (req, res) => {
     actorRole: actorUser.role,
     createdAt,
   });
+  emitDataChanged(table.storeId, 'tables', 'created', actorUser, { id: table.id });
   res.status(201).json(enrichTable(table));
 });
 
@@ -908,6 +1241,7 @@ api.delete('/tables/:id', (req, res) => {
   if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy bàn' });
   const [removed] = db.tables.splice(idx, 1);
   realtime.to(`store:${removed.storeId || 'store-1'}`).emit('table.updated', { ...removed, deleted: true });
+  emitDataChanged(removed.storeId || 'store-1', 'tables', 'deleted', getActorUser(req), { id: removed.id });
   res.json({ deleted: true, id: removed.id });
 });
 
@@ -1046,6 +1380,8 @@ api.post('/tables/:id/open-or-add', (req, res) => {
     actorRole: actorUser.role,
     createdAt: at,
   });
+  emitDataChanged(storeId, 'tables', isNewOrder ? 'opened' : 'updated', actorUser, { tableId: table.id, orderId: order.id });
+  emitDataChanged(storeId, 'orders', isNewOrder ? 'created' : 'updated', actorUser, { id: order.id, tableId: table.id });
 
   res.status(isNewOrder ? 201 : 200).json({
     table: enrichTable(table),
@@ -1092,6 +1428,7 @@ api.post('/tables/transfer', (req, res) => {
   emitTableUpdated(fromTable);
   emitTableUpdated(toTable);
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);
+  emitDataChanged(order.storeId, 'tables', 'transferred', getActorUser(req), { fromTableId, toTableId, orderId: order.id });
 
   res.json({
     ok: true,
@@ -1168,6 +1505,7 @@ api.post('/tables/merge', (req, res) => {
   recalculateOrderTotals(targetOrder);
   emitTableUpdated(targetTable);
   realtime.to(`store:${targetOrder.storeId}`).emit('order.updated', targetOrder);
+  emitDataChanged(targetOrder.storeId, 'tables', 'merged', actorUser, { targetTableId, freedTableIds, orderId: targetOrder.id });
 
   res.json({
     ok: true,
@@ -1282,6 +1620,7 @@ api.post('/tables/split', (req, res) => {
   emitTableUpdated(toTable);
   realtime.to(`store:${fromOrder.storeId}`).emit('order.updated', fromOrder);
   realtime.to(`store:${toOrder.storeId}`).emit('order.updated', toOrder);
+  emitDataChanged(fromOrder.storeId, 'tables', 'split', actorUser, { fromTableId, toTableId, fromOrderId: fromOrder.id, toOrderId: toOrder.id });
 
   res.json({
     ok: true,
@@ -1311,6 +1650,7 @@ api.post('/inventory/adjust', (req, res) => {
   }
   inv.qty = typeof delta === 'number' ? inv.qty + delta : Number(qty ?? inv.qty);
   realtime.to(`store:${storeId}`).emit('inventory.updated', { storeId, productId, qty: inv.qty });
+  emitDataChanged(storeId, 'inventory', 'adjusted', getActorUser(req), { productId, qty: inv.qty });
   res.json(inv);
 });
 
@@ -1325,6 +1665,11 @@ api.post('/inventory/transfer', (req, res) => {
     db.inventory.push(to);
   }
   to.qty += amount;
+  const actorUser = getActorUser(req);
+  emitDataChanged(fromStoreId || getStoreId(req), 'inventory', 'transferred', actorUser, { fromStoreId, toStoreId, productId, qty: amount });
+  if (toStoreId && toStoreId !== fromStoreId) {
+    emitDataChanged(toStoreId, 'inventory', 'transferred', actorUser, { fromStoreId, toStoreId, productId, qty: amount });
+  }
   res.json({ ok: true, from, to });
 });
 
@@ -1343,6 +1688,9 @@ api.post('/purchase-orders/:id/receive', (req, res) => {
     }
     inv.qty += Number(it.qty || 0);
   }
+  const actorUser = getActorUser(req);
+  emitDataChanged(storeId, 'purchase-orders', 'received', actorUser, { id: po.id });
+  emitDataChanged(storeId, 'inventory', 'updated', actorUser, { purchaseOrderId: po.id });
   res.json(po);
 });
 
@@ -1508,6 +1856,7 @@ api.post('/orders', (req, res) => {
     actorRole: actorUser.role,
     createdAt: order.createdAt,
   });
+  emitDataChanged(storeId, 'orders', 'created', actorUser, { id: order.id, orderType, tableId: order.tableId });
   res.status(201).json(order);
 });
 
@@ -1555,6 +1904,7 @@ api.post('/orders/:id/stop-timer', (req, res) => {
     const tbl = db.tables.find((t) => t.id === order.tableId);
     if (tbl) emitTableUpdated(tbl);
   }
+  emitDataChanged(order.storeId, 'orders', 'timer_stopped', getActorUser(req), { id: order.id });
 
   res.json({ ...order, stoppedItems });
 });
@@ -1582,6 +1932,7 @@ api.post('/orders/:id/send-kitchen', (req, res) => {
 
   const ticket = createKitchenTicket(order, toSend, actorUser, req.body?.note);
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);
+  emitDataChanged(order.storeId, 'orders', 'kitchen_sent', actorUser, { id: order.id, ticketId: ticket.id });
 
   res.json({ ok: true, ticket, order });
 });
@@ -1687,6 +2038,7 @@ api.post('/orders/:id/pay', (req, res) => {
     actorRole: actorUser.role,
     createdAt: paidAt,
   });
+  emitDataChanged(order.storeId, 'orders', 'paid', actorUser, { id: order.id, method, amount });
   res.json(order);
 });
 
@@ -1697,6 +2049,7 @@ api.post('/orders/:id/cancel', (req, res) => {
   freeTableForOrder(order);
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);
   realtime.to(`store:${order.storeId}`).emit('sync.money', computeLiveMoneySummary(order.storeId));
+  emitDataChanged(order.storeId, 'orders', 'cancelled', getActorUser(req), { id: order.id });
   res.json(order);
 });
 
@@ -1706,6 +2059,7 @@ api.post('/orders/:id/refund', (req, res) => {
   order.status = 'REFUNDED';
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);
   realtime.to(`store:${order.storeId}`).emit('sync.money', computeLiveMoneySummary(order.storeId));
+  emitDataChanged(order.storeId, 'orders', 'refunded', getActorUser(req), { id: order.id });
   res.json(order);
 });
 
@@ -1727,6 +2081,7 @@ api.put('/einvoice/config', (req, res) => {
     ...body,
     updatedAt: nowIso(),
   };
+  emitDataChanged(getStoreId(req), 'einvoices', 'config_updated', getActorUser(req));
   res.json(db.einvoiceConfig);
 });
 
@@ -1740,6 +2095,7 @@ api.post('/einvoice/issue/:orderId', (req, res) => {
   const order = db.orders.find((o) => o.id === req.params.orderId);
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng để xuất HĐĐT' });
   const invoice = issueEInvoiceForOrder(order, req.body || {});
+  emitDataChanged(order.storeId, 'einvoices', 'issued', getActorUser(req), { id: invoice.id, orderId: order.id });
   res.status(201).json(invoice);
 });
 
@@ -1802,6 +2158,7 @@ async function confirmVietQrPayment(order, bankAccount, providerTxId) {
     actorRole: 'SYSTEM',
     createdAt: at,
   });
+  emitDataChanged(order.storeId, 'orders', 'paid', { name: 'VietQR MB Bank' }, { id: order.id, method: 'VIETQR', amount: remaining });
   console.log(`[QUAN THIT VIETQR] Đã khớp tự động đơn ${order.code} (+${remaining.toLocaleString('vi-VN')}đ) -> "${speechText}"`);
 }
 
@@ -1883,6 +2240,7 @@ api.post('/shifts/open', (req, res) => {
     actorRole: actorUser.role,
     createdAt: shift.openedAt,
   });
+  emitDataChanged(storeId, 'shifts', 'opened', actorUser, { id: shift.id });
   res.status(201).json(shift);
 });
 api.post('/shifts/:id/close', (req, res) => {
@@ -1892,7 +2250,8 @@ api.post('/shifts/:id/close', (req, res) => {
   s.status = 'CLOSED';
   s.closingCash = Number(req.body.closingCash ?? s.expectedCash);
   s.closedAt = nowIso();
-  pushAndBroadcastNotification(s.storeId || getStoreId(req), {
+  const shiftStoreId = s.storeId || getStoreId(req);
+  pushAndBroadcastNotification(shiftStoreId, {
     type: 'SHIFT_CLOSED',
     title: 'Quan Thit • Đóng ca làm việc',
     message: `${actorUser.name} vừa chốt ca • Tiền thực kiểm ${s.closingCash.toLocaleString('vi-VN')}đ`,
@@ -1901,6 +2260,7 @@ api.post('/shifts/:id/close', (req, res) => {
     actorRole: actorUser.role,
     createdAt: s.closedAt,
   });
+  emitDataChanged(shiftStoreId, 'shifts', 'closed', actorUser, { id: s.id });
   res.json(s);
 });
 
@@ -1909,11 +2269,14 @@ api.get('/debts', (req, res) => res.json(paged(db.debts, req)));
 api.post('/debts/pay', (req, res) => {
   const { customerId, supplierId, amount, note } = req.body;
   const val = Number(amount || 0);
+  const actorUser = getActorUser(req);
+  const storeId = getStoreId(req);
   if (customerId) {
     const c = db.customers.find((x) => x.id === customerId);
     if (c) c.debt = Math.max(0, (c.debt || 0) - val);
     const tx = { id: uid(), type: 'CUSTOMER_PAYMENT', customerId, customerName: c?.name || '', amount: -val, balance: c?.debt || 0, note: note || 'Thu công nợ', createdAt: nowIso() };
     db.debts.unshift(tx);
+    emitDataChanged(storeId, 'debts', 'paid', actorUser, { id: tx.id, customerId, amount: val });
     return res.json(tx);
   }
   if (supplierId) {
@@ -1921,6 +2284,7 @@ api.post('/debts/pay', (req, res) => {
     if (s) s.debt = Math.max(0, (s.debt || 0) - val);
     const tx = { id: uid(), type: 'SUPPLIER_PAYMENT', supplierId, supplierName: s?.name || '', amount: -val, balance: s?.debt || 0, note: note || 'Trả nợ NCC', createdAt: nowIso() };
     db.debts.unshift(tx);
+    emitDataChanged(storeId, 'debts', 'paid', actorUser, { id: tx.id, supplierId, amount: val });
     return res.json(tx);
   }
   res.json({ ok: true });
@@ -2052,6 +2416,7 @@ api.post('/cashbook', (req, res) => {
     actorRole: actorUser.role,
     createdAt,
   });
+  emitDataChanged(storeId, 'cashbook', 'created', actorUser, { id: entry.id });
 
   res.status(201).json(entry);
 });
@@ -2087,7 +2452,9 @@ function updateCashbookEntry(req, res) {
     updatedAt: nowIso(),
   };
   db.cashbook[idx] = updated;
-  realtime.to(`store:${updated.storeId || 'store-1'}`).emit('sync.money', computeLiveMoneySummary(updated.storeId || 'store-1'));
+  const targetStoreId = updated.storeId || getStoreId(req);
+  realtime.to(`store:${targetStoreId}`).emit('sync.money', computeLiveMoneySummary(targetStoreId));
+  emitDataChanged(targetStoreId, 'cashbook', 'updated', getActorUser(req), { id: updated.id });
   res.json(updated);
 }
 
@@ -2098,7 +2465,9 @@ api.delete('/cashbook/:id', (req, res) => {
   const idx = db.cashbook.findIndex((c) => c.id === req.params.id);
   if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy phiếu thu chi' });
   const [removed] = db.cashbook.splice(idx, 1);
-  realtime.to(`store:${removed.storeId || 'store-1'}`).emit('sync.money', computeLiveMoneySummary(removed.storeId || 'store-1'));
+  const targetStoreId = removed.storeId || getStoreId(req);
+  realtime.to(`store:${targetStoreId}`).emit('sync.money', computeLiveMoneySummary(targetStoreId));
+  emitDataChanged(targetStoreId, 'cashbook', 'deleted', getActorUser(req), { id: removed.id });
   res.json({ deleted: true, id: removed.id });
 });
 
@@ -2255,6 +2624,7 @@ api.post('/payroll', (req, res) => {
     if (body.note !== undefined) existing.note = String(body.note).trim();
     existing.totalSalary = computePayrollTotal(existing);
     existing.updatedAt = nowIso();
+    emitDataChanged(existing.storeId || storeId, 'payroll', 'updated', getActorUser(req), { id: existing.id });
     return res.status(200).json(existing);
   }
 
@@ -2289,6 +2659,7 @@ api.post('/payroll', (req, res) => {
   };
   entry.totalSalary = computePayrollTotal(entry);
   db.payrolls.push(entry);
+  emitDataChanged(storeId, 'payroll', 'created', getActorUser(req), { id: entry.id });
   res.status(201).json(entry);
 });
 
@@ -2321,6 +2692,7 @@ function updatePayrollEntry(req, res) {
 
   entry.totalSalary = computePayrollTotal(entry);
   entry.updatedAt = nowIso();
+  emitDataChanged(entry.storeId || getStoreId(req), 'payroll', 'updated', getActorUser(req), { id: entry.id });
   res.json(entry);
 }
 
@@ -2331,6 +2703,7 @@ api.delete('/payroll/:id', (req, res) => {
   const idx = db.payrolls.findIndex((p) => p.id === req.params.id);
   if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy bảng lương nhân viên' });
   const [removed] = db.payrolls.splice(idx, 1);
+  emitDataChanged(removed.storeId || getStoreId(req), 'payroll', 'deleted', getActorUser(req), { id: removed.id });
   res.json({ deleted: true, id: removed.id });
 });
 
@@ -2385,6 +2758,8 @@ api.post('/payroll/:id/pay', (req, res) => {
     actorRole: actorUser.role,
     createdAt: paidAt,
   });
+  emitDataChanged(storeId, 'payroll', 'paid', actorUser, { id: entry.id, cashbookId: cashbookEntry.id });
+  emitDataChanged(storeId, 'cashbook', 'created', actorUser, { id: cashbookEntry.id });
 
   res.json({ ok: true, payroll: entry, cashbookEntry });
 });
@@ -2397,6 +2772,12 @@ api.get('/notifications', (req, res) => {
   res.json({ data: list.slice(0, limit), total: list.length });
 });
 
+api.get('/sync/online-devices', (req, res) => {
+  const storeId = req.query.all === 'true' ? null : getStoreId(req);
+  const { count, devices, updatedAt } = getOnlineDevices(storeId);
+  res.json({ count, devices, updatedAt });
+});
+
 api.get('/sync/realtime-state', (req, res) => {
   const storeId = getStoreId(req);
   const money = computeLiveMoneySummary(storeId);
@@ -2406,6 +2787,7 @@ api.get('/sync/realtime-state', (req, res) => {
   res.json({
     money,
     notifications,
+    onlineDevices: getOnlineDevices(storeId),
     occupiedTables: money.occupiedTables,
     activeTakeawayCount: money.activeTakeawayCount,
     serverTime: nowIso(),
@@ -2493,6 +2875,8 @@ api.post('/admin/reset-data', (req, res) => {
     active: true,
   };
 
+  const removedStaffUsers = db.users.filter((u) => u && u.id !== keptOwner.id);
+
   db.tenant = { id: 'tenant-1', code: 'QUANTHIT', name: 'Quán Thịt' };
   db.stores = [
     { id: 'store-1', code: 'QT01', name: 'Quán Thịt', address: '', phone: '0901234567', createdAt: nowIso() },
@@ -2539,8 +2923,19 @@ api.post('/admin/reset-data', (req, res) => {
   const storeId = getStoreId(req);
   const money = computeLiveMoneySummary('store-1');
   realtime.to('store:store-1').emit('sync.money', money);
+  emitDataChanged('store-1', 'all', 'reset', keptOwner, { immediateSave: true });
   if (storeId && storeId !== 'store-1') {
     realtime.to(`store:${storeId}`).emit('sync.money', money);
+    emitDataChanged(storeId, 'all', 'reset', keptOwner);
+  }
+  for (const removedUser of removedStaffUsers) {
+    emitUserPermissionsUpdated({
+      userId: removedUser.id,
+      active: false,
+      role: removedUser.role,
+      deleted: true,
+      storeIds: removedUser.storeIds || [],
+    });
   }
 
   res.json({
@@ -2581,11 +2976,16 @@ api.get('/reports/inventory-value', (req, res) => {
 // ======================== SYNC & DEVICES ========================
 api.post('/sync/push', (req, res) => {
   const synced = [];
+  let added = 0;
   for (const o of req.body?.orders || []) {
     if (!db.orders.find((x) => x.clientId === o.clientId)) {
       db.orders.unshift({ ...o, id: uid(), code: `QT${orderSeq++}`, status: 'PAID', createdAt: nowIso() });
+      added += 1;
     }
     synced.push(o.clientId);
+  }
+  if (added > 0) {
+    emitDataChanged(getStoreId(req), 'orders', 'synced', getActorUser(req), { count: added });
   }
   res.json({ syncedOrders: synced, syncedCustomers: [] });
 });
@@ -2619,7 +3019,9 @@ api.put('/einvoices/config', (req, res) => {
     serial: req.body?.symbol || req.body?.serial || db.einvoiceConfig.serial,
     templateCode: req.body?.templateNo || req.body?.templateCode || db.einvoiceConfig.templateCode,
     connected: req.body?.connected !== undefined ? Boolean(req.body.connected) : true,
+    updatedAt: nowIso(),
   });
+  emitDataChanged(getStoreId(req), 'einvoices', 'config_updated', getActorUser(req));
   res.json({
     ...db.einvoiceConfig,
     symbol: db.einvoiceConfig.symbol || db.einvoiceConfig.serial,
@@ -2640,6 +3042,7 @@ api.post('/einvoices/issue', (req, res) => {
   const order = db.orders.find((o) => o.id === req.body?.orderId);
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
   const inv = issueEInvoiceForOrder(order, req.body || {});
+  emitDataChanged(order.storeId, 'einvoices', 'issued', getActorUser(req), { id: inv.id, orderId: order.id });
   res.status(201).json({
     ...inv,
     symbol: inv.symbol || inv.serial || '1C26TQT',
@@ -2655,6 +3058,7 @@ api.post('/tables/:id/kitchen', (req, res) => {
   order.items.forEach((it) => { it.kitchenStatus = 'SENT'; it.kitchenSentAt = nowIso(); });
   const ticket = createKitchenTicket(order, order.items, actorUser, req.body?.note);
   realtime.to(`store:${order.storeId}`).emit('kitchen.sent', { tableName: table.name, orderCode: order.code, ticket });
+  emitDataChanged(order.storeId, 'orders', 'kitchen_sent', actorUser, { id: order.id, tableId: table.id });
   res.json({ ok: true, ticket });
 });
 
@@ -2667,6 +3071,7 @@ api.post('/tables/:id/transfer', (req, res) => {
   to.status = 'OCCUPIED'; to.activeOrderId = from.activeOrderId; to.openedAt = from.openedAt || nowIso();
   from.status = 'EMPTY'; from.activeOrderId = null; from.openedAt = null;
   emitTableUpdated(from); emitTableUpdated(to);
+  emitDataChanged(order?.storeId || from.storeId || getStoreId(req), 'tables', 'transferred', getActorUser(req), { fromTableId: from.id, toTableId: to.id });
   res.json({ ok: true, from: enrichTable(from), to: enrichTable(to) });
 });
 
@@ -2688,6 +3093,7 @@ api.post('/tables/:id/merge', (req, res) => {
   }
   if (targetOrder) recalculateOrderTotals(targetOrder);
   emitTableUpdated(target);
+  emitDataChanged(targetOrder?.storeId || target.storeId || getStoreId(req), 'tables', 'merged', getActorUser(req), { targetTableId: target.id });
   res.json({ ok: true, target: enrichTable(target) });
 });
 
@@ -2736,6 +3142,7 @@ api.post('/tables/:id/split', (req, res) => {
   if (to) { to.status = 'OCCUPIED'; to.activeOrderId = newOrder.id; to.openedAt = nowIso(); emitTableUpdated(to); }
   if (!fromOrder.items.length) { fromOrder.status = 'CANCELLED'; from.status = 'EMPTY'; from.activeOrderId = null; from.openedAt = null; }
   emitTableUpdated(from);
+  emitDataChanged(fromOrder.storeId, 'tables', 'split', actorUser, { fromTableId: from.id, toTableId: to?.id || null, newOrderId: newOrder.id });
   res.status(201).json({ ok: true, from: enrichTable(from), newOrder });
 });
 
@@ -2770,6 +3177,7 @@ api.post('/orders/:id/items', (req, res) => {
     actorName: actorUser.name,
     actorRole: actorUser.role,
   });
+  emitDataChanged(order.storeId, 'orders', 'items_added', actorUser, { id: order.id });
   res.json(order);
 });
 
@@ -2780,6 +3188,7 @@ api.post('/orders/:id/kitchen', (req, res) => {
   order.items.forEach((it) => { it.kitchenStatus = 'SENT'; it.kitchenSentAt = nowIso(); });
   const ticket = createKitchenTicket(order, order.items, actorUser, req.body?.note);
   realtime.to(`store:${order.storeId}`).emit('kitchen.sent', { tableName: order.tableName, orderCode: order.code, ticket });
+  emitDataChanged(order.storeId, 'orders', 'kitchen_sent', actorUser, { id: order.id });
   res.json({ ok: true, ticket });
 });
 
@@ -2797,7 +3206,8 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`  Web POS (PC & Mobile): http://localhost:${PORT}`);
   console.log(`  Tài khoản Chủ quán:    admin@demo.vn / 0901234567 / 123456`);
   console.log(`  VietQR MB Bank:        6522082003 (BUI VAN DAT)`);
-  console.log(`  Dữ liệu khởi tạo:      Trống sạch (chỉ giữ Chủ sở hữu & 2 danh mục)`);
+  console.log(`  Auto-Persist DB:       ${DATA_FILE}`);
+  console.log(`  Real-Time Sync:        /realtime (devices.online, data.changed, user.permissions.updated)`);
   console.log(`  Sổ Thu Chi & Lương:    /api/v1/cashbook & /api/v1/payroll`);
   console.log(`  Hóa đơn điện tử NĐ70:  MobiFone / CyberLotus / XCyber / VNPT / Viettel`);
   console.log(`=============================================================\n`);

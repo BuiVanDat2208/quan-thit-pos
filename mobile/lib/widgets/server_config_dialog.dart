@@ -53,7 +53,12 @@ class _ServerConfigDialogState extends ConsumerState<ServerConfigDialog> {
       _testMessage = null;
     });
     try {
-      final dio = Dio(BaseOptions(connectTimeout: const Duration(seconds: 5)));
+      final dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 45),
+          receiveTimeout: const Duration(seconds: 45),
+        ),
+      );
       final res = await dio.get('$_activeUrl/api/v1/health');
       setState(() {
         _testOk = res.statusCode == 200;
@@ -124,7 +129,7 @@ class _ServerConfigDialogState extends ConsumerState<ServerConfigDialog> {
                 controller: _cloudCtrl,
                 decoration: const InputDecoration(
                   labelText: 'Địa chỉ máy chủ Cloud',
-                  hintText: 'https://api.quanthit.vn',
+                  hintText: defaultCloudUrl,
                   border: OutlineInputBorder(),
                 ),
                 keyboardType: TextInputType.url,
