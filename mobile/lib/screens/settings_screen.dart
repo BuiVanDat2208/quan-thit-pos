@@ -5,6 +5,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../core/settings.dart';
 import '../core/utils.dart';
 import '../core/vietqr_local.dart';
+import '../models/einvoice.dart';
 import '../providers/app_providers.dart';
 import '../providers/einvoice_provider.dart';
 import '../providers/notification_provider.dart';
