@@ -1,4 +1,5 @@
 import { ReactNode, useEffect } from 'react';
+import { IconX } from './Icons';
 
 export default function Modal({
   open,
@@ -26,31 +27,46 @@ export default function Modal({
     if (open) window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
   }, [open, onClose, preventBackdropClose]);
+
   if (!open) return null;
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-[80] flex items-end justify-center bg-black/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
       onMouseDown={preventBackdropClose ? undefined : onClose}
     >
       <div
-        className={`w-full ${width} max-h-[92vh] overflow-auto rounded-2xl bg-white shadow-2xl`}
+        className={`animate-sheet-up sm:animate-none flex w-full ${width} max-h-[90dvh] flex-col overflow-hidden rounded-t-3xl bg-white pb-safe shadow-2xl sm:max-h-[92vh] sm:rounded-2xl sm:pb-0`}
         onMouseDown={(e) => e.stopPropagation()}
       >
+        {/* Mobile iOS Drag Handle */}
+        <div className="flex shrink-0 justify-center pt-2.5 pb-1 sm:hidden">
+          <span className="h-1.5 w-10 rounded-full bg-slate-300" />
+        </div>
+
         {!hideHeader && (
-          <div className="flex items-center justify-between border-b px-4 py-3">
-            <h3 className="text-lg font-semibold text-slate-900">{title}</h3>
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
+            <h3 className="truncate text-base font-bold text-slate-900 sm:text-lg">{title}</h3>
             <button
               type="button"
-              className="text-2xl leading-none text-slate-400 hover:text-slate-700"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500 transition hover:bg-slate-200 hover:text-slate-800 active:scale-95"
               onClick={onClose}
               aria-label="Đóng"
             >
-              ×
+              <IconX size={17} />
             </button>
           </div>
         )}
-        <div className={hideHeader ? 'p-0' : 'p-4'}>{children}</div>
-        {footer && <div className="flex justify-end gap-2 border-t px-4 py-3">{footer}</div>}
+
+        <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${hideHeader ? 'p-0' : 'p-4'}`}>
+          {children}
+        </div>
+
+        {footer && (
+          <div className="flex shrink-0 justify-end gap-2 border-t border-slate-100 bg-white px-4 py-3">
+            {footer}
+          </div>
+        )}
       </div>
     </div>
   );

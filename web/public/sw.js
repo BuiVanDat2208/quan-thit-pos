@@ -1,4 +1,4 @@
-const CACHE_NAME = 'quanthit-pwa-v2';
+const CACHE_NAME = 'quanthit-pwa-v3';
 const CORE_ASSETS = ['./', './index.html', './manifest.json', './logo.jpg'];
 
 self.addEventListener('install', (event) => {

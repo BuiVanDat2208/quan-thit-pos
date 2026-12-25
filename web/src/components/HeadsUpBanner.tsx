@@ -11,12 +11,12 @@ function formatHHmm(iso: string): string {
   }
 }
 
-const CATEGORY_ACCENT: Record<HeadsUpCategory, { dot: string; tag: string; emoji: string }> = {
-  payment: { dot: 'bg-emerald-400', tag: 'text-emerald-300', emoji: '💰' },
-  order: { dot: 'bg-amber-400', tag: 'text-amber-300', emoji: '🧾' },
-  table: { dot: 'bg-sky-400', tag: 'text-sky-300', emoji: '🍽️' },
-  staff: { dot: 'bg-violet-400', tag: 'text-violet-300', emoji: '👤' },
-  info: { dot: 'bg-orange-400', tag: 'text-orange-300', emoji: '🔔' },
+const CATEGORY_ACCENT: Record<HeadsUpCategory, { dot: string; tag: string }> = {
+  payment: { dot: 'bg-emerald-400', tag: 'text-emerald-300' },
+  order: { dot: 'bg-amber-400', tag: 'text-amber-300' },
+  table: { dot: 'bg-sky-400', tag: 'text-sky-300' },
+  staff: { dot: 'bg-violet-400', tag: 'text-violet-300' },
+  info: { dot: 'bg-orange-400', tag: 'text-orange-300' },
 };
 
 export default function HeadsUpBanner() {
@@ -28,7 +28,7 @@ export default function HeadsUpBanner() {
 
   return (
     <div
-      className="pt-safe pointer-events-none fixed inset-x-0 top-3 z-[120] flex flex-col items-center gap-2 px-3"
+      className="pt-safe pointer-events-none fixed inset-x-3 top-2 z-[120] mx-auto flex max-w-md flex-col items-center gap-2"
       role="status"
       aria-live="polite"
     >
@@ -39,34 +39,34 @@ export default function HeadsUpBanner() {
             key={a.id}
             onClick={() => dismiss(a.id)}
             title="Chạm để đóng thông báo"
-            className="animate-headsup pointer-events-auto w-full max-w-[430px] cursor-pointer select-none rounded-[26px] bg-[#16181e]/95 px-3.5 py-2.5 text-white shadow-[0_16px_42px_rgba(0,0,0,0.45)] ring-1 ring-white/15 backdrop-blur-xl transition-transform hover:scale-[1.01] active:scale-[0.99]"
+            className="animate-headsup pointer-events-auto w-full max-w-full cursor-pointer select-none overflow-hidden rounded-[24px] bg-[#16181e]/95 px-3.5 py-2.5 text-white shadow-[0_14px_36px_rgba(0,0,0,0.42)] ring-1 ring-white/15 backdrop-blur-xl transition-transform active:scale-[0.99]"
           >
-            <div className="flex items-start gap-3">
-              {/* Left: Official Quán Thịt circular app icon (VietinBank iPay style) */}
-              <div className="relative mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white p-0.5 shadow-md ring-2 ring-white/25">
+            <div className="flex items-start gap-2.5">
+              {/* Official Quán Thịt circular app icon */}
+              <div className="relative mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white p-0.5 shadow-md ring-2 ring-white/25">
                 <img
                   src={`${import.meta.env.BASE_URL}logo.jpg`}
                   alt="Quán Thịt"
                   className="h-full w-full rounded-full object-contain"
                 />
                 <span
-                  className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-[#16181e] ${accent.dot}`}
+                  className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#16181e] ${accent.dot}`}
                 />
               </div>
 
-              {/* Center: Title + timestamp + 2-line detail */}
+              {/* Center: Title + timestamp + detail */}
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 text-[11px] leading-tight text-zinc-400">
-                  <span className="font-bold tracking-tight text-zinc-100">{a.appName}</span>
+                  <span className="truncate font-bold tracking-tight text-zinc-100">{a.appName}</span>
                   <span>•</span>
-                  <span className="tabular-nums">{formatHHmm(a.timestamp)}</span>
+                  <span className="shrink-0 tabular-nums">{formatHHmm(a.timestamp)}</span>
                 </div>
-                <div className="mt-0.5 line-clamp-1 text-[13.5px] font-bold leading-snug text-white">
+                <div className="mt-0.5 line-clamp-1 break-words text-[13px] font-bold leading-snug text-white">
                   {a.title}
                 </div>
                 <div
-                  className={`mt-0.5 text-[12px] leading-snug text-zinc-300 ${
-                    a.expanded ? 'whitespace-normal break-words' : 'line-clamp-2'
+                  className={`mt-0.5 break-words text-[12px] leading-snug text-zinc-300 ${
+                    a.expanded ? 'whitespace-normal' : 'line-clamp-2'
                   }`}
                 >
                   {a.body}
@@ -74,16 +74,16 @@ export default function HeadsUpBanner() {
 
                 {a.expanded && (
                   <div className="mt-2 space-y-1 border-t border-white/10 pt-2 text-[11.5px] text-zinc-300">
-                    {a.extraDetail && <div className={accent.tag}>{accent.emoji} {a.extraDetail}</div>}
-                    <div className="flex items-center justify-between pt-0.5 text-[11px] text-zinc-400">
-                      <span>Chạm vào thẻ để ẩn thông báo</span>
+                    {a.extraDetail && <div className={`break-words ${accent.tag}`}>{a.extraDetail}</div>}
+                    <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] text-zinc-400">
+                      <span className="truncate">Chạm vào thẻ để ẩn</span>
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           dismiss(a.id);
                         }}
-                        className="rounded-full bg-white/10 px-2.5 py-0.5 font-semibold text-white hover:bg-white/20"
+                        className="shrink-0 rounded-full bg-white/10 px-2.5 py-0.5 font-semibold text-white hover:bg-white/20"
                       >
                         Đóng
                       </button>

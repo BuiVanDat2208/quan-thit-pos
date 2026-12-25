@@ -1,5 +1,5 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { ComponentType, FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, getApiRoot, listOf } from '../lib/api';
 import { Role, Store, useAuth, User, useSettings } from '../store/auth';
@@ -33,11 +33,60 @@ import { onQueueChange, pendingCount, startAutoSync, syncNow } from '../lib/offl
 import Modal from './Modal';
 import IosInstallPrompt from './IosInstallPrompt';
 import { toast } from './Toast';
+import {
+  IconAlert,
+  IconBank,
+  IconBell,
+  IconBox,
+  IconChart,
+  IconCheck,
+  IconChevronRight,
+  IconCreditCard,
+  IconDownload,
+  IconFinance,
+  IconHome,
+  IconLayers,
+  IconLogout,
+  IconMore,
+  IconOrders,
+  IconPos,
+  IconProps,
+  IconReceipt,
+  IconRefresh,
+  IconSettings,
+  IconShield,
+  IconShift,
+  IconSpeaker,
+  IconSpeakerOff,
+  IconStore,
+  IconTables,
+  IconTag,
+  IconTruck,
+  IconUsers,
+  IconUtensils,
+  IconWifi,
+  IconX,
+} from './Icons';
 
-const ROLE_BADGE: Record<Role, { label: string; cls: string }> = {
-  OWNER: { label: '👑 Chủ sở hữu', cls: 'bg-amber-100 text-amber-800 border border-amber-200' },
-  MANAGER: { label: '🛡️ Quản lý', cls: 'bg-blue-100 text-blue-800 border border-blue-200' },
-  CASHIER: { label: '👤 Nhân viên', cls: 'bg-emerald-100 text-emerald-800 border border-emerald-200' },
+const ROLE_META: Record<Role, { label: string; short: string; badgeCls: string; avatarCls: string }> = {
+  OWNER: {
+    label: 'Chủ sở hữu',
+    short: 'Chủ quán',
+    badgeCls: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200',
+    avatarCls: 'bg-amber-100 text-amber-800 ring-1 ring-amber-300',
+  },
+  MANAGER: {
+    label: 'Quản lý',
+    short: 'Quản lý',
+    badgeCls: 'bg-sky-50 text-sky-800 ring-1 ring-sky-200',
+    avatarCls: 'bg-sky-100 text-sky-800 ring-1 ring-sky-300',
+  },
+  CASHIER: {
+    label: 'Nhân viên',
+    short: 'Nhân viên',
+    badgeCls: 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200',
+    avatarCls: 'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300',
+  },
 };
 
 const DATA_CHANGED_QUERY_KEYS = [
@@ -77,42 +126,84 @@ const DATA_CHANGED_QUERY_KEYS = [
   ['purchase-orders'],
 ] as const;
 
-function roleEmoji(role?: string): string {
-  if (role === 'OWNER') return '👑';
-  if (role === 'MANAGER') return '🛡️';
-  return '👤';
+function getInitials(name?: string | null, phone?: string | null): string {
+  const src = (name || phone || 'QT').trim();
+  const parts = src.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  return src.slice(0, 2).toUpperCase();
 }
 
-const NOTIF_ICON: Record<NotificationType, string> = {
-  payment: '💰',
-  order: '🧾',
-  product: '📦',
-  error: '⚠️',
-  info: '🔔',
-};
+function NotifTypeIcon({ type }: { type: NotificationType }) {
+  if (type === 'payment') {
+    return (
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 ring-1 ring-emerald-200/70">
+        <IconFinance size={18} />
+      </span>
+    );
+  }
+  if (type === 'order') {
+    return (
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600 ring-1 ring-amber-200/70">
+        <IconReceipt size={18} />
+      </span>
+    );
+  }
+  if (type === 'product') {
+    return (
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-sky-600 ring-1 ring-sky-200/70">
+        <IconBox size={18} />
+      </span>
+    );
+  }
+  if (type === 'error') {
+    return (
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-600 ring-1 ring-red-200/70">
+        <IconAlert size={18} />
+      </span>
+    );
+  }
+  return (
+    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-600 ring-1 ring-brand-200/70">
+      <IconBell size={18} />
+    </span>
+  );
+}
 
-const NAV: { to: string; icon: string; label: string; shortLabel: string; roles?: Role[] }[] = [
-  { to: '/dashboard', icon: '🏠', label: '🏠 Tổng quan', shortLabel: 'Tổng quan' },
-  { to: '/tables', icon: '🍽️', label: '🍽️ Sơ đồ bàn', shortLabel: 'Sơ đồ bàn' },
-  { to: '/pos', icon: '🛒', label: '🛒 Bán hàng POS', shortLabel: 'Bán hàng' },
-  { to: '/orders', icon: '🧾', label: '🧾 Đơn hàng', shortLabel: 'Đơn hàng' },
-  { to: '/finance', icon: '💰', label: '💰 Thu chi & Lương', shortLabel: 'Thu chi', roles: ['OWNER', 'MANAGER'] },
-  { to: '/einvoice', icon: '📑', label: '📑 Hóa đơn điện tử', shortLabel: 'HĐĐT', roles: ['OWNER', 'MANAGER'] },
-  { to: '/products', icon: '🥩', label: '🥩 Thực đơn / Món', shortLabel: 'Thực đơn', roles: ['OWNER', 'MANAGER'] },
-  { to: '/categories', icon: '🗂️', label: '🗂️ Danh mục', shortLabel: 'Danh mục', roles: ['OWNER', 'MANAGER'] },
-  { to: '/inventory', icon: '🏬', label: '🏬 Tồn kho', shortLabel: 'Tồn kho', roles: ['OWNER', 'MANAGER'] },
-  { to: '/purchase-orders', icon: '📥', label: '📥 Nhập hàng', shortLabel: 'Nhập hàng', roles: ['OWNER', 'MANAGER'] },
-  { to: '/suppliers', icon: '🚚', label: '🚚 Nhà cung cấp', shortLabel: 'NCC', roles: ['OWNER', 'MANAGER'] },
-  { to: '/customers', icon: '👥', label: '👥 Khách hàng', shortLabel: 'Khách hàng' },
-  { to: '/debts', icon: '💳', label: '💳 Công nợ', shortLabel: 'Công nợ', roles: ['OWNER', 'MANAGER'] },
-  { to: '/promotions', icon: '🎁', label: '🎁 Khuyến mãi', shortLabel: 'KM', roles: ['OWNER', 'MANAGER'] },
-  { to: '/shifts', icon: '⏱️', label: '⏱️ Ca làm việc', shortLabel: 'Ca làm' },
-  { to: '/reports', icon: '📊', label: '📊 Báo cáo', shortLabel: 'Báo cáo', roles: ['OWNER', 'MANAGER'] },
-  { to: '/bank-accounts', icon: '🏦', label: '🏦 Tài khoản NH', shortLabel: 'Ngân hàng', roles: ['OWNER'] },
-  { to: '/users', icon: '🔑', label: '🔑 Nhân viên', shortLabel: 'Nhân viên', roles: ['OWNER', 'MANAGER'] },
-  { to: '/stores', icon: '🏪', label: '🏪 Chi nhánh', shortLabel: 'Chi nhánh', roles: ['OWNER'] },
-  { to: '/settings', icon: '⚙️', label: '⚙️ Cài đặt', shortLabel: 'Cài đặt' },
+interface NavItem {
+  to: string;
+  label: string;
+  shortLabel: string;
+  Icon: ComponentType<IconProps>;
+  tint: string;
+  roles?: Role[];
+}
+
+const NAV: NavItem[] = [
+  { to: '/dashboard', label: 'Tổng quan', shortLabel: 'Tổng quan', Icon: IconHome, tint: 'bg-brand-50 text-brand-600' },
+  { to: '/tables', label: 'Sơ đồ bàn', shortLabel: 'Sơ đồ bàn', Icon: IconTables, tint: 'bg-orange-50 text-orange-600' },
+  { to: '/pos', label: 'Bán hàng POS', shortLabel: 'Bán hàng', Icon: IconPos, tint: 'bg-emerald-50 text-emerald-600' },
+  { to: '/orders', label: 'Đơn hàng', shortLabel: 'Đơn hàng', Icon: IconOrders, tint: 'bg-violet-50 text-violet-600' },
+  { to: '/finance', label: 'Thu chi & Lương', shortLabel: 'Thu chi & Lương', Icon: IconFinance, tint: 'bg-rose-50 text-rose-600', roles: ['OWNER', 'MANAGER'] },
+  { to: '/users', label: 'Nhân viên', shortLabel: 'Nhân viên', Icon: IconUsers, tint: 'bg-indigo-50 text-indigo-600', roles: ['OWNER', 'MANAGER'] },
+  { to: '/products', label: 'Sản phẩm / Món', shortLabel: 'Sản phẩm', Icon: IconUtensils, tint: 'bg-amber-50 text-amber-700', roles: ['OWNER', 'MANAGER'] },
+  { to: '/categories', label: 'Danh mục', shortLabel: 'Danh mục', Icon: IconLayers, tint: 'bg-cyan-50 text-cyan-700', roles: ['OWNER', 'MANAGER'] },
+  { to: '/inventory', label: 'Tồn kho', shortLabel: 'Tồn kho', Icon: IconBox, tint: 'bg-teal-50 text-teal-700', roles: ['OWNER', 'MANAGER'] },
+  { to: '/purchase-orders', label: 'Nhập hàng', shortLabel: 'Nhập hàng', Icon: IconDownload, tint: 'bg-blue-50 text-blue-600', roles: ['OWNER', 'MANAGER'] },
+  { to: '/suppliers', label: 'Nhà cung cấp', shortLabel: 'Nhà cung cấp', Icon: IconTruck, tint: 'bg-slate-100 text-slate-700', roles: ['OWNER', 'MANAGER'] },
+  { to: '/customers', label: 'Khách hàng', shortLabel: 'Khách hàng', Icon: IconUsers, tint: 'bg-emerald-50 text-emerald-700' },
+  { to: '/debts', label: 'Công nợ', shortLabel: 'Công nợ', Icon: IconCreditCard, tint: 'bg-orange-50 text-orange-700', roles: ['OWNER', 'MANAGER'] },
+  { to: '/promotions', label: 'Khuyến mãi', shortLabel: 'Khuyến mãi', Icon: IconTag, tint: 'bg-pink-50 text-pink-600', roles: ['OWNER', 'MANAGER'] },
+  { to: '/shifts', label: 'Ca làm việc', shortLabel: 'Ca làm việc', Icon: IconShift, tint: 'bg-sky-50 text-sky-600' },
+  { to: '/einvoice', label: 'Hóa đơn điện tử', shortLabel: 'Hóa đơn ĐT', Icon: IconReceipt, tint: 'bg-purple-50 text-purple-600', roles: ['OWNER', 'MANAGER'] },
+  { to: '/reports', label: 'Báo cáo', shortLabel: 'Báo cáo', Icon: IconChart, tint: 'bg-brand-50 text-brand-700', roles: ['OWNER', 'MANAGER'] },
+  { to: '/bank-accounts', label: 'Tài khoản NH', shortLabel: 'Tài khoản NH', Icon: IconBank, tint: 'bg-emerald-50 text-emerald-700', roles: ['OWNER'] },
+  { to: '/stores', label: 'Chi nhánh', shortLabel: 'Chi nhánh', Icon: IconStore, tint: 'bg-amber-50 text-amber-700', roles: ['OWNER'] },
+  { to: '/settings', label: 'Cài đặt', shortLabel: 'Cài đặt', Icon: IconSettings, tint: 'bg-slate-100 text-slate-700' },
 ];
+
+const MOBILE_PRIMARY_PATHS = ['/dashboard', '/tables', '/pos', '/orders'] as const;
 
 export default function Layout() {
   const { user, storeId, stores, setStores, setStoreId, setSession, accessToken, logoutLocal, refreshToken, standaloneMode } = useAuth();
@@ -120,6 +211,7 @@ export default function Layout() {
   const { items: notifications, markRead, markAllRead, clear: clearNotifications } = useNotifications();
   const moneySync = useMoneySync();
   const nav = useNavigate();
+  const location = useLocation();
   const qc = useQueryClient();
 
   const [online, setOnline] = useState(navigator.onLine);
@@ -131,6 +223,7 @@ export default function Layout() {
   const [collapsed, setCollapsed] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() => getNotificationPermission());
 
   // Secure Switch-to-Owner Password Modal
@@ -156,7 +249,7 @@ export default function Layout() {
   useEffect(() => {
     if (!devicesOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (devicesRef.current && !devicesRef.current.contains(e.target as Node)) {
+      if (window.innerWidth >= 768 && devicesRef.current && !devicesRef.current.contains(e.target as Node)) {
         setDevicesOpen(false);
       }
     };
@@ -188,7 +281,7 @@ export default function Layout() {
     if (!notifOpen) return;
     setNotifPerm(getNotificationPermission());
     const onDown = (e: MouseEvent) => {
-      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+      if (window.innerWidth >= 768 && notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
       }
     };
@@ -204,6 +297,7 @@ export default function Layout() {
       return s;
     },
   });
+
   useQuery({
     queryKey: ['me'],
     queryFn: async () => {
@@ -212,6 +306,16 @@ export default function Layout() {
       return me;
     },
   });
+
+  // Shared query cache with Dashboard & Tables to power live occupied table badge on bottom nav
+  const { data: tablesNavData } = useQuery({
+    queryKey: ['tables', storeId],
+    enabled: Boolean(storeId),
+    queryFn: async () => listOf<{ id: string; status?: string }>((await api.get('/tables')).data),
+  });
+
+  const occupiedFromQuery = (tablesNavData || []).filter((t) => t.status === 'OCCUPIED').length;
+  const activeTableBadge = Math.max(occupiedFromQuery, moneySync.activeTableCount || 0);
 
   useEffect(() => {
     const on = () => setOnline(true);
@@ -314,7 +418,6 @@ export default function Layout() {
       const actor = 'actorName' in p ? p.actorName : 'createdByName' in p ? p.createdByName : undefined;
       const amount = Number(p.amount ?? 0);
 
-      // Voice announcement for payment notifications on ALL devices (Owner, Manager & Staff)
       if (category === 'payment' && amount > 0 && p.method !== 'DEBT') {
         if (!isDuplicate('voice.payment', `${p.orderId || p.orderCode || dedupId}:${Math.round(amount)}`)) {
           announcePayment(amount, p.speechText, false, p.orderId || p.orderCode || dedupId);
@@ -430,7 +533,7 @@ export default function Layout() {
     const handleKitchenSent = (p: RealtimeEventPayload) => {
       if (isDuplicate('kitchen.sent', `${p.orderId || p.orderCode}:${p.at || ''}`)) return;
       playNotificationChime();
-      const message = p.message || `🍳 Đã gửi bếp ${p.tableName || ''} (#${p.orderCode || ''})`;
+      const message = p.message || `Đã gửi bếp ${p.tableName || ''} (#${p.orderCode || ''})`;
       useNotifications.getState().add({ title: 'Phiếu bếp mới', message, type: 'order' });
       toast.info(message, { skipNotif: true });
       qc.invalidateQueries({ queryKey: ['tables'] });
@@ -509,7 +612,6 @@ export default function Layout() {
       }
     };
 
-    // 1) Local BroadcastChannel / storage listener (zero-delay cross-tab even in Offline mode)
     const unsubLocal = subscribeLocalEvent((eventName, payload) => {
       if (eventName === 'sync.money') handleSyncMoney(payload);
       else if (eventName === 'notification.push') handleNotificationPush(payload);
@@ -523,7 +625,6 @@ export default function Layout() {
       else if (eventName === 'inventory.updated') handleInv();
     });
 
-    // 2) Socket.IO listener (when connected to backend)
     if (!storeId || standaloneMode) {
       setSocketConnected(false);
       setOnlineDevices([]);
@@ -584,7 +685,7 @@ export default function Layout() {
     if (res === 'granted') {
       pushPhoneAlert({
         category: 'info',
-        title: 'Đã bật thông báo hệ thống 🔔',
+        title: 'Đã bật thông báo hệ thống',
         body: 'Bạn sẽ nhận thông báo tức thời khi có đơn mới, mở bàn hoặc thanh toán.',
       });
     } else if (res === 'denied') {
@@ -606,7 +707,6 @@ export default function Layout() {
       void logout();
       return;
     }
-    // Cashier / Manager -> Owner ALWAYS requires Owner Private Password!
     setOwnerSwitchPw('');
     setOwnerSwitchErr('');
     setOwnerSwitchOpen(true);
@@ -645,17 +745,14 @@ export default function Layout() {
         const demo = getLocalDemoSession('OWNER');
         setSession(demo.accessToken, demo.refreshToken, demo.user);
         setStores(demo.stores);
-      } else {
-        // Backend verified password without returning new token -> guide to owner login or update if user returned
-        if (data.user) {
-          useAuth.getState().setUser(data.user);
-        }
+      } else if (data.user) {
+        useAuth.getState().setUser(data.user);
       }
 
       setOwnerSwitchOpen(false);
       setOwnerSwitchPw('');
       qc.invalidateQueries();
-      toast.success('👑 Xác thực thành công — Đã chuyển sang vai trò Chủ sở hữu');
+      toast.success('Xác thực thành công — Đã chuyển sang vai trò Chủ sở hữu');
       nav('/dashboard');
     } catch (e2) {
       setOwnerSwitchErr(errMsg(e2));
@@ -690,7 +787,7 @@ export default function Layout() {
       setStaffSwitchPhone('');
       setStaffSwitchPw('');
       qc.invalidateQueries();
-      toast.info(`👤 Đã chuyển sang tài khoản ${data.user.name || data.user.phone}`);
+      toast.info(`Đã chuyển sang tài khoản ${data.user.name || data.user.phone}`);
       nav('/dashboard');
     } catch (e2) {
       setStaffSwitchErr(errMsg(e2));
@@ -709,18 +806,18 @@ export default function Layout() {
 
   const items = NAV.filter((n) => !n.roles || (user && n.roles.includes(user.role)));
 
-  // Mobile bottom navigation tabs (5 primary + "Thêm...")
-  const mobilePrimaryPaths =
-    user?.role === 'CASHIER'
-      ? ['/dashboard', '/tables', '/pos', '/orders', '/shifts']
-      : ['/dashboard', '/tables', '/pos', '/orders', '/finance'];
-  const mobilePrimary = mobilePrimaryPaths
+  // Exact 4 primary routes + 5th "Thêm" tab matching Flutter Android Material 3 NavigationBar
+  const mobilePrimary = MOBILE_PRIMARY_PATHS
     .map((p) => items.find((i) => i.to === p))
-    .filter((x): x is (typeof NAV)[number] => Boolean(x));
-  const mobileMore = items.filter((i) => !mobilePrimaryPaths.includes(i.to));
+    .filter((x): x is NavItem => Boolean(x));
+  const mobileMore = items.filter(
+    (i) => !(MOBILE_PRIMARY_PATHS as readonly string[]).includes(i.to),
+  );
+  const isMoreRouteActive = mobileMore.some((i) => location.pathname.startsWith(i.to));
 
+  const roleMeta = ROLE_META[user?.role || 'CASHIER'] || ROLE_META.CASHIER;
   const switchBtnLabel =
-    user?.role === 'OWNER' ? '👤 Chuyển sang Nhân viên' : '👑 Chuyển sang Chủ sở hữu';
+    user?.role === 'OWNER' ? 'Sang Nhân viên' : 'Sang Chủ sở hữu';
 
   const switchToOnlineLogin = () => {
     disconnectSocket();
@@ -737,8 +834,125 @@ export default function Layout() {
         ? [{ userId: user.id, name: user.name || user.phone || user.email, role: user.role }]
         : [];
 
+  const closeAllMobileSheets = () => {
+    setNotifOpen(false);
+    setDevicesOpen(false);
+    setMoreOpen(false);
+    setAccountOpen(false);
+  };
+
+  const renderNotificationsBody = () => (
+    <>
+      {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
+        <div className="border-b border-amber-200/80 bg-amber-50 px-4 py-2.5">
+          <button
+            type="button"
+            onClick={handleEnableSystemNotifications}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-brand-600 to-red-600 px-3 py-2 text-xs font-bold text-white shadow-sm transition hover:from-brand-700 hover:to-red-700 active:scale-[0.99]"
+          >
+            <IconBell size={15} />
+            <span>Bật thông báo đẩy trên thiết bị</span>
+          </button>
+        </div>
+      )}
+
+      {notifications.length === 0 ? (
+        <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
+          <div className="mb-2.5 flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
+            <IconBell size={22} />
+          </div>
+          <div className="text-sm font-semibold text-slate-600">Chưa có thông báo nào</div>
+          <p className="mt-0.5 text-xs text-slate-400">
+            Mọi đơn mới, mở bàn và thanh toán sẽ hiện ngay tại đây
+          </p>
+        </div>
+      ) : (
+        <div className="divide-y divide-slate-100">
+          {notifications.map((n) => (
+            <button
+              key={n.id}
+              type="button"
+              onClick={() => markRead(n.id)}
+              className={`flex w-full items-start gap-3 px-4 py-3 text-left transition hover:bg-slate-50 active:bg-slate-100/70 ${
+                !n.read ? 'bg-brand-50/40' : 'bg-white'
+              }`}
+            >
+              <NotifTypeIcon type={n.type} />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="break-words text-[13px] font-bold leading-snug text-slate-900">
+                    {n.title}
+                  </span>
+                  {!n.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-brand-600" />}
+                </div>
+                <p className="mt-0.5 whitespace-normal break-words text-xs leading-relaxed text-slate-600">
+                  {n.message}
+                </p>
+                <div className="mt-1 text-[11px] font-medium text-slate-400 tabular-nums">
+                  {dt(n.createdAt)}
+                </div>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+
+  const renderDevicesBody = () => (
+    <>
+      <div className="divide-y divide-slate-100">
+        {displayedDevices.length === 0 ? (
+          <div className="px-4 py-8 text-center text-xs text-slate-400">
+            Đang chờ danh sách thiết bị từ máy chủ...
+          </div>
+        ) : (
+          displayedDevices.map((d, idx) => {
+            const displayName = d.name || d.userName || d.phone || d.email || `Thiết bị #${idx + 1}`;
+            const isMe = Boolean(user?.id && d.userId === user.id);
+            const dRole = (d.role as Role) || 'CASHIER';
+            const dRoleMeta = ROLE_META[dRole] || ROLE_META.CASHIER;
+            return (
+              <div
+                key={d.socketId || d.id || `${d.userId || 'dev'}-${idx}`}
+                className="flex items-center justify-between gap-3 px-4 py-3"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <span
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-extrabold ${dRoleMeta.avatarCls}`}
+                  >
+                    {getInitials(displayName, d.phone)}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-bold text-slate-900">{displayName}</div>
+                    <div className="truncate text-xs text-slate-500">
+                      {dRoleMeta.label}
+                      {d.deviceName || d.device || d.phone ? ` • ${d.deviceName || d.device || d.phone}` : ''}
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                    isMe
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {isMe ? 'Máy này' : 'Online'}
+                </span>
+              </div>
+            );
+          })
+        )}
+      </div>
+      <div className="border-t border-slate-100 bg-slate-50 px-4 py-2.5 text-[11px] text-slate-500">
+        Máy chủ: <span className="break-all font-mono text-slate-700">{getApiRoot() || window.location.host}</span>
+      </div>
+    </>
+  );
+
   return (
-    <div className="flex h-screen bg-slate-100">
+    <div className="flex h-[100dvh] w-full max-w-[100vw] overflow-x-hidden bg-slate-100">
       {/* Desktop Sidebar */}
       <aside
         className={`hidden md:flex ${collapsed ? 'w-16' : 'w-60'} shrink-0 flex-col bg-stone-950 text-stone-200 transition-all`}
@@ -766,29 +980,35 @@ export default function Layout() {
           <button
             type="button"
             onClick={() => setCollapsed(!collapsed)}
-            className="rounded p-1 text-stone-400 hover:bg-stone-800 hover:text-white"
+            className="rounded-lg p-1.5 text-stone-400 transition hover:bg-stone-800 hover:text-white"
             title="Thu gọn menu"
           >
-            ☰
+            <IconMore size={18} />
           </button>
         </div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2">
-          {items.map((n) => (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              title={n.label}
-              className={({ isActive }) =>
-                `block truncate rounded-lg px-3 py-2 text-sm font-medium transition ${
-                  isActive
-                    ? 'bg-brand-600 text-white shadow-sm'
-                    : 'text-stone-300 hover:bg-stone-800/80 hover:text-white'
-                }`
-              }
-            >
-              {collapsed ? n.icon : n.label}
-            </NavLink>
-          ))}
+          {items.map((n) => {
+            const Icon = n.Icon;
+            return (
+              <NavLink
+                key={n.to}
+                to={n.to}
+                title={n.label}
+                className={({ isActive }) =>
+                  `flex items-center gap-2.5 truncate rounded-xl px-3 py-2 text-sm font-medium transition ${
+                    collapsed ? 'justify-center px-0' : ''
+                  } ${
+                    isActive
+                      ? 'bg-brand-600 text-white shadow-sm'
+                      : 'text-stone-300 hover:bg-stone-800/80 hover:text-white'
+                  }`
+                }
+              >
+                <Icon size={18} />
+                {!collapsed && <span className="truncate">{n.label}</span>}
+              </NavLink>
+            );
+          })}
         </nav>
         {!collapsed && (
           <div className="border-t border-stone-800 p-3 text-[11px] text-stone-400">
@@ -800,296 +1020,355 @@ export default function Layout() {
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
+        {/* Offline Mode Banner (Desktop & Mobile) */}
         {standaloneMode && (
           <button
             type="button"
             onClick={switchToOnlineLogin}
-            className="flex w-full flex-wrap items-center justify-center gap-2 bg-orange-500 px-3 py-2 text-center text-xs font-semibold text-white shadow-sm transition hover:bg-orange-600"
+            className="flex w-full flex-wrap items-center justify-center gap-1.5 bg-orange-500 px-3 py-1.5 text-center text-[11px] font-semibold text-white shadow-sm transition hover:bg-orange-600 sm:text-xs"
           >
-            <span>⚠️ Chế độ Offline — chỉ lưu trên máy này, KHÔNG đồng bộ với các máy khác.</span>
-            <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-orange-700 shadow-sm">
-              Đăng nhập máy chủ chung
+            <IconAlert size={14} />
+            <span>Chế độ Offline — chỉ lưu trên máy này.</span>
+            <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-orange-700 shadow-sm">
+              Đăng nhập chung
             </span>
           </button>
         )}
 
-        <header className="pt-safe border-b bg-white shadow-sm md:pt-0">
-          <div className="flex flex-wrap items-center gap-2 px-3 py-2 sm:px-4">
-          {/* Mobile Brand Mark */}
-          <div className="flex items-center gap-1.5 md:hidden">
-            <img
-              src={`${import.meta.env.BASE_URL}logo.jpg`}
-              alt="Quán Thịt"
-              className="h-7 w-7 rounded-lg bg-white p-0.5 object-contain shadow-sm ring-1 ring-slate-200"
-            />
-            <span className="font-extrabold tracking-tight text-brand-600">Quán Thịt</span>
-          </div>
+        {/* ==================== MOBILE NATIVE iOS APPBAR ==================== */}
+        <header className="pt-safe sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md md:hidden">
+          <div className="flex h-[54px] items-center justify-between gap-2 px-3.5">
+            {/* Left: Logo + Title + Clickable Live Sync Subtitle */}
+            <div className="flex min-w-0 items-center gap-2.5">
+              <img
+                src={`${import.meta.env.BASE_URL}logo.jpg`}
+                alt="Quán Thịt"
+                className="h-[34px] w-[34px] shrink-0 rounded-xl border border-slate-200 bg-white p-0.5 object-contain shadow-sm"
+              />
+              <div className="min-w-0">
+                <div className="truncate text-[15px] font-extrabold leading-tight tracking-tight text-slate-900">
+                  Quán Thịt
+                </div>
+                {standaloneMode ? (
+                  <button
+                    type="button"
+                    onClick={switchToOnlineLogin}
+                    className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold leading-none text-orange-600"
+                  >
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-orange-500" />
+                    <span className="truncate">Offline • Bấm đăng nhập</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeAllMobileSheets();
+                      setDevicesOpen(true);
+                    }}
+                    className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold leading-none text-slate-500 active:opacity-70"
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        !online
+                          ? 'bg-red-500'
+                          : socketConnected
+                            ? 'bg-emerald-500'
+                            : 'bg-amber-500'
+                      }`}
+                    />
+                    <span className="truncate">
+                      {!online
+                        ? 'Mất mạng'
+                        : socketConnected
+                          ? `Đồng bộ • ${liveDeviceCount} máy`
+                          : 'Đang kết nối...'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
 
-          <select
-            className="input w-44 py-1.5 text-xs font-medium sm:w-56 sm:text-sm"
-            value={storeId ?? ''}
-            onChange={(e) => {
-              setStoreId(e.target.value);
-              qc.invalidateQueries();
-            }}
-          >
-            {stores.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
+            {/* Right: 3 Clean Circular Icon Buttons */}
+            <div className="flex shrink-0 items-center gap-1.5">
+              {pending > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    syncNow()
+                      .then((n) => n && toast.success(`Đã đồng bộ ${n} đơn`))
+                      .catch(() => toast.error('Đồng bộ thất bại'))
+                  }
+                  aria-label="Đồng bộ đơn chờ"
+                  className="flex h-9 items-center gap-1 rounded-full bg-amber-100 px-2.5 text-[11px] font-bold text-amber-800 active:scale-95"
+                >
+                  <IconRefresh size={13} />
+                  <span>{pending}</span>
+                </button>
+              )}
 
-          {standaloneMode ? (
-            <button
-              type="button"
-              onClick={switchToOnlineLogin}
-              className="rounded-full bg-orange-100 px-2.5 py-0.5 text-xs font-semibold text-orange-800 ring-1 ring-orange-300 transition hover:bg-orange-200"
-              title="Dữ liệu đang lưu cục bộ trên máy này — bấm để đăng nhập máy chủ chung"
-            >
-              ⚠️ Offline
-            </button>
-          ) : (
-            <div className="relative" ref={devicesRef}>
               <button
                 type="button"
-                onClick={() => setDevicesOpen((o) => !o)}
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold transition ${
-                  !online
-                    ? 'bg-red-100 text-red-700 ring-1 ring-red-200'
-                    : socketConnected
-                      ? 'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300 hover:bg-emerald-200'
-                      : 'bg-amber-100 text-amber-800 ring-1 ring-amber-300 hover:bg-amber-200'
+                onClick={toggleSpeaker}
+                aria-label={speakerEnabled ? 'Tắt loa báo tiền' : 'Bật loa báo tiền'}
+                className={`flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95 ${
+                  speakerEnabled
+                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+                    : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
                 }`}
-                title="Xem danh sách các thiết bị đang đồng bộ trực tiếp"
               >
-                {!online
-                  ? '🔴 Mất mạng'
-                  : socketConnected
-                    ? `🟢 Đồng bộ • ${liveDeviceCount} máy`
-                    : '🟡 Đang kết nối...'}
+                {speakerEnabled ? <IconSpeaker size={18} /> : <IconSpeakerOff size={18} />}
               </button>
 
-              {devicesOpen && (
-                <div className="absolute left-0 z-50 mt-2 w-72 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
-                  <div className="flex items-center justify-between border-b bg-emerald-50/80 px-3.5 py-2.5">
-                    <span className="text-xs font-bold text-emerald-900">
-                      🟢 Đang đồng bộ ({liveDeviceCount} máy)
-                    </span>
-                    <span className="text-[10px] font-medium text-emerald-700">
-                      {socketConnected ? 'Realtime' : 'Đang kết nối lại'}
-                    </span>
-                  </div>
-                  <div className="max-h-64 divide-y divide-slate-100 overflow-y-auto">
-                    {displayedDevices.length === 0 ? (
-                      <div className="px-3.5 py-4 text-center text-xs text-slate-400">
-                        Đang chờ danh sách thiết bị từ máy chủ...
-                      </div>
-                    ) : (
-                      displayedDevices.map((d, idx) => {
-                        const displayName = d.name || d.userName || d.phone || d.email || `Thiết bị #${idx + 1}`;
-                        const isMe = Boolean(user?.id && d.userId === user.id);
-                        return (
-                          <div
-                            key={d.socketId || d.id || `${d.userId || 'dev'}-${idx}`}
-                            className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs"
-                          >
-                            <div className="min-w-0">
-                              <div className="truncate font-semibold text-slate-800">
-                                {roleEmoji(d.role)} {displayName}
-                              </div>
-                              {(d.deviceName || d.device || d.phone) && (
-                                <div className="truncate text-[11px] text-slate-400">
-                                  {d.deviceName || d.device || d.phone}
-                                </div>
-                              )}
-                            </div>
-                            <span
-                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                                isMe
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : 'bg-slate-100 text-slate-600'
-                              }`}
-                            >
-                              {isMe ? 'Máy này' : 'Online'}
-                            </span>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                  <div className="border-t bg-slate-50 px-3.5 py-1.5 text-[10px] text-slate-500">
-                    Máy chủ: <span className="font-mono">{getApiRoot() || window.location.host}</span>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {pending > 0 && (
-            <button
-              type="button"
-              className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-700"
-              onClick={() =>
-                syncNow()
-                  .then((n) => n && toast.success(`Đã đồng bộ ${n} đơn`))
-                  .catch(() => toast.error('Đồng bộ thất bại'))
-              }
-            >
-              {pending} chờ sync ⟳
-            </button>
-          )}
-
-          <div className="ml-auto flex items-center gap-2 sm:gap-2.5">
-            {/* Notification Center */}
-            <div className="relative" ref={notifRef}>
               <button
                 type="button"
-                className="btn-outline relative px-2.5 py-1.5"
-                onClick={() => setNotifOpen((o) => !o)}
-                title="Trung tâm thông báo"
+                onClick={() => {
+                  closeAllMobileSheets();
+                  setNotifOpen(true);
+                }}
+                aria-label="Thông báo"
+                className="relative flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-700 transition hover:bg-slate-200 active:scale-95"
               >
-                <span className="text-base leading-none">🔔</span>
+                <IconBell size={18} />
                 {unreadCount > 0 && (
-                  <span className="absolute -right-1.5 -top-1.5 flex h-5 min-w-[1.25rem] items-center justify-center rounded-full bg-brand-600 px-1 text-[10px] font-bold text-white shadow">
+                  <span className="absolute -right-0.5 -top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-brand-600 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white">
                     {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
                 )}
               </button>
 
-              {notifOpen && (
-                <div className="absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl sm:w-96">
-                  <div className="flex items-center justify-between border-b bg-slate-50 px-3.5 py-2.5">
-                    <span className="text-sm font-semibold text-slate-800">
-                      Thông báo ({notifications.length})
-                    </span>
-                    <div className="flex items-center gap-2 text-xs">
-                      {unreadCount > 0 && (
-                        <button type="button" className="font-medium text-brand-600 hover:underline" onClick={markAllRead}>
-                          Đã đọc hết
-                        </button>
-                      )}
-                      {notifications.length > 0 && (
-                        <button type="button" className="text-slate-500 hover:text-red-600 hover:underline" onClick={clearNotifications}>
-                          Xóa tất cả
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* 1-click System Push Notification permission bar */}
-                  {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
-                    <div className="border-b border-amber-200/80 bg-amber-50 px-3 py-2">
-                      <button
-                        type="button"
-                        onClick={handleEnableSystemNotifications}
-                        className="w-full rounded-lg bg-gradient-to-r from-brand-500 to-orange-500 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:from-brand-600 hover:to-orange-600"
-                      >
-                        🔔 Bật thông báo hệ thống trên điện thoại/máy tính
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="max-h-96 divide-y divide-slate-100 overflow-y-auto">
-                    {notifications.length === 0 ? (
-                      <div className="px-4 py-8 text-center text-sm text-slate-400">Chưa có thông báo nào</div>
-                    ) : (
-                      notifications.map((n) => (
-                        <button
-                          key={n.id}
-                          type="button"
-                          onClick={() => markRead(n.id)}
-                          className={`flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left transition hover:bg-slate-50 ${
-                            !n.read ? 'bg-brand-50/50' : 'bg-white'
-                          }`}
-                        >
-                          <span className="mt-0.5 text-base leading-none">{NOTIF_ICON[n.type] || '🔔'}</span>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-semibold text-slate-800">{n.title}</span>
-                              {!n.read && <span className="h-2 w-2 shrink-0 rounded-full bg-brand-500" />}
-                            </div>
-                            <p className="mt-0.5 break-words text-xs text-slate-600">{n.message}</p>
-                            <div className="mt-1 text-[11px] text-slate-400">{dt(n.createdAt)}</div>
-                          </div>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  closeAllMobileSheets();
+                  setAccountOpen(true);
+                }}
+                aria-label="Tài khoản"
+                className={`flex h-9 w-9 items-center justify-center rounded-full text-xs font-extrabold transition active:scale-95 ${roleMeta.avatarCls}`}
+              >
+                {getInitials(user?.name, user?.phone || user?.email)}
+              </button>
             </div>
-
-            <button
-              type="button"
-              className="btn-outline px-2.5 py-1.5 text-xs"
-              onClick={toggleSpeaker}
-              title="Loa báo tiền (Loa Heo Vàng)"
-            >
-              {speakerEnabled ? '🐷🔊' : '🐷🔇'}
-              <span className="hidden sm:inline">{speakerEnabled ? 'Loa bật' : 'Loa tắt'}</span>
-            </button>
-
-            <div className="hidden items-center gap-2 lg:flex">
-              <span className="max-w-[150px] truncate text-sm font-medium text-slate-700">
-                {user?.name || user?.phone || user?.email}
-              </span>
-              {user?.role && (
-                <span
-                  className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                    ROLE_BADGE[user.role]?.cls || 'bg-slate-100 text-slate-700'
-                  }`}
-                >
-                  {ROLE_BADGE[user.role]?.label || user.role}
-                </span>
-              )}
-            </div>
-
-            <button
-              type="button"
-              className={`hidden px-2.5 py-1.5 text-xs sm:inline-flex ${
-                user?.role === 'OWNER'
-                  ? 'btn-outline'
-                  : 'btn border border-amber-300 bg-amber-50 font-semibold text-amber-900 hover:bg-amber-100'
-              }`}
-              onClick={handleRoleSwitchClick}
-              title={
-                user?.role === 'OWNER'
-                  ? 'Chuyển sang tài khoản nhân viên'
-                  : 'Nhập mật khẩu riêng của Chủ sở hữu để chuyển quyền'
-              }
-            >
-              {switchBtnLabel}
-            </button>
-            <button type="button" className="btn-outline px-2.5 py-1.5 text-xs" onClick={logout}>
-              Đăng xuất
-            </button>
           </div>
+
+          {/* Compact Zero-Overflow Live Money Strip (Mobile) */}
+          {storeId && (
+            <div className="grid grid-cols-3 gap-1.5 border-t border-slate-200/70 bg-slate-50/90 px-3 py-1.5">
+              <div className="min-w-0 rounded-lg bg-white px-2 py-1 text-center ring-1 ring-slate-200/70">
+                <div className="truncate text-[10px] font-medium leading-tight text-slate-500">Tổng thu</div>
+                <div className="mt-0.5 truncate text-[11px] font-extrabold leading-tight text-brand-700 tabular-nums">
+                  {money(moneySync.todayRevenue)}
+                </div>
+              </div>
+              <div className="min-w-0 rounded-lg bg-white px-2 py-1 text-center ring-1 ring-slate-200/70">
+                <div className="truncate text-[10px] font-medium leading-tight text-slate-500">Tiền mặt</div>
+                <div className="mt-0.5 truncate text-[11px] font-extrabold leading-tight text-emerald-700 tabular-nums">
+                  {money(moneySync.todayCash)}
+                </div>
+              </div>
+              <div className="min-w-0 rounded-lg bg-white px-2 py-1 text-center ring-1 ring-slate-200/70">
+                <div className="truncate text-[10px] font-medium leading-tight text-slate-500">VietQR</div>
+                <div className="mt-0.5 truncate text-[11px] font-extrabold leading-tight text-sky-700 tabular-nums">
+                  {money(moneySync.todayVietQr)}
+                </div>
+              </div>
+            </div>
+          )}
+        </header>
+
+        {/* ==================== DESKTOP HEADER ==================== */}
+        <header className="hidden border-b border-slate-200/80 bg-white shadow-sm md:block">
+          <div className="flex flex-wrap items-center gap-2.5 px-4 py-2.5">
+            <select
+              className="input w-56 py-1.5 text-sm font-medium"
+              value={storeId ?? ''}
+              onChange={(e) => {
+                setStoreId(e.target.value);
+                qc.invalidateQueries();
+              }}
+            >
+              {stores.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+
+            {standaloneMode ? (
+              <button
+                type="button"
+                onClick={switchToOnlineLogin}
+                className="inline-flex items-center gap-1.5 rounded-full bg-orange-100 px-3 py-1 text-xs font-semibold text-orange-800 ring-1 ring-orange-300 transition hover:bg-orange-200"
+              >
+                <span className="h-2 w-2 rounded-full bg-orange-500" />
+                <span>Offline</span>
+              </button>
+            ) : (
+              <div className="relative" ref={devicesRef}>
+                <button
+                  type="button"
+                  onClick={() => setDevicesOpen((o) => !o)}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                    !online
+                      ? 'bg-red-50 text-red-700 ring-1 ring-red-200'
+                      : socketConnected
+                        ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100'
+                        : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100'
+                  }`}
+                  title="Xem danh sách các thiết bị đang đồng bộ trực tiếp"
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      !online ? 'bg-red-500' : socketConnected ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
+                  <span>
+                    {!online
+                      ? 'Mất mạng'
+                      : socketConnected
+                        ? `Đồng bộ • ${liveDeviceCount} máy`
+                        : 'Đang kết nối...'}
+                  </span>
+                </button>
+
+                {devicesOpen && (
+                  <div className="absolute left-0 z-50 mt-2 hidden w-80 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl md:block">
+                    <div className="flex items-center justify-between border-b border-slate-100 bg-emerald-50/70 px-4 py-2.5">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-900">
+                        <IconWifi size={15} />
+                        Đang đồng bộ ({liveDeviceCount} máy)
+                      </span>
+                      <span className="text-[11px] font-semibold text-emerald-700">
+                        {socketConnected ? 'Realtime' : 'Đang kết nối lại'}
+                      </span>
+                    </div>
+                    <div className="max-h-72 overflow-y-auto">{renderDevicesBody()}</div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {pending > 0 && (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800"
+                onClick={() =>
+                  syncNow()
+                    .then((n) => n && toast.success(`Đã đồng bộ ${n} đơn`))
+                    .catch(() => toast.error('Đồng bộ thất bại'))
+                }
+              >
+                <IconRefresh size={13} />
+                <span>{pending} chờ sync</span>
+              </button>
+            )}
+
+            <div className="ml-auto flex items-center gap-2">
+              {/* Desktop Notification Popover */}
+              <div className="relative" ref={notifRef}>
+                <button
+                  type="button"
+                  className="btn-outline relative h-9 w-9 p-0"
+                  onClick={() => setNotifOpen((o) => !o)}
+                  title="Trung tâm thông báo"
+                >
+                  <IconBell size={18} />
+                  {unreadCount > 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-5 min-w-[1.25rem] items-center justify-center rounded-full bg-brand-600 px-1 text-[10px] font-bold text-white shadow">
+                      {unreadCount > 99 ? '99+' : unreadCount}
+                    </span>
+                  )}
+                </button>
+
+                {notifOpen && (
+                  <div className="absolute right-0 z-50 mt-2 hidden w-96 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl md:block">
+                    <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-4 py-3">
+                      <span className="text-sm font-bold text-slate-900">
+                        Thông báo ({notifications.length})
+                      </span>
+                      <div className="flex items-center gap-3 text-xs">
+                        {unreadCount > 0 && (
+                          <button type="button" className="font-semibold text-brand-600 hover:underline" onClick={markAllRead}>
+                            Đã đọc hết
+                          </button>
+                        )}
+                        {notifications.length > 0 && (
+                          <button type="button" className="text-slate-500 hover:text-red-600 hover:underline" onClick={clearNotifications}>
+                            Xóa tất cả
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="max-h-96 overflow-y-auto">{renderNotificationsBody()}</div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className={`btn h-9 px-3 text-xs ${
+                  speakerEnabled
+                    ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                    : 'btn-outline'
+                }`}
+                onClick={toggleSpeaker}
+                title="Loa báo tiền (Loa Heo Vàng)"
+              >
+                {speakerEnabled ? <IconSpeaker size={16} /> : <IconSpeakerOff size={16} />}
+                <span>{speakerEnabled ? 'Loa bật' : 'Loa tắt'}</span>
+              </button>
+
+              <div className="hidden items-center gap-2 lg:flex">
+                <span className="max-w-[150px] truncate text-sm font-semibold text-slate-700">
+                  {user?.name || user?.phone || user?.email}
+                </span>
+                <span className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${roleMeta.badgeCls}`}>
+                  {roleMeta.label}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                className={`h-9 px-3 text-xs ${
+                  user?.role === 'OWNER'
+                    ? 'btn-outline'
+                    : 'btn border border-amber-300 bg-amber-50 font-semibold text-amber-900 hover:bg-amber-100'
+                }`}
+                onClick={handleRoleSwitchClick}
+              >
+                <IconShield size={15} />
+                <span>{switchBtnLabel}</span>
+              </button>
+
+              <button type="button" className="btn-outline h-9 px-3 text-xs" onClick={logout}>
+                <IconLogout size={15} />
+                <span>Đăng xuất</span>
+              </button>
+            </div>
           </div>
         </header>
 
-        {/* Live Synchronized Money Bar (Owner, Manager & Staff) */}
+        {/* Desktop Live Synchronized Money Bar */}
         {storeId && (
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-brand-100 bg-gradient-to-r from-brand-50/90 via-white to-emerald-50/70 px-3 py-1.5 text-xs sm:px-4">
+          <div className="hidden flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-brand-100 bg-gradient-to-r from-brand-50/80 via-white to-emerald-50/70 px-4 py-1.5 text-xs md:flex">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
                 <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
                 <span>Hôm nay:</span>
-                <b className="text-sm font-extrabold text-brand-600">{money(moneySync.todayRevenue)}</b>
+                <b className="text-sm font-extrabold text-brand-700 tabular-nums">{money(moneySync.todayRevenue)}</b>
               </span>
               <span className="text-slate-300">|</span>
               <span className="text-slate-700">
-                💵 Tiền mặt: <b className="text-emerald-700">{money(moneySync.todayCash)}</b>
+                Tiền mặt: <b className="text-emerald-700 tabular-nums">{money(moneySync.todayCash)}</b>
               </span>
               <span className="text-slate-300">|</span>
               <span className="text-slate-700">
-                📱 VietQR: <b className="text-indigo-700">{money(moneySync.todayVietQr)}</b>
+                VietQR: <b className="text-sky-700 tabular-nums">{money(moneySync.todayVietQr)}</b>
               </span>
               {moneySync.todayCard > 0 && (
                 <>
-                  <span className="hidden text-slate-300 sm:inline">|</span>
-                  <span className="hidden text-slate-700 sm:inline">
-                    💳 Thẻ: <b>{money(moneySync.todayCard)}</b>
+                  <span className="text-slate-300">|</span>
+                  <span className="text-slate-700">
+                    Thẻ: <b className="tabular-nums">{money(moneySync.todayCard)}</b>
                   </span>
                 </>
               )}
@@ -1101,21 +1380,18 @@ export default function Layout() {
                   onClick={() => nav('/tables?tab=takeaway')}
                   className="inline-flex items-center gap-1 rounded-full bg-brand-600 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-sm transition hover:bg-brand-700"
                 >
-                  🛍️ {moneySync.pendingTakeawayCount} Mang về chờ
+                  <span>{moneySync.pendingTakeawayCount} Mang về chờ</span>
                 </button>
               )}
-              <span className="hidden rounded-full bg-white/90 px-2 py-0.5 text-[11px] font-medium text-slate-500 ring-1 ring-slate-200 sm:inline-block">
-                {user?.role === 'OWNER'
-                  ? '👑 Đồng bộ Chủ quán'
-                  : user?.role === 'MANAGER'
-                    ? '🛡️ Đồng bộ Quản lý'
-                    : '👤 Đồng bộ Ca nhân viên'}
+              <span className="rounded-full bg-white/90 px-2.5 py-0.5 text-[11px] font-semibold text-slate-500 ring-1 ring-slate-200">
+                Đồng bộ {roleMeta.short}
               </span>
             </div>
           </div>
         )}
 
-        <main className="flex-1 overflow-auto p-3 sm:p-4">
+        {/* Main Content Area */}
+        <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-3 pb-24 sm:p-4 md:pb-4">
           {storeId ? (
             <Outlet />
           ) : (
@@ -1127,90 +1403,392 @@ export default function Layout() {
         </main>
       </div>
 
-      {/* Mobile Responsive Bottom Navigation Bar */}
-      <nav className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white shadow-lg md:hidden">
-        <div className="flex items-center justify-around px-1 py-1">
-          {mobilePrimary.map((n) => (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              onClick={() => setMoreOpen(false)}
-              className={({ isActive }) =>
-                `flex flex-1 flex-col items-center justify-center rounded-lg py-1 text-[10px] font-semibold transition ${
-                  isActive ? 'text-brand-600' : 'text-slate-500'
-                }`
-              }
-            >
-              <span className="text-lg leading-none">{n.icon}</span>
-              <span className="mt-0.5 truncate">{n.shortLabel}</span>
-            </NavLink>
-          ))}
+      {/* ==================== NATIVE 5-TAB BOTTOM NAVIGATION (MOBILE) ==================== */}
+      <nav
+        aria-label="Điều hướng chính"
+        className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-slate-200/80 bg-white/95 backdrop-blur-md md:hidden"
+      >
+        <div className="grid grid-cols-5 items-center px-1.5 pt-1.5 pb-1">
+          {mobilePrimary.map((n) => {
+            const Icon = n.Icon;
+            const isTables = n.to === '/tables';
+            return (
+              <NavLink
+                key={n.to}
+                to={n.to}
+                onClick={closeAllMobileSheets}
+                className="group flex flex-col items-center justify-center py-0.5"
+              >
+                {({ isActive }) => (
+                  <>
+                    <div
+                      className={`relative flex h-7 w-12 items-center justify-center rounded-full transition-colors ${
+                        isActive
+                          ? 'bg-brand-50 text-brand-700'
+                          : 'text-slate-500 group-active:bg-slate-100'
+                      }`}
+                    >
+                      <Icon size={20} strokeWidth={isActive ? 2.1 : 1.85} />
+                      {isTables && activeTableBadge > 0 && (
+                        <span className="absolute -right-0.5 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-brand-600 px-1 text-[9px] font-extrabold leading-none text-white ring-2 ring-white">
+                          {activeTableBadge > 99 ? '99+' : activeTableBadge}
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className={`mt-0.5 max-w-full truncate text-[10.5px] leading-tight ${
+                        isActive ? 'font-bold text-brand-700' : 'font-medium text-slate-500'
+                      }`}
+                    >
+                      {n.shortLabel}
+                    </span>
+                  </>
+                )}
+              </NavLink>
+            );
+          })}
+
+          {/* 5th Tab: Thêm */}
           <button
             type="button"
-            onClick={() => setMoreOpen((v) => !v)}
-            className={`flex flex-1 flex-col items-center justify-center rounded-lg py-1 text-[10px] font-semibold ${
-              moreOpen ? 'text-brand-600' : 'text-slate-500'
-            }`}
+            onClick={() => {
+              const next = !moreOpen;
+              closeAllMobileSheets();
+              setMoreOpen(next);
+            }}
+            className="group flex flex-col items-center justify-center py-0.5"
           >
-            <span className="text-lg leading-none">☰</span>
-            <span className="mt-0.5">Thêm</span>
+            <div
+              className={`flex h-7 w-12 items-center justify-center rounded-full transition-colors ${
+                moreOpen || isMoreRouteActive
+                  ? 'bg-brand-50 text-brand-700'
+                  : 'text-slate-500 group-active:bg-slate-100'
+              }`}
+            >
+              <IconMore size={20} strokeWidth={moreOpen || isMoreRouteActive ? 2.1 : 1.85} />
+            </div>
+            <span
+              className={`mt-0.5 max-w-full truncate text-[10.5px] leading-tight ${
+                moreOpen || isMoreRouteActive ? 'font-bold text-brand-700' : 'font-medium text-slate-500'
+              }`}
+            >
+              Thêm
+            </span>
           </button>
         </div>
       </nav>
 
       <IosInstallPrompt />
 
-      {/* Mobile "Thêm..." Drawer */}
-      {moreOpen && (
-        <div className="fixed inset-0 z-50 bg-black/40 md:hidden" onClick={() => setMoreOpen(false)}>
+      {/* ==================== MOBILE BOTTOM SHEET: NOTIFICATIONS ==================== */}
+      {notifOpen && (
+        <div
+          className="fixed inset-0 z-[70] flex items-end bg-black/45 backdrop-blur-[2px] md:hidden"
+          onClick={() => setNotifOpen(false)}
+        >
           <div
-            className="pb-safe absolute inset-x-0 bottom-0 max-h-[75vh] overflow-y-auto rounded-t-2xl bg-white p-4 shadow-2xl"
+            className="animate-sheet-up pb-safe flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-3 flex items-center justify-between border-b pb-2">
-              <div className="flex items-center gap-2">
-                <img
-                  src={`${import.meta.env.BASE_URL}logo.jpg`}
-                  alt="Quán Thịt"
-                  className="h-9 w-9 rounded-xl bg-white p-0.5 object-contain shadow-sm ring-1 ring-slate-200"
-                />
-                <div>
-                  <div className="font-bold text-slate-900">Quán Thịt — Danh mục tính năng</div>
-                  <div className="text-xs text-slate-500">
-                    {user?.name || user?.phone} ({ROLE_BADGE[user?.role || 'OWNER']?.label})
+            <div className="flex shrink-0 justify-center pt-2.5 pb-1">
+              <span className="h-1.5 w-10 rounded-full bg-slate-300" />
+            </div>
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+              <div className="min-w-0">
+                <h2 className="truncate text-base font-extrabold text-slate-900">
+                  Thông báo ({notifications.length})
+                </h2>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {unreadCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={markAllRead}
+                    className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-700 active:scale-95"
+                  >
+                    <IconCheck size={13} />
+                    <span>Đã đọc hết</span>
+                  </button>
+                )}
+                {notifications.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearNotifications}
+                    className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600 active:scale-95"
+                  >
+                    Xóa
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setNotifOpen(false)}
+                  aria-label="Đóng thông báo"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-slate-600 active:scale-95"
+                >
+                  <IconX size={17} />
+                </button>
+              </div>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              {renderNotificationsBody()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MOBILE BOTTOM SHEET: ONLINE DEVICES ==================== */}
+      {devicesOpen && (
+        <div
+          className="fixed inset-0 z-[70] flex items-end bg-black/45 backdrop-blur-[2px] md:hidden"
+          onClick={() => setDevicesOpen(false)}
+        >
+          <div
+            className="animate-sheet-up pb-safe flex max-h-[80dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex shrink-0 justify-center pt-2.5 pb-1">
+              <span className="h-1.5 w-10 rounded-full bg-slate-300" />
+            </div>
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+                  <IconWifi size={17} />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="truncate text-base font-extrabold text-slate-900">
+                    Đang đồng bộ ({liveDeviceCount} máy)
+                  </h2>
+                  <p className="text-xs font-medium text-emerald-600">
+                    {socketConnected ? 'Kết nối thời gian thực (Realtime)' : 'Đang kết nối lại...'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDevicesOpen(false)}
+                aria-label="Đóng"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 active:scale-95"
+              >
+                <IconX size={17} />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              {renderDevicesBody()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MOBILE BOTTOM SHEET: QUICK ACCOUNT ==================== */}
+      {accountOpen && (
+        <div
+          className="fixed inset-0 z-[70] flex items-end bg-black/45 backdrop-blur-[2px] md:hidden"
+          onClick={() => setAccountOpen(false)}
+        >
+          <div
+            className="animate-sheet-up pb-safe flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex shrink-0 justify-center pt-2.5 pb-1">
+              <span className="h-1.5 w-10 rounded-full bg-slate-300" />
+            </div>
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-extrabold ${roleMeta.avatarCls}`}>
+                  {getInitials(user?.name, user?.phone || user?.email)}
+                </span>
+                <div className="min-w-0">
+                  <div className="truncate text-base font-extrabold text-slate-900">
+                    {user?.name || user?.phone || user?.email}
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-1.5">
+                    <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${roleMeta.badgeCls}`}>
+                      {roleMeta.label}
+                    </span>
+                    {user?.phone && <span className="truncate text-xs text-slate-500">{user.phone}</span>}
                   </div>
                 </div>
               </div>
-              <button type="button" className="text-xl text-slate-400" onClick={() => setMoreOpen(false)}>
-                ×
+              <button
+                type="button"
+                onClick={() => setAccountOpen(false)}
+                aria-label="Đóng"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 active:scale-95"
+              >
+                <IconX size={17} />
               </button>
             </div>
-            <div className="grid grid-cols-3 gap-2">
-              {mobileMore.map((n) => (
+
+            <div className="space-y-3 overflow-y-auto p-4">
+              {stores.length > 0 && (
+                <div>
+                  <label className="label">Chi nhánh đang làm việc</label>
+                  <select
+                    className="input font-semibold text-slate-800"
+                    value={storeId ?? ''}
+                    onChange={(e) => {
+                      setStoreId(e.target.value);
+                      qc.invalidateQueries();
+                      setAccountOpen(false);
+                    }}
+                  >
+                    {stores.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200/80 bg-slate-50/70">
                 <button
-                  key={n.to}
+                  type="button"
+                  onClick={() => {
+                    setAccountOpen(false);
+                    nav('/settings');
+                  }}
+                  className="flex w-full items-center justify-between px-4 py-3 text-left text-sm font-semibold text-slate-800 active:bg-slate-100"
+                >
+                  <span className="flex items-center gap-3">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-white text-slate-600 shadow-sm ring-1 ring-slate-200/70">
+                      <IconSettings size={17} />
+                    </span>
+                    <span>Cài đặt cửa hàng &amp; Loa</span>
+                  </span>
+                  <IconChevronRight size={17} className="text-slate-400" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountOpen(false);
+                    handleRoleSwitchClick();
+                  }}
+                  className="flex w-full items-center justify-between px-4 py-3 text-left text-sm font-semibold text-amber-800 active:bg-amber-50"
+                >
+                  <span className="flex items-center gap-3">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+                      <IconShield size={17} />
+                    </span>
+                    <span>Đổi vai trò ({switchBtnLabel})</span>
+                  </span>
+                  <IconChevronRight size={17} className="text-amber-500" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountOpen(false);
+                    void logout();
+                  }}
+                  className="flex w-full items-center justify-between px-4 py-3 text-left text-sm font-semibold text-red-600 active:bg-red-50"
+                >
+                  <span className="flex items-center gap-3">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-red-100 text-red-600">
+                      <IconLogout size={17} />
+                    </span>
+                    <span>Đăng xuất</span>
+                  </span>
+                  <IconChevronRight size={17} className="text-red-400" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MOBILE BOTTOM SHEET: "THÊM" GRID ==================== */}
+      {moreOpen && (
+        <div
+          className="fixed inset-0 z-[70] flex items-end bg-black/45 backdrop-blur-[2px] md:hidden"
+          onClick={() => setMoreOpen(false)}
+        >
+          <div
+            className="animate-sheet-up pb-safe flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex shrink-0 justify-center pt-2.5 pb-1">
+              <span className="h-1.5 w-10 rounded-full bg-slate-300" />
+            </div>
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <img
+                  src={`${import.meta.env.BASE_URL}logo.jpg`}
+                  alt="Quán Thịt"
+                  className="h-9 w-9 shrink-0 rounded-xl border border-slate-200 bg-white p-0.5 object-contain shadow-sm"
+                />
+                <div className="min-w-0">
+                  <div className="truncate text-[15px] font-extrabold text-slate-900">Tính năng mở rộng</div>
+                  <div className="truncate text-xs text-slate-500">
+                    {user?.name || user?.phone} • {roleMeta.label}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Đóng"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 active:scale-95"
+                onClick={() => setMoreOpen(false)}
+              >
+                <IconX size={17} />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
+              <div className="grid grid-cols-3 gap-2.5">
+                {mobileMore.map((n) => {
+                  const Icon = n.Icon;
+                  const active = location.pathname.startsWith(n.to);
+                  return (
+                    <button
+                      key={n.to}
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        nav(n.to);
+                      }}
+                      className={`flex flex-col items-center justify-center rounded-2xl border p-3 text-center transition active:scale-[0.97] ${
+                        active
+                          ? 'border-brand-300 bg-brand-50/70 text-brand-700'
+                          : 'border-slate-200/80 bg-white text-slate-700 hover:border-slate-300'
+                      }`}
+                    >
+                      <span className={`mb-2 flex h-10 w-10 items-center justify-center rounded-xl ${n.tint}`}>
+                        <Icon size={20} />
+                      </span>
+                      <span className="line-clamp-2 text-[11.5px] font-bold leading-tight">
+                        {n.shortLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-2.5 border-t border-slate-100 pt-3.5">
+                <button
                   type="button"
                   onClick={() => {
                     setMoreOpen(false);
-                    nav(n.to);
+                    handleRoleSwitchClick();
                   }}
-                  className="flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50 p-3 text-center text-xs font-medium text-slate-700 hover:border-brand-400 hover:bg-brand-50"
+                  className="flex items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-bold text-amber-800 active:scale-[0.98]"
                 >
-                  <span className="mb-1 text-xl">{n.icon}</span>
-                  <span>{n.shortLabel}</span>
+                  <IconShield size={16} />
+                  <span className="truncate">Đổi vai trò</span>
                 </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  handleRoleSwitchClick();
-                }}
-                className="flex flex-col items-center rounded-xl border border-amber-200 bg-amber-50 p-3 text-center text-xs font-semibold text-amber-800"
-              >
-                <span className="mb-1 text-xl">{user?.role === 'OWNER' ? '👤' : '👑'}</span>
-                <span>{user?.role === 'OWNER' ? 'Sang NV' : 'Sang Chủ'}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    void logout();
+                  }}
+                  className="flex items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs font-bold text-red-700 active:scale-[0.98]"
+                >
+                  <IconLogout size={16} />
+                  <span className="truncate">Đăng xuất</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1220,12 +1798,12 @@ export default function Layout() {
       <Modal
         open={ownerSwitchOpen}
         onClose={() => setOwnerSwitchOpen(false)}
-        title="🔐 Nhập Mật khẩu Chủ sở hữu"
+        title="Nhập Mật khẩu Chủ sở hữu"
         width="max-w-sm"
       >
         <form onSubmit={submitSwitchToOwner} className="space-y-3">
-          <p className="text-xs text-slate-600">
-            Để chuyển sang quyền <b>👑 Chủ sở hữu</b>, vui lòng nhập mật khẩu riêng của Chủ sở hữu.
+          <p className="text-xs leading-relaxed text-slate-600">
+            Để chuyển sang quyền <b className="text-slate-900">Chủ sở hữu</b>, vui lòng nhập mật khẩu riêng của Chủ sở hữu.
           </p>
           <div>
             <label className="label">Mật khẩu Chủ sở hữu</label>
@@ -1240,14 +1818,14 @@ export default function Layout() {
             />
           </div>
           {ownerSwitchErr && (
-            <div className="rounded-lg bg-red-50 p-2 text-xs font-medium text-red-600">{ownerSwitchErr}</div>
+            <div className="rounded-xl bg-red-50 p-2.5 text-xs font-semibold text-red-600">{ownerSwitchErr}</div>
           )}
           <div className="flex justify-end gap-2 pt-1">
             <button type="button" className="btn-outline" onClick={() => setOwnerSwitchOpen(false)}>
               Huỷ
             </button>
             <button type="submit" className="btn-primary" disabled={ownerSwitchLoading}>
-              {ownerSwitchLoading ? 'Đang xác thực...' : '👑 Xác nhận chuyển quyền'}
+              {ownerSwitchLoading ? 'Đang xác thực...' : 'Xác nhận chuyển quyền'}
             </button>
           </div>
         </form>
@@ -1257,11 +1835,11 @@ export default function Layout() {
       <Modal
         open={staffSwitchOpen}
         onClose={() => setStaffSwitchOpen(false)}
-        title="👤 Chuyển sang tài khoản Nhân viên"
+        title="Chuyển sang tài khoản Nhân viên"
         width="max-w-sm"
       >
         <form onSubmit={submitSwitchToStaff} className="space-y-3">
-          <p className="text-xs text-slate-600">
+          <p className="text-xs leading-relaxed text-slate-600">
             Đăng nhập bằng SĐT nhân viên do Chủ sở hữu tạo để giao ca bán hàng (nhân viên sẽ không thể quay lại quyền Chủ nếu không có mật khẩu Chủ sở hữu).
           </p>
           <div>
@@ -1288,14 +1866,14 @@ export default function Layout() {
             />
           </div>
           {staffSwitchErr && (
-            <div className="rounded-lg bg-red-50 p-2 text-xs font-medium text-red-600">{staffSwitchErr}</div>
+            <div className="rounded-xl bg-red-50 p-2.5 text-xs font-semibold text-red-600">{staffSwitchErr}</div>
           )}
           <div className="flex justify-end gap-2 pt-1">
             <button type="button" className="btn-outline" onClick={() => setStaffSwitchOpen(false)}>
               Huỷ
             </button>
             <button type="submit" className="btn bg-emerald-600 text-white hover:bg-emerald-700" disabled={staffSwitchLoading}>
-              {staffSwitchLoading ? 'Đang chuyển...' : '👤 Chuyển sang Nhân viên'}
+              {staffSwitchLoading ? 'Đang chuyển...' : 'Chuyển sang Nhân viên'}
             </button>
           </div>
         </form>
