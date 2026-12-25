@@ -39,19 +39,9 @@ void main() {
     );
   });
 
-  test('Seed menu has 17 grill & drink items only (zero hotpot, zero VIP rooms)', () {
+  test('Outdoor area & LocalDb singleton keep clean non-demo baseline', () {
     expect(tableAreas, equals(const ['Ngoài sân']));
-    final products = LocalDb.quanThitSeedProducts;
-    expect(products.length, 17);
-    for (final p in products) {
-      expect(p.isTimed, isFalse);
-      expect(
-        p.categoryName == 'Món nướng' || p.categoryName == 'Đồ uống',
-        isTrue,
-      );
-      expect(p.name.toLowerCase().contains('lẩu'), isFalse);
-      expect(p.name.toLowerCase().contains('vip'), isFalse);
-    }
+    expect(identical(LocalDb(), LocalDb.instance), isTrue);
   });
 
   test('Order model parses TAKEAWAY metadata accurately', () {

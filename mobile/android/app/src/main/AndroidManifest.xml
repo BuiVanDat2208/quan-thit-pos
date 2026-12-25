@@ -19,8 +19,9 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <!-- Cài đặt bản cập nhật APK tự động (OTA) -->
+    <!-- Cài đặt bản cập nhật APK tự động (OTA) & tự khôi phục lịch tải ngầm sau khởi động lại -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:label="Quan Thit"
@@ -56,6 +57,13 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+        <receiver
+            android:name=".OtaDownloadReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />
+            </intent-filter>
+        </receiver>
     </application>
 
     <!-- Cho phép truy vấn engine Text-To-Speech trên Android 11+ -->

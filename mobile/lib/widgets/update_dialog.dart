@@ -7,22 +7,30 @@ import '../core/app_updater_service.dart';
 import '../core/utils.dart';
 
 /// Hiển thị hộp thoại cập nhật ứng dụng OTA (Material 3).
+///
+/// Nếu [preDownloadedApkPath] khác null, hộp thoại sẽ mở ở chế độ sẵn sàng cài ngay
+/// (0 giây chờ vì Android đã tải ngầm hoàn tất khi tắt màn hình).
 Future<void> showUpdateDialog(
   BuildContext context,
-  AppUpdateCheckResult result,
-) async {
+  AppUpdateCheckResult result, {
+  String? preDownloadedApkPath,
+}) async {
   final remote = result.remote;
   if (remote == null) return;
 
   await showDialog<void>(
     context: context,
     barrierDismissible: !remote.forceUpdate,
-    builder: (ctx) => _AppUpdateDialog(result: result),
+    builder: (ctx) => _AppUpdateDialog(
+      result: result,
+      preDownloadedApkPath: preDownloadedApkPath,
+    ),
   );
 }
 
 enum _UpdatePhase {
   idle,
+  readyToInstall,
   downloading,
   permissionRequired,
   installing,
@@ -30,9 +38,13 @@ enum _UpdatePhase {
 }
 
 class _AppUpdateDialog extends StatefulWidget {
-  const _AppUpdateDialog({required this.result});
+  const _AppUpdateDialog({
+    required this.result,
+    this.preDownloadedApkPath,
+  });
 
   final AppUpdateCheckResult result;
+  final String? preDownloadedApkPath;
 
   @override
   State<_AppUpdateDialog> createState() => _AppUpdateDialogState();
@@ -46,8 +58,19 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
   String? _downloadedPath;
   String? _errorMessage;
   CancelToken? _cancelToken;
+  bool _startingBgDownload = false;
 
   AppUpdateInfo get _remote => widget.result.remote!;
+
+  @override
+  void initState() {
+    super.initState();
+    final prePath = widget.preDownloadedApkPath?.trim();
+    if (prePath != null && prePath.isNotEmpty) {
+      _downloadedPath = prePath;
+      _phase = _UpdatePhase.readyToInstall;
+    }
+  }
 
   @override
   void dispose() {
@@ -114,11 +137,54 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
     }
   }
 
+  Future<void> _startSilentBackgroundDownload() async {
+    if (_startingBgDownload) return;
+    setState(() => _startingBgDownload = true);
+    try {
+      final started =
+          await AppUpdaterService.instance.triggerBackgroundDownloadNow(
+        apkUrl: _remote.apkUrl,
+        version: _remote.version,
+        buildNumber: _remote.buildNumber,
+        notes: _remote.notes,
+      );
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      Navigator.of(context).pop();
+      messenger?.showSnackBar(
+        SnackBar(
+          backgroundColor: started ? Colors.indigo.shade700 : Colors.orange.shade800,
+          duration: const Duration(seconds: 4),
+          content: Text(
+            started
+                ? '🌙 Đang tải ngầm bản v${_remote.version} — Tắt màn hình vẫn tiếp tục tải!'
+                : 'Không thể khởi chạy tải ngầm trên thiết bị này.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _startingBgDownload = false;
+        _phase = _UpdatePhase.error;
+        _errorMessage = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+      });
+    }
+  }
+
   Future<void> _retryInstallDownloadedApk() async {
-    final path = _downloadedPath ?? await AppUpdaterService.instance.getDownloadedApkPath();
+    final path =
+        _downloadedPath ?? await AppUpdaterService.instance.getDownloadedApkPath();
     final file = File(path);
     if (!await file.exists()) {
-      await _startDownloadAndInstall();
+      if (_remote.apkUrl.isNotEmpty) {
+        await _startDownloadAndInstall();
+      } else if (mounted) {
+        setState(() {
+          _phase = _UpdatePhase.error;
+          _errorMessage = 'Tệp APK tải ngầm không còn trên máy. Hãy kiểm tra cập nhật lại.';
+        });
+      }
       return;
     }
 
@@ -172,18 +238,30 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
     return PopScope(
       canPop: canDismiss,
       child: AlertDialog(
+        actionsOverflowButtonSpacing: 8,
         titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
         title: Row(
           children: [
             CircleAvatar(
-              backgroundColor: cs.primary.withOpacity(0.14),
-              child: Icon(Icons.system_update_rounded, color: cs.primary),
+              backgroundColor: _phase == _UpdatePhase.readyToInstall
+                  ? Colors.green.shade100
+                  : cs.primary.withOpacity(0.14),
+              child: Icon(
+                _phase == _UpdatePhase.readyToInstall
+                    ? Icons.download_done_rounded
+                    : Icons.system_update_rounded,
+                color: _phase == _UpdatePhase.readyToInstall
+                    ? Colors.green.shade800
+                    : cs.primary,
+              ),
             ),
             const SizedBox(width: 12),
-            const Expanded(
+            Expanded(
               child: Text(
-                'Có bản cập nhật mới!',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                _phase == _UpdatePhase.readyToInstall
+                    ? 'Bản cập nhật đã sẵn sàng!'
+                    : 'Có bản cập nhật mới!',
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
               ),
             ),
           ],
@@ -291,6 +369,40 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                   ],
                 ),
               ),
+
+              // Banner đã tải ngầm xong sẵn sàng cài ngay (0 giây chờ)
+              if (_phase == _UpdatePhase.readyToInstall) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.shade50,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.teal.shade300),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.bolt_rounded,
+                        size: 18,
+                        color: Colors.teal.shade800,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '✅ Bản v${_remote.version} đã tải ngầm xong — Bấm Cài ngay (0 giây chờ!)',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.teal.shade900,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
 
               // Thanh tiến trình khi đang tải
               if (_phase == _UpdatePhase.downloading) ...[
@@ -403,13 +515,41 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
         return [
           if (!_remote.forceUpdate)
             TextButton(
+              onPressed:
+                  _startingBgDownload ? null : () => Navigator.of(context).pop(),
+              child: const Text('Để sau'),
+            ),
+          if (Platform.isAndroid && _remote.apkUrl.isNotEmpty)
+            OutlinedButton.icon(
+              onPressed:
+                  _startingBgDownload ? null : _startSilentBackgroundDownload,
+              icon: _startingBgDownload
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.nightlight_round, size: 17),
+              label: const Text('🌙 Tải ngầm (tắt màn hình vẫn tải)'),
+            ),
+          FilledButton.icon(
+            onPressed: _startingBgDownload ? null : _startDownloadAndInstall,
+            icon: const Icon(Icons.download_rounded, size: 18),
+            label: const Text('Cập nhật ngay'),
+          ),
+        ];
+
+      case _UpdatePhase.readyToInstall:
+        return [
+          if (!_remote.forceUpdate)
+            TextButton(
               onPressed: () => Navigator.of(context).pop(),
               child: const Text('Để sau'),
             ),
           FilledButton.icon(
-            onPressed: _startDownloadAndInstall,
-            icon: const Icon(Icons.download_rounded, size: 18),
-            label: const Text('Cập nhật ngay'),
+            onPressed: _retryInstallDownloadedApk,
+            icon: const Icon(Icons.install_mobile_rounded, size: 18),
+            label: const Text('Cài ngay (0 giây chờ!)'),
           ),
         ];
 

@@ -56,6 +56,7 @@ function isLocalFallbackRoute(url?: string): boolean {
     url.includes('/sync/realtime-state') ||
     url.includes('/auth/verify-owner-password') ||
     url.includes('/auth/change-password') ||
+    url.includes('/admin/reset-data') ||
     url.includes('/cashbook') ||
     url.includes('/payroll') ||
     /\/orders\/[^/]+\/items/.test(url)

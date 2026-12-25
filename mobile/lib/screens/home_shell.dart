@@ -276,6 +276,34 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     if (_updateCheckedThisSession || !mounted) return;
     _updateCheckedThisSession = true;
     try {
+      // 1) Ưu tiên kiểm tra tệp APK đã được Android tải ngầm hoàn tất khi tắt màn hình
+      final preDownloaded =
+          await AppUpdaterService.instance.getPreDownloadedUpdate();
+      if (preDownloaded != null && mounted) {
+        final current =
+            await AppUpdaterService.instance.getCurrentVersionInfo();
+        if (preDownloaded.buildNumber > current.buildNumber && mounted) {
+          final readyResult = AppUpdateCheckResult(
+            currentVersion: current.version,
+            currentBuildNumber: current.buildNumber,
+            remote: AppUpdateInfo(
+              version: preDownloaded.version,
+              buildNumber: preDownloaded.buildNumber,
+              apkUrl: '',
+              notes: preDownloaded.notes,
+              publishedAt: '',
+            ),
+          );
+          await showUpdateDialog(
+            context,
+            readyResult,
+            preDownloadedApkPath: preDownloaded.path,
+          );
+          return;
+        }
+      }
+
+      // 2) Nếu chưa có tệp tải sẵn, kiểm tra version.json trực tuyến
       final result = await AppUpdaterService.instance.checkForUpdate();
       if (!mounted || !result.hasUpdate || result.remote == null) return;
       final remote = result.remote!;

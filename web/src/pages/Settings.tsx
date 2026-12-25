@@ -11,10 +11,13 @@ import {
   getNotificationPermission,
   pushPhoneAlert,
   requestBrowserNotificationPermission,
+  useHeadsUpStore,
 } from '../lib/notify';
-import { useAuth, useSettings } from '../store/auth';
+import { Store, useAuth, User, useSettings } from '../store/auth';
+import { useMoneySync, useNotifications } from '../store/notifications';
 import { announcePayment } from '../lib/speech';
 import { pendingCount, syncNow } from '../lib/offline';
+import Modal from '../components/Modal';
 import { printReceipt } from '../components/Receipt';
 import { toast } from '../components/Toast';
 
@@ -61,6 +64,11 @@ export default function Settings() {
   });
   const [showPw, setShowPw] = useState(false);
   const [pwError, setPwError] = useState('');
+
+  // Owner Factory Reset Modal
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetErr, setResetErr] = useState('');
 
   const [bankForm, setBankForm] = useState({
     id: DEFAULT_BANK_ACCOUNT.id,
@@ -127,6 +135,66 @@ export default function Settings() {
     e.preventDefault();
     setPwError('');
     changePasswordMut.mutate();
+  };
+
+  const resetDataMut = useMutation({
+    mutationFn: async (password: string) => {
+      if (!password.trim()) throw new Error('Vui lòng nhập mật khẩu riêng của Chủ sở hữu');
+      return (await api.post('/admin/reset-data', { password })).data as {
+        ok?: boolean;
+        message?: string;
+        user?: User;
+        stores?: Store[];
+      };
+    },
+    onSuccess: (data) => {
+      try {
+        localStorage.removeItem('mseller-notifications');
+        localStorage.removeItem('quanthit-notifications');
+      } catch {
+        /* ignore */
+      }
+      useNotifications.getState().clear();
+      useHeadsUpStore.getState().clearAll();
+      useMoneySync.getState().setSnapshot({
+        todayRevenue: 0,
+        todayCash: 0,
+        todayVietQr: 0,
+        todayCard: 0,
+        todayOrderCount: 0,
+        provisionalTotal: 0,
+        activeTableCount: 0,
+        pendingTakeawayCount: 0,
+        lastPaymentAmount: undefined,
+        lastPaymentMethod: undefined,
+        lastOrderCode: undefined,
+      });
+      if (data?.stores?.length) {
+        useAuth.getState().setStores(data.stores);
+      }
+      if (data?.user) {
+        useAuth.getState().setUser(data.user);
+      }
+      qc.clear();
+      qc.invalidateQueries();
+      setResetModalOpen(false);
+      setResetPassword('');
+      setResetErr('');
+      toast.success('🗑️ Đã xóa toàn bộ dữ liệu thành công — chỉ giữ lại tài khoản Chủ sở hữu!', {
+        skipNotif: true,
+      });
+    },
+    onError: (e) => {
+      const msg = errMsg(e);
+      setResetErr(msg);
+      toast.error(msg);
+    },
+  });
+
+  const handleResetDataSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setResetErr('');
+    resetDataMut.mutate(resetPassword);
   };
 
   const handleEnableBrowserNotif = async () => {
@@ -298,6 +366,34 @@ export default function Settings() {
               </button>
             </div>
           </form>
+
+          {/* 🗑️ Factory Reset (OWNER only) inside Security */}
+          <div className="rounded-xl border-2 border-red-200 bg-gradient-to-br from-red-50/70 via-white to-rose-50/40 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-red-700">
+                  🗑️ Xóa toàn bộ dữ liệu (Chỉ giữ Chủ sở hữu)
+                </h3>
+                <p className="text-xs text-slate-600">
+                  Xóa sạch toàn bộ dữ liệu mẫu &amp; vận hành: sản phẩm, tồn kho, sơ đồ bàn, đơn hàng, khách hàng, nhà cung cấp, phiếu nhập, khuyến mãi, ca làm việc, công nợ, sổ thu chi, bảng lương, hóa đơn điện tử, nhân viên &amp; thông báo.
+                </p>
+                <p className="text-[11px] font-medium text-emerald-700">
+                  ✓ Giữ nguyên: Tài khoản Chủ sở hữu, mật khẩu riêng &amp; tài khoản VietQR MB Bank (6522082003).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setResetPassword('');
+                  setResetErr('');
+                  setResetModalOpen(true);
+                }}
+                className="btn shrink-0 bg-red-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-red-700"
+              >
+                🗑️ Xóa toàn bộ dữ liệu
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -617,6 +713,52 @@ export default function Settings() {
           <div>Nhân viên: {user?.name || user?.phone || user?.email} ({user?.role})</div>
         </div>
       </div>
+
+      {/* Modal xác nhận Xóa toàn bộ dữ liệu (OWNER only) */}
+      <Modal
+        open={resetModalOpen}
+        onClose={() => !resetDataMut.isPending && setResetModalOpen(false)}
+        title="🗑️ Xóa toàn bộ dữ liệu (Chỉ giữ Chủ sở hữu)"
+        width="max-w-md"
+      >
+        <form onSubmit={handleResetDataSubmit} className="space-y-3">
+          <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+            <b>⚠️ Cảnh báo:</b> Thao tác này sẽ xóa vĩnh viễn toàn bộ đơn hàng, sản phẩm, bàn, tồn kho, nhân viên, khách hàng, sổ thu chi, bảng lương và thông báo. Chỉ giữ lại tài khoản <b>Chủ sở hữu</b>, mật khẩu riêng và tài khoản ngân hàng <b>MB Bank 6522082003</b>.
+          </div>
+          <div>
+            <label className="label">Mật khẩu riêng của Chủ sở hữu</label>
+            <input
+              type="password"
+              className="input font-mono"
+              required
+              autoFocus
+              placeholder="Nhập mật khẩu Chủ sở hữu để xác nhận..."
+              value={resetPassword}
+              onChange={(e) => setResetPassword(e.target.value)}
+            />
+          </div>
+          {resetErr && (
+            <div className="rounded-lg bg-red-50 p-2 text-xs font-medium text-red-600">{resetErr}</div>
+          )}
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              className="btn-outline"
+              disabled={resetDataMut.isPending}
+              onClick={() => setResetModalOpen(false)}
+            >
+              Huỷ
+            </button>
+            <button
+              type="submit"
+              className="btn bg-red-600 text-white hover:bg-red-700"
+              disabled={resetDataMut.isPending}
+            >
+              {resetDataMut.isPending ? 'Đang xóa dữ liệu...' : '🗑️ Xác nhận xóa toàn bộ'}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

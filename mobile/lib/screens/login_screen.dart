@@ -189,7 +189,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  'Dùng SĐT do Chủ quán tạo (Demo thu ngân: 0903333444 / 123456).',
+                  'Nhập SĐT và mật khẩu do Chủ sở hữu tạo trong mục Quản lý nhân viên.',
                   style: TextStyle(fontSize: 12.5, color: Colors.black54),
                 ),
                 const SizedBox(height: 12),
@@ -200,7 +200,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   textInputAction: TextInputAction.next,
                   decoration: const InputDecoration(
                     labelText: 'Số điện thoại nhân viên',
-                    hintText: '0903333444',
+                    hintText: 'VD: 0912345678',
                     prefixIcon: Icon(Icons.phone_android_outlined),
                     border: OutlineInputBorder(),
                   ),
@@ -379,7 +379,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       textInputAction: TextInputAction.next,
                       decoration: const InputDecoration(
                         labelText: 'Số điện thoại hoặc Email',
-                        hintText: 'VD: 0903333444 hoặc admin@demo.vn',
+                        hintText: 'VD: 0901234567 hoặc admin@demo.vn',
                         prefixIcon: Icon(Icons.person_outline),
                         border: OutlineInputBorder(),
                       ),

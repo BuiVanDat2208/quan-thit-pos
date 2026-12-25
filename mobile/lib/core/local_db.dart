@@ -7,6 +7,10 @@ import 'utils.dart';
 /// Cơ sở dữ liệu offline SQLite (sqflite) của Quan Thit POS:
 /// cache sản phẩm, bàn/phòng, khách hàng, hóa đơn điện tử & hàng đợi đồng bộ đơn hàng.
 class LocalDb {
+  LocalDb._();
+  static final LocalDb instance = LocalDb._();
+  factory LocalDb() => instance;
+
   Database? _db;
 
   Future<Database> get database async {
@@ -15,7 +19,7 @@ class LocalDb {
     final fullPath = p.join(dbPath, 'quan_thit_offline.db');
     _db = await openDatabase(
       fullPath,
-      version: 6,
+      version: 7,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE products (
@@ -94,6 +98,7 @@ class LocalDb {
         await _createV4Tables(db);
         await _createV5Tables(db);
         await _createV6Tables(db);
+        await _wipeAllDataKeepOwnerInDb(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -122,7 +127,9 @@ class LocalDb {
         }
         if (oldVersion < 6) {
           await _createV6Tables(db);
-          await _migrateToV6OutdoorGrillOnly(db);
+        }
+        if (oldVersion < 7) {
+          await _wipeAllDataKeepOwnerInDb(db);
         }
       },
     );
@@ -251,24 +258,14 @@ class LocalDb {
     );
   }
 
-  Future<void> _migrateToV6OutdoorGrillOnly(Database db) async {
-    // Dọn sạch bàn nhiều tầng / phòng VIP cũ & thực đơn Lẩu / Phòng VIP cũ
-    await db.delete('dining_tables');
-    await db.delete('products');
-
-    await _seedProductsInDb(db);
-    await _seedTablesInDb(db);
-    await _seedLocalUsersInDb(db);
-    await _seedCashbookInDb(db);
-    await _seedPayrollInDb(db);
-  }
-
-  Future<void> _seedLocalUsersInDb(Database db) async {
-    final count = Sqflite.firstIntValue(
-          await db.rawQuery('SELECT COUNT(*) FROM local_users'),
+  Future<void> _ensureOwnerOnlyInDb(Database db) async {
+    final ownerCount = Sqflite.firstIntValue(
+          await db.rawQuery(
+            "SELECT COUNT(*) FROM local_users WHERE role = 'OWNER'",
+          ),
         ) ??
         0;
-    if (count > 0) return;
+    if (ownerCount > 0) return;
 
     final nowIso = DateTime.now().toIso8601String();
     await db.insert(
@@ -283,22 +280,79 @@ class LocalDb {
         'active': 1,
         'createdAt': nowIso,
       },
-      conflictAlgorithm: ConflictAlgorithm.ignore,
+      conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  /// Xóa sạch toàn bộ dữ liệu ứng dụng (nhân viên, món ăn, bàn, khách hàng, đơn hàng,
+  /// thu chi, bảng lương, HĐĐT, thông báo) và CHỈ giữ lại duy nhất tài khoản Chủ sở hữu
+  /// (bảo toàn mật khẩu riêng, họ tên, SĐT, email hiện tại của Chủ sở hữu).
+  Future<void> _wipeAllDataKeepOwnerInDb(Database db) async {
+    final ownerRows = await db.query(
+      'local_users',
+      where: 'role = ?',
+      whereArgs: ['OWNER'],
+      limit: 1,
+    );
+
+    String? preservedPassword;
+    String? preservedName;
+    String? preservedPhone;
+    String? preservedEmail;
+    String? preservedCreatedAt;
+
+    if (ownerRows.isNotEmpty) {
+      final row = ownerRows.first;
+      final pw = row['password'] as String?;
+      if (pw != null && pw.isNotEmpty) preservedPassword = pw;
+      final nm = row['name'] as String?;
+      if (nm != null && nm.trim().isNotEmpty) preservedName = nm.trim();
+      final ph = row['phone'] as String?;
+      if (ph != null && ph.trim().isNotEmpty) preservedPhone = ph.trim();
+      final em = row['email'] as String?;
+      if (em != null && em.trim().isNotEmpty) preservedEmail = em.trim();
+      final ca = row['createdAt'] as String?;
+      if (ca != null && ca.trim().isNotEmpty) preservedCreatedAt = ca.trim();
+    }
+
+    await db.delete('local_users');
+    await db.delete('products');
+    await db.delete('dining_tables');
+    await db.delete('customers');
+    await db.delete('pending_orders');
+    await db.delete('pending_customers');
+    await db.delete('takeaway_orders');
+    await db.delete('cashbook_entries');
+    await db.delete('staff_payroll');
+    await db.delete('einvoices');
+    await db.delete('notifications');
+    await db.delete('sync_meta');
+
+    final nowIso = DateTime.now().toIso8601String();
     await db.insert(
       'local_users',
       {
-        'id': 'local-cashier-1',
-        'name': 'Lê Thu Ngân',
-        'phone': '0903333444',
-        'email': 'cashier@demo.vn',
-        'password': '123456',
-        'role': 'CASHIER',
+        'id': 'local-owner',
+        'name': preservedName ?? 'Bùi Văn Đạt (Chủ quán)',
+        'phone': preservedPhone ?? '0901234567',
+        'email': preservedEmail ?? 'admin@demo.vn',
+        'password': preservedPassword ?? '123456',
+        'role': 'OWNER',
         'active': 1,
-        'createdAt': nowIso,
+        'createdAt': preservedCreatedAt ?? nowIso,
       },
-      conflictAlgorithm: ConflictAlgorithm.ignore,
+      conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  /// Đặt lại toàn bộ dữ liệu về trắng, chỉ giữ tài khoản & mật khẩu Chủ sở hữu.
+  Future<void> resetAllDataKeepOwner() async {
+    final db = await database;
+    await _wipeAllDataKeepOwnerInDb(db);
+  }
+
+  Future<void> _seedLocalUsersInDb(Database db) async {
+    await _ensureOwnerOnlyInDb(db);
   }
 
   String _normalizePhone(String phone) =>
@@ -996,498 +1050,18 @@ class LocalDb {
     await db.delete('notifications');
   }
 
-  // ---------------- Demo seed for Quan Thit Grill POS (ONLY Món nướng + Đồ uống) ----------------
-  static const List<Product> quanThitSeedProducts = [
-    Product(
-      id: 'qt-sp-01',
-      sku: 'NR-BACHIBO',
-      barcode: '8936100000001',
-      name: 'Ba chỉ bò Mỹ nướng',
-      unit: 'Đĩa',
-      price: 155000,
-      cost: 82000,
-      stock: 90,
-      categoryName: 'Món nướng',
-    ),
-    Product(
-      id: 'qt-sp-02',
-      sku: 'NR-BACHIHEO',
-      barcode: '8936100000002',
-      name: 'Ba chỉ heo nướng',
-      unit: 'Đĩa',
-      price: 125000,
-      cost: 62000,
-      stock: 95,
-      categoryName: 'Món nướng',
-    ),
-    Product(
-      id: 'qt-sp-03',
-      sku: 'NR-NAMBO',
-      barcode: '8936100000003',
-      name: 'Nầm bò nướng bơ tỏi',
-      unit: 'Đĩa',
-      price: 135000,
-      cost: 68000,
-      stock: 75,
-      categoryName: 'Món nướng',
-    ),
-    Product(
-      id: 'qt-sp-04',
-      sku: 'NR-BOCUON',
-      barcode: '8936100000004',
-      name: 'Bò cuộn nấm kim châm',
-      unit: 'Đĩa',
-      price: 115000,
-      cost: 55000,
-      stock: 80,
-      categoryName: 'Món nướng',
-    ),
-    Product(
-      id: 'qt-sp-05',
-      sku: 'NR-SUONSUN',
-      barcode: '8936100000005',
-      name: 'Sườn sụn nướng mật ong',
-      unit: 'Đĩa',
-      price: 125000,
-      cost: 62000,
-      stock: 70,
-      categoryName: 'Món nướng',
-    ),
-    Product(
-      id: 'qt-sp-06',
-      sku: 'NR-THITDAI',
-      barcode: '8936100000006',
-      name: 'Thịt dải heo nướng',
-      unit: 'Đĩa',
-      price: 130000,
-      cost: 65000,
-      stock: 65,
-      categoryName: 'Món nướng',
-    ),
-    Product(
-      id: 'qt-sp-07',
-      sku: 'NR-LONGNON',
-      barcode: '8936100000007',
-      name: 'Lòng non nướng giòn',
-      unit: 'Đĩa',
-      price: 110000,
-      cost: 52000,
-      stock: 70,
-      categoryName: 'Món nướng',
-    ),
-    Product(
-      id: 'qt-sp-08',
-      sku: 'NR-BACHTUOC',
-      barcode: '8936100000008',
-      name: 'Bạch tuộc nướng sa tế',
-      unit: 'Đĩa',
-      price: 145000,
-      cost: 75000,
-      stock: 60,
-      categoryName: 'Món nướng',
-    ),
-    Product(
-      id: 'qt-sp-09',
-      sku: 'NR-COMBO2',
-      barcode: '8936100000009',
-      name: 'Combo nướng 2 người',
-      unit: 'Combo',
-      price: 299000,
-      cost: 155000,
-      stock: 50,
-      categoryName: 'Món nướng',
-    ),
-    Product(
-      id: 'qt-sp-10',
-      sku: 'NR-COMBO4',
-      barcode: '8936100000010',
-      name: 'Combo nướng 4 người',
-      unit: 'Combo',
-      price: 559000,
-      cost: 290000,
-      stock: 40,
-      categoryName: 'Món nướng',
-    ),
-    Product(
-      id: 'qt-sp-11',
-      sku: 'NR-BANHMI',
-      barcode: '8936100000011',
-      name: 'Bánh mì bơ nướng',
-      unit: 'Phần',
-      price: 20000,
-      cost: 6000,
-      stock: 150,
-      categoryName: 'Món nướng',
-    ),
-    Product(
-      id: 'qt-sp-12',
-      sku: 'NR-RAUCU',
-      barcode: '8936100000012',
-      name: 'Rau củ & Đậu bắp nướng',
-      unit: 'Đĩa',
-      price: 35000,
-      cost: 12000,
-      stock: 120,
-      categoryName: 'Món nướng',
-    ),
-    Product(
-      id: 'qt-sp-13',
-      sku: 'DU-TIGER',
-      barcode: '8934822212339',
-      name: 'Bia Tiger',
-      unit: 'Lon',
-      price: 25000,
-      cost: 16500,
-      stock: 240,
-      categoryName: 'Đồ uống',
-    ),
-    Product(
-      id: 'qt-sp-14',
-      sku: 'DU-HANOI',
-      barcode: '8934822212346',
-      name: 'Bia Hà Nội',
-      unit: 'Lon',
-      price: 20000,
-      cost: 13500,
-      stock: 240,
-      categoryName: 'Đồ uống',
-    ),
-    Product(
-      id: 'qt-sp-15',
-      sku: 'DU-COCA',
-      barcode: '8935049501541',
-      name: 'Coca-Cola',
-      unit: 'Lon',
-      price: 18000,
-      cost: 9000,
-      stock: 180,
-      categoryName: 'Đồ uống',
-    ),
-    Product(
-      id: 'qt-sp-16',
-      sku: 'DU-NUOCSUOI',
-      barcode: '8935001712018',
-      name: 'Nước suối',
-      unit: 'Chai',
-      price: 12000,
-      cost: 4500,
-      stock: 200,
-      categoryName: 'Đồ uống',
-    ),
-    Product(
-      id: 'qt-sp-17',
-      sku: 'DU-TRADA',
-      barcode: '8936100000017',
-      name: 'Trà đá',
-      unit: 'Ca',
-      price: 10000,
-      cost: 2000,
-      stock: 500,
-      trackStock: false,
-      categoryName: 'Đồ uống',
-    ),
-  ];
-
-  Future<void> _seedProductsInDb(Database db) async {
-    final batch = db.batch();
-    for (final item in quanThitSeedProducts) {
-      batch.insert(
-        'products',
-        {
-          'id': item.id,
-          'sku': item.sku,
-          'barcode': item.barcode,
-          'name': item.name,
-          'searchKey': searchKey(
-            '${item.name} ${item.sku ?? ''} ${item.barcode ?? ''} ${item.categoryName ?? ''}',
-          ),
-          'unit': item.unit,
-          'price': item.price,
-          'cost': item.cost,
-          'stock': item.stock,
-          'trackStock': item.trackStock ? 1 : 0,
-          'imageUrl': item.imageUrl,
-          'categoryId': item.categoryId,
-          'rawJson': jsonEncode(item.toJson()),
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
-    }
-    await batch.commit(noResult: true);
-  }
-
-  Future<void> _seedTablesInDb(Database db) async {
-    final now = DateTime.now();
-    final baChiBo = quanThitSeedProducts[0];
-    final namBo = quanThitSeedProducts[2];
-    final tiger = quanThitSeedProducts[12];
-
-    final tables = <DiningTable>[
-      for (int i = 1; i <= 15; i++)
-        if (i == 2)
-          DiningTable(
-            id: 'tbl-02',
-            name: 'Bàn 02',
-            area: outdoorAreaName,
-            status: 'OCCUPIED',
-            guestCount: 4,
-            isTimedRoom: false,
-            startedAt: now.subtract(const Duration(minutes: 25)),
-            items: [
-              TableOrderItem(
-                lineId: 'seed-l1',
-                product: baChiBo,
-                qty: 2,
-                modifiers: const [
-                  ItemModifier(name: 'Cay vừa'),
-                  ItemModifier(name: 'Thêm rau', extraPrice: 10000),
-                ],
-                sentToKitchen: true,
-              ),
-              TableOrderItem(
-                lineId: 'seed-l2',
-                product: namBo,
-                qty: 1,
-                sentToKitchen: true,
-              ),
-              TableOrderItem(
-                lineId: 'seed-l3',
-                product: tiger,
-                qty: 4,
-                modifiers: const [ItemModifier(name: 'Ít đá')],
-                sentToKitchen: true,
-              ),
-            ],
-            updatedAt: now,
-          )
-        else
-          DiningTable(
-            id: 'tbl-${i.toString().padLeft(2, '0')}',
-            name: 'Bàn ${i.toString().padLeft(2, '0')}',
-            area: outdoorAreaName,
-            status: 'EMPTY',
-            isTimedRoom: false,
-            updatedAt: now,
-          ),
-    ];
-
-    final batch = db.batch();
-    for (final t in tables) {
-      batch.insert(
-        'dining_tables',
-        t.toDbMap(),
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
-    }
-    await batch.commit(noResult: true);
-  }
-
-  Future<void> _seedCashbookInDb(Database db) async {
-    final count = Sqflite.firstIntValue(
-          await db.rawQuery('SELECT COUNT(*) FROM cashbook_entries'),
-        ) ??
-        0;
-    if (count > 0) return;
-
-    final now = DateTime.now();
-    final samples = <CashbookEntry>[
-      CashbookEntry(
-        id: 'cb-seed-01',
-        type: 'EXPENSE',
-        category: 'Mua thịt & nguyên liệu',
-        amount: 1850000,
-        method: 'CASH',
-        personId: 'local-owner',
-        personName: 'Bùi Văn Đạt (Chủ quán)',
-        note: 'Nhập 12kg ba chỉ bò Mỹ, nầm bò & sườn sụn sáng nay',
-        date: now.subtract(const Duration(hours: 4)),
-      ),
-      CashbookEntry(
-        id: 'cb-seed-02',
-        type: 'EXPENSE',
-        category: 'Mua than/gas/đá',
-        amount: 320000,
-        method: 'CASH',
-        personId: 'local-cashier-1',
-        personName: 'Lê Thu Ngân',
-        note: 'Mua 4 bao than hoa không khói & 3 túi đá viên',
-        date: now.subtract(const Duration(hours: 3)),
-      ),
-      CashbookEntry(
-        id: 'cb-seed-03',
-        type: 'EXPENSE',
-        category: 'Mua rau/gia vị',
-        amount: 245000,
-        method: 'TRANSFER',
-        personId: 'local-cashier-1',
-        personName: 'Lê Thu Ngân',
-        note: 'Rau sống, đậu bắp, nấm kim châm, bơ tỏi & sa tế',
-        date: now.subtract(const Duration(hours: 2)),
-      ),
-    ];
-
-    final batch = db.batch();
-    for (final entry in samples) {
-      batch.insert(
-        'cashbook_entries',
-        entry.toDbMap(),
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
-    }
-    await batch.commit(noResult: true);
-  }
-
-  Future<void> _seedPayrollInDb(Database db) async {
-    final count = Sqflite.firstIntValue(
-          await db.rawQuery('SELECT COUNT(*) FROM staff_payroll'),
-        ) ??
-        0;
-    if (count > 0) return;
-
-    final now = DateTime.now();
-    final monthStr =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}';
-    final users = await db.query('local_users');
-    final staffUsers = users
-        .where((u) => (u['role'] as String? ?? '').toUpperCase() != 'OWNER')
-        .toList();
-
-    final batch = db.batch();
-    for (final u in staffUsers) {
-      final uid = u['id'] as String? ?? '';
-      final name = u['name'] as String? ?? 'Nhân viên';
-      final phone = u['phone'] as String? ?? '';
-      final role = (u['role'] as String? ?? 'CASHIER').toUpperCase();
-      final baseRate = role == 'MANAGER' ? 350000 : 250000;
-      const double workUnits = 20.0;
-      const int bonus = 200000;
-      const int allowance = 300000;
-      const int advance = 500000;
-      final total = StaffPayroll.computeTotalSalary(
-        salaryType: 'THEO_CA',
-        baseRate: baseRate,
-        workUnits: workUnits,
-        bonus: bonus,
-        allowance: allowance,
-        advance: advance,
-      );
-      final record = StaffPayroll(
-        id: 'pay-$monthStr-$uid',
-        userId: uid,
-        staffName: name,
-        staffPhone: phone,
-        role: role,
-        month: monthStr,
-        salaryType: 'THEO_CA',
-        baseRate: baseRate,
-        workUnits: workUnits,
-        bonus: bonus,
-        allowance: allowance,
-        advance: advance,
-        penalty: 0,
-        totalSalary: total,
-        status: 'DRAFT',
-        note: 'Bảng lương mặc định tháng $monthStr',
-      );
-      batch.insert(
-        'staff_payroll',
-        record.toDbMap(),
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
-    }
-    await batch.commit(noResult: true);
-  }
-
+  // ---------------- Owner-only bootstrap (ZERO demo data) ----------------
   Future<void> seedTablesIfEmpty() async {
-    final db = await database;
-    final tableCount = Sqflite.firstIntValue(
-          await db.rawQuery('SELECT COUNT(*) FROM dining_tables'),
-        ) ??
-        0;
-    if (tableCount > 0) return;
-    await _seedTablesInDb(db);
+    // Không tạo bàn mẫu — Chủ quán tự tạo sơ đồ bàn thực tế.
   }
 
   Future<void> seedFinanceDemoIfEmpty() async {
-    final db = await database;
-    await _seedLocalUsersInDb(db);
-    await _seedCashbookInDb(db);
-    await _seedPayrollInDb(db);
+    // Chỉ đảm bảo tài khoản Chủ sở hữu tồn tại — không tạo thu chi / bảng lương mẫu.
+    await seedLocalUsersIfEmpty();
   }
 
   Future<void> seedDemoDataIfEmpty() async {
-    final db = await database;
-    final prodCount = Sqflite.firstIntValue(
-          await db.rawQuery('SELECT COUNT(*) FROM products'),
-        ) ??
-        0;
-    if (prodCount == 0) {
-      await _seedProductsInDb(db);
-    }
-
-    final custCount = Sqflite.firstIntValue(
-          await db.rawQuery('SELECT COUNT(*) FROM customers'),
-        ) ??
-        0;
-    if (custCount == 0) {
-      await upsertCustomers(const [
-        Customer(
-          id: 'qt-kh-01',
-          name: 'Nguyễn Văn An',
-          phone: '0901234567',
-          address: '123 Lê Lợi, Quận 1, TP.HCM',
-          points: 240,
-          debt: 0,
-        ),
-        Customer(
-          id: 'qt-kh-02',
-          name: 'Trần Thị Bích',
-          phone: '0912345678',
-          address: '45 Nguyễn Huệ, Quận 1, TP.HCM',
-          points: 135,
-          debt: 185000,
-        ),
-        Customer(
-          id: 'qt-kh-03',
-          name: 'Công ty TNHH Ánh Dương',
-          phone: '0988776655',
-          address: '88 Hai Bà Trưng, Hà Nội',
-          points: 520,
-          debt: 0,
-        ),
-      ]);
-    }
-
-    await seedTablesIfEmpty();
+    // Chỉ đảm bảo duy nhất tài khoản Chủ sở hữu tồn tại (KHÔNG tạo dữ liệu mẫu).
     await seedLocalUsersIfEmpty();
-    await seedFinanceDemoIfEmpty();
-
-    final einvCount = Sqflite.firstIntValue(
-          await db.rawQuery('SELECT COUNT(*) FROM einvoices'),
-        ) ??
-        0;
-    if (einvCount == 0) {
-      await upsertEInvoice(
-        EInvoiceRecord(
-          id: 'einv-seed-01',
-          invoiceNo: '00000101',
-          serial: '1C26TQT',
-          templateCode: '1/001',
-          orderId: 'seed-order-01',
-          orderCode: 'QT260001',
-          customerName: 'Công ty TNHH Ánh Dương',
-          customerTaxCode: '0108234567',
-          customerEmail: 'ketoan@anhduong.vn',
-          subtotal: 560000,
-          vatRate: 8,
-          vatAmount: 44800,
-          total: 604800,
-          provider: 'MOBIFONE',
-          status: 'SENT_TAX',
-          lookupCode: 'QT-CQT-89A4F2',
-          issuedAt: DateTime.now().subtract(const Duration(hours: 2)),
-        ),
-      );
-    }
   }
 }

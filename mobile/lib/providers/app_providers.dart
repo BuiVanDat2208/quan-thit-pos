@@ -246,12 +246,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
     if (userId != null && userId.isNotEmpty) {
       record = await db.getLocalUserById(userId);
     }
-    if (record == null) {
-      if (fallbackRole.toUpperCase() == 'OWNER') {
-        record = await db.getLocalOwner();
-      } else {
-        record = await db.findLocalUserByPhoneOrEmail('0903333444');
-      }
+    if (record == null && fallbackRole.toUpperCase() == 'OWNER') {
+      record = await db.getLocalOwner();
     }
     if (record == null || asInt(record['active']) == 0) {
       final cur = _ref.read(settingsProvider);

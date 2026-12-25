@@ -209,21 +209,21 @@ export default function Login() {
 
         {mode === 'login' && (
           <div className="space-y-1.5">
-            <div className="text-[11px] font-medium text-slate-500">Điền nhanh SĐT tài khoản Demo:</div>
+            <div className="text-[11px] font-medium text-slate-500">Điền nhanh tài khoản Chủ sở hữu:</div>
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 onClick={() => quickFill('0901234567')}
                 className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-900 transition hover:bg-amber-100"
               >
-                👑 Chủ (0901234567)
+                👑 SĐT (0901234567)
               </button>
               <button
                 type="button"
-                onClick={() => quickFill('0903333444')}
-                className="rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-900 transition hover:bg-emerald-100"
+                onClick={() => quickFill('admin@demo.vn')}
+                className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-900 transition hover:bg-amber-100"
               >
-                👤 NV (0903333444)
+                📧 admin@demo.vn
               </button>
             </div>
           </div>
@@ -251,7 +251,7 @@ export default function Login() {
           <input
             className="input"
             required
-            placeholder={mode === 'login' ? 'VD: 0903333444 hoặc admin@demo.vn' : 'VD: owner@quanthit.vn'}
+            placeholder={mode === 'login' ? 'VD: 0901234567 hoặc admin@demo.vn' : 'VD: owner@quanthit.vn'}
             value={f.identifier}
             onChange={set('identifier')}
             autoFocus
@@ -344,19 +344,8 @@ export default function Login() {
       >
         <form onSubmit={handleStaffOfflineSubmit} className="space-y-3">
           <p className="text-xs text-slate-600">
-            Nhập <b>Số điện thoại</b> và <b>Mật khẩu</b> do Chủ sở hữu cấp (hỗ trợ tất cả nhân viên vừa tạo mới).
+            Nhập <b>Số điện thoại</b> và <b>Mật khẩu</b> của tài khoản nhân viên do Chủ sở hữu tạo trong mục <b>Nhân viên</b>.
           </p>
-          <button
-            type="button"
-            onClick={() => {
-              setStaffPhone('0903333444');
-              setStaffPassword('123456');
-              setStaffErr('');
-            }}
-            className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-left text-xs font-medium text-emerald-800 transition hover:bg-emerald-100"
-          >
-            ⚡ Điền nhanh Thu ngân mẫu: <span className="font-mono font-bold">0903333444</span> / <span className="font-mono font-bold">123456</span>
-          </button>
           <div>
             <label className="label">Số điện thoại nhân viên</label>
             <input
@@ -364,7 +353,7 @@ export default function Login() {
               inputMode="tel"
               required
               autoFocus
-              placeholder="VD: 0903333444"
+              placeholder="Nhập SĐT nhân viên do Chủ quán tạo"
               value={staffPhone}
               onChange={(e) => setStaffPhone(e.target.value)}
             />

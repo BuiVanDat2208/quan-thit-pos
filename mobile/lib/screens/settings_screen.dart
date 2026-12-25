@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../core/app_updater_service.dart';
+import '../core/local_db.dart';
 import '../core/settings.dart';
 import '../core/system_notification_service.dart';
 import '../core/utils.dart';
@@ -10,7 +11,10 @@ import '../core/vietqr_local.dart';
 import '../models/einvoice.dart';
 import '../providers/app_providers.dart';
 import '../providers/einvoice_provider.dart';
+import '../providers/live_money_provider.dart';
 import '../providers/notification_provider.dart';
+import '../providers/pos_provider.dart';
+import '../providers/tables_provider.dart';
 import '../widgets/server_config_dialog.dart';
 import '../widgets/update_dialog.dart';
 import 'einvoice_screen.dart';
@@ -26,6 +30,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _scanning = false;
   bool _printerBusy = false;
   bool _checkingUpdate = false;
+  bool _bgAutoUpdate = true;
   AppVersionInfo? _appVersion;
   List<BluetoothInfo> _devices = [];
 
@@ -33,6 +38,37 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void initState() {
     super.initState();
     _loadAppVersion();
+    _loadBgAutoUpdate();
+  }
+
+  Future<void> _loadBgAutoUpdate() async {
+    try {
+      final enabled =
+          await AppUpdaterService.instance.getBackgroundAutoUpdate();
+      if (mounted) {
+        setState(() => _bgAutoUpdate = enabled);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _toggleBgAutoUpdate(bool value) async {
+    setState(() => _bgAutoUpdate = value);
+    try {
+      final saved =
+          await AppUpdaterService.instance.setBackgroundAutoUpdate(value);
+      if (mounted) {
+        setState(() => _bgAutoUpdate = saved);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              saved
+                  ? 'Đã bật tự động tải ngầm bản cập nhật khi tắt màn hình.'
+                  : 'Đã tắt tự động tải ngầm bản cập nhật.',
+            ),
+          ),
+        );
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadAppVersion() async {
@@ -50,6 +86,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     if (_checkingUpdate) return;
     setState(() => _checkingUpdate = true);
     try {
+      final preDownloaded =
+          await AppUpdaterService.instance.getPreDownloadedUpdate();
+      final currentInfo =
+          await AppUpdaterService.instance.getCurrentVersionInfo();
+      if (preDownloaded != null &&
+          preDownloaded.buildNumber > currentInfo.buildNumber &&
+          mounted) {
+        setState(() => _appVersion = currentInfo);
+        final readyResult = AppUpdateCheckResult(
+          currentVersion: currentInfo.version,
+          currentBuildNumber: currentInfo.buildNumber,
+          remote: AppUpdateInfo(
+            version: preDownloaded.version,
+            buildNumber: preDownloaded.buildNumber,
+            apkUrl: '',
+            notes: preDownloaded.notes,
+            publishedAt: '',
+          ),
+        );
+        await showUpdateDialog(
+          context,
+          readyResult,
+          preDownloadedApkPath: preDownloaded.path,
+        );
+        return;
+      }
+
       final result = await AppUpdaterService.instance.checkForUpdate();
       if (!mounted) return;
       setState(() {
@@ -78,6 +141,190 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       );
     } finally {
       if (mounted) setState(() => _checkingUpdate = false);
+    }
+  }
+
+  /// Hộp thoại xác nhận mật khẩu riêng Chủ sở hữu để xóa toàn bộ dữ liệu (chỉ giữ Chủ sở hữu).
+  Future<void> _showFactoryResetDialog() async {
+    final passCtrl = TextEditingController();
+    bool obscure = true;
+    bool busy = false;
+    String? errText;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Row(
+            children: [
+              Icon(Icons.delete_forever_rounded, color: Colors.red.shade700),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Xóa toàn bộ dữ liệu?',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade50,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.red.shade200),
+                  ),
+                  child: Text(
+                    'Thao tác này sẽ XÓA SẠCH toàn bộ món ăn, sơ đồ bàn, nhân viên, khách hàng, đơn hàng, thu chi, bảng lương, HĐĐT & thông báo.\n'
+                    'CHỈ GIỮ LẠI duy nhất tài khoản & mật khẩu Chủ sở hữu.',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: Colors.red.shade900,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: passCtrl,
+                  obscureText: obscure,
+                  autofocus: true,
+                  decoration: InputDecoration(
+                    labelText: 'Mật khẩu riêng Chủ sở hữu',
+                    prefixIcon: const Icon(Icons.vpn_key_outlined),
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        obscure ? Icons.visibility : Icons.visibility_off,
+                      ),
+                      onPressed: () => setDlg(() => obscure = !obscure),
+                    ),
+                  ),
+                ),
+                if (errText != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    errText!,
+                    style: TextStyle(
+                      color: Theme.of(ctx).colorScheme.error,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => Navigator.of(ctx).pop(false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.red.shade700,
+              ),
+              onPressed: busy
+                  ? null
+                  : () async {
+                      final password = passCtrl.text;
+                      if (password.isEmpty) {
+                        setDlg(
+                          () => errText = 'Vui lòng nhập mật khẩu riêng Chủ sở hữu',
+                        );
+                        return;
+                      }
+                      setDlg(() {
+                        busy = true;
+                        errText = null;
+                      });
+                      try {
+                        final settings = ref.read(settingsProvider);
+                        bool serverVerified = false;
+                        if (!settings.standaloneMode) {
+                          try {
+                            await ref.read(apiClientProvider).post(
+                              '/admin/reset-data',
+                              {'password': password},
+                            );
+                            serverVerified = true;
+                          } catch (e) {
+                            if (!isNetworkError(e)) {
+                              throw Exception(apiErrorMessage(e));
+                            }
+                          }
+                        }
+                        if (!serverVerified) {
+                          final validLocal = await LocalDb.instance
+                              .verifyOwnerPassword(password);
+                          if (!validLocal) {
+                            throw Exception(
+                              'Mật khẩu riêng Chủ sở hữu không đúng!',
+                            );
+                          }
+                        }
+
+                        await LocalDb.instance.resetAllDataKeepOwner();
+                        ref.read(posCartProvider.notifier).clear();
+                        await ref.read(productsProvider.notifier).load();
+                        await ref.read(customersProvider.notifier).load();
+                        await ref.read(tablesProvider.notifier).load();
+                        await ref.read(takeawayOrdersProvider.notifier).load();
+                        await ref
+                            .read(notificationProvider.notifier)
+                            .clearAll();
+                        await ref.read(liveMoneyProvider.notifier).refresh();
+                        await ref
+                            .read(einvoiceProvider.notifier)
+                            .loadRecords();
+                        await ref
+                            .read(syncProvider.notifier)
+                            .refreshPendingCount();
+
+                        if (ctx.mounted) Navigator.of(ctx).pop(true);
+                      } catch (e) {
+                        setDlg(() {
+                          busy = false;
+                          errText = e
+                              .toString()
+                              .replaceFirst(RegExp(r'^Exception:\s*'), '');
+                        });
+                      }
+                    },
+              child: busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Xác nhận xóa sạch'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    passCtrl.dispose();
+
+    if (confirmed == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: Colors.green,
+          duration: Duration(seconds: 4),
+          content: Text(
+            '✅ Đã xóa toàn bộ dữ liệu — Chỉ giữ lại tài khoản Chủ sở hữu!',
+          ),
+        ),
+      );
     }
   }
 
@@ -889,6 +1136,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ],
                 ),
               ),
+              SwitchListTile(
+                secondary: Icon(
+                  Icons.nightlight_round,
+                  color: _bgAutoUpdate ? cs.primary : null,
+                ),
+                title: const Text('Tự động tải ngầm khi tắt màn hình'),
+                subtitle: const Text(
+                  'Android tự tải ngầm kể cả khi tắt màn hình và chỉ cần 1 chạm xác nhận cài theo chính sách bảo mật của hệ điều hành.',
+                  style: TextStyle(fontSize: 12),
+                ),
+                value: _bgAutoUpdate,
+                onChanged: _toggleBgAutoUpdate,
+              ),
+              const Divider(height: 1),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
                 child: Column(
@@ -937,6 +1198,48 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
         ),
         const SizedBox(height: 10),
+
+        // 6c. Xóa toàn bộ dữ liệu (chỉ dành cho Chủ sở hữu)
+        if (auth.user?.isOwner == true) ...[
+          Card(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: Colors.red.shade300),
+            ),
+            color: Colors.red.shade50,
+            child: ListTile(
+              leading: CircleAvatar(
+                backgroundColor: Colors.red.shade700,
+                child: const Icon(
+                  Icons.delete_forever_rounded,
+                  color: Colors.white,
+                ),
+              ),
+              title: Text(
+                '🗑️ Xóa toàn bộ dữ liệu (Chỉ giữ Chủ sở hữu)',
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: Colors.red.shade900,
+                ),
+              ),
+              subtitle: Text(
+                'Xóa sạch món ăn, bàn, đơn hàng, nhân viên, thu chi & thông báo — giữ nguyên tài khoản Chủ sở hữu',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Colors.red.shade800,
+                ),
+              ),
+              trailing: FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.red.shade700,
+                ),
+                onPressed: _showFactoryResetDialog,
+                child: const Text('Xóa sạch'),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
 
         // 7. Tài khoản & Đăng xuất
         Card(

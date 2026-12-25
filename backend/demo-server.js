@@ -2,11 +2,11 @@
  * Quan Thit POS — Demo Server (Chạy thử đầy đủ tính năng không cần PostgreSQL/Redis/Docker)
  * Phục vụ đồng thời:
  *   - Web POS & Quản trị (từ ../web/dist) tại http://localhost:3000
- *   - REST API /api/v1/* (Quán nướng ngoài sân: 15 bàn Ngoài sân, Món nướng & Đồ uống,
- *     Chuyển/Gộp/Tách bàn, Topping/Modifiers, Gửi bếp, Sổ Thu Chi theo từng người,
- *     Tính lương từng nhân viên, Hóa đơn điện tử NĐ70, VietQR tĩnh & động)
+ *   - REST API /api/v1/* (Sơ đồ bàn, Thực đơn, Chuyển/Gộp/Tách bàn, Topping/Modifiers,
+ *     Gửi bếp, Sổ Thu Chi theo từng người, Tính lương từng nhân viên, Hóa đơn điện tử NĐ70,
+ *     VietQR tĩnh & động)
  *   - Socket.IO /realtime + VietQR EMVCo thật (MB Bank 6522082003 - BUI VAN DAT)
- *     + Tự động giả lập ngân hàng xác nhận sau 6 giây (phát Loa báo tiền & giải phóng bàn!)
+ *   - Khởi tạo sạch: chỉ có tài khoản Chủ sở hữu (OWNER), 1 cơ sở, 2 danh mục trống & MB Bank
  */
 const path = require('path');
 const http = require('http');
@@ -58,715 +58,66 @@ const VALID_EINVOICE_PROVIDERS = ['MOBIFONE', 'CYBER_LOTUS', 'XCYBER', 'VNPT', '
 
 const db = {
   tenant: {
-    id: 'tenant-quanthit',
-    name: 'Quán Thịt (Quan Thit)',
+    id: 'tenant-1',
     code: 'QUANTHIT',
-    phone: '0901234567',
-    address: '123 Nguyễn Trãi, Quận 1, TP. Hồ Chí Minh',
+    name: 'Quán Thịt',
   },
   stores: [
-    { id: 'store-1', code: 'QT01', name: 'Quan Thit - Cơ sở 1', address: '123 Nguyễn Trãi, Q.1, TP.HCM', phone: '0901234567', createdAt: nowIso() },
-    { id: 'store-2', code: 'QT02', name: 'Quan Thit - Cơ sở 2', address: '456 Võ Văn Tần, Q.3, TP.HCM', phone: '0907654321', createdAt: nowIso() },
+    { id: 'store-1', code: 'QT01', name: 'Quán Thịt', address: '', phone: '0901234567', createdAt: nowIso() },
   ],
   users: [
-    { id: 'user-1', email: 'admin@demo.vn', name: 'Bùi Văn Đạt (Chủ quán)', phone: '0901234567', password: '123456', role: 'OWNER', storeIds: ['store-1', 'store-2'], active: true },
-    { id: 'user-2', email: 'manager@demo.vn', name: 'Trần Thị Quản Lý', phone: '0902222333', password: '123456', role: 'MANAGER', storeIds: ['store-1', 'store-2'], active: true },
-    { id: 'user-3', email: 'cashier@demo.vn', name: 'Lê Thu Ngân', phone: '0903333444', password: '123456', role: 'CASHIER', storeIds: ['store-1'], active: true },
+    { id: 'user-1', email: 'admin@demo.vn', name: 'Bùi Văn Đạt (Chủ quán)', phone: '0901234567', password: '123456', role: 'OWNER', storeIds: ['store-1'], active: true },
   ],
   areas: [
-    { id: 'area-1', storeId: 'store-1', name: 'Ngoài sân', sortOrder: 1, createdAt: nowIso() },
+    { id: 'area-1', name: 'Ngoài sân' },
   ],
-  tables: Array.from({ length: 15 }, (_, idx) => {
-    const num = String(idx + 1).padStart(2, '0');
-    return {
-      id: `tbl-${num}`,
-      storeId: 'store-1',
-      name: `Bàn ${num}`,
-      areaId: 'area-1',
-      areaName: 'Ngoài sân',
-      area: 'Ngoài sân',
-      status: 'EMPTY',
-      activeOrderId: null,
-      openedAt: null,
-      isTimed: false,
-      isTimedRoom: false,
-      hourlyRate: 0,
-    };
-  }),
   categories: [
     { id: 'cat-1', name: 'Món nướng' },
     { id: 'cat-2', name: 'Đồ uống' },
   ],
-  products: [
-    {
-      id: 'p-1',
-      sku: 'QT001',
-      barcode: '8938501000011',
-      name: 'Ba chỉ bò Mỹ nướng',
-      unit: 'Đĩa',
-      price: 85000,
-      cost: 52000,
-      categoryId: 'cat-1',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [
-        { name: 'Ít cay', price: 0 },
-        { name: 'Cay vừa', price: 0 },
-        { name: 'Thêm bơ', price: 10000 },
-        { name: 'Thêm sốt me', price: 5000 },
-      ],
-    },
-    {
-      id: 'p-2',
-      sku: 'QT002',
-      barcode: '8938501000028',
-      name: 'Ba chỉ heo nướng',
-      unit: 'Đĩa',
-      price: 75000,
-      cost: 45000,
-      categoryId: 'cat-1',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [
-        { name: 'Ít cay', price: 0 },
-        { name: 'Cay vừa', price: 0 },
-        { name: 'Thêm rau cuốn', price: 10000 },
-      ],
-    },
-    {
-      id: 'p-3',
-      sku: 'QT003',
-      barcode: '8938501000035',
-      name: 'Nầm bò nướng bơ tỏi',
-      unit: 'Đĩa',
-      price: 95000,
-      cost: 58000,
-      categoryId: 'cat-1',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [
-        { name: 'Nhiều bơ', price: 0 },
-        { name: 'Ít tỏi', price: 0 },
-        { name: 'Cay vừa', price: 0 },
-      ],
-    },
-    {
-      id: 'p-4',
-      sku: 'QT004',
-      barcode: '8938501000042',
-      name: 'Bò cuộn nấm kim châm',
-      unit: 'Đĩa',
-      price: 90000,
-      cost: 55000,
-      categoryId: 'cat-1',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [
-        { name: 'Thêm phô mai', price: 20000 },
-        { name: 'Ít cay', price: 0 },
-      ],
-    },
-    {
-      id: 'p-5',
-      sku: 'QT005',
-      barcode: '8938501000059',
-      name: 'Sườn sụn nướng mật ong',
-      unit: 'Đĩa',
-      price: 85000,
-      cost: 52000,
-      categoryId: 'cat-1',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [],
-    },
-    {
-      id: 'p-6',
-      sku: 'QT006',
-      barcode: '8938501000066',
-      name: 'Thịt dải heo nướng',
-      unit: 'Đĩa',
-      price: 95000,
-      cost: 58000,
-      categoryId: 'cat-1',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [],
-    },
-    {
-      id: 'p-7',
-      sku: 'QT007',
-      barcode: '8938501000073',
-      name: 'Lòng non nướng giòn',
-      unit: 'Đĩa',
-      price: 80000,
-      cost: 48000,
-      categoryId: 'cat-1',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [],
-    },
-    {
-      id: 'p-8',
-      sku: 'QT008',
-      barcode: '8938501000080',
-      name: 'Bạch tuộc nướng sa tế',
-      unit: 'Đĩa',
-      price: 110000,
-      cost: 68000,
-      categoryId: 'cat-1',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [
-        { name: 'Ít cay', price: 0 },
-        { name: 'Cay nhiều', price: 0 },
-      ],
-    },
-    {
-      id: 'p-9',
-      sku: 'QT009',
-      barcode: '8938501000097',
-      name: 'Combo nướng 2 người',
-      unit: 'Set',
-      price: 249000,
-      cost: 150000,
-      categoryId: 'cat-1',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [],
-    },
-    {
-      id: 'p-10',
-      sku: 'QT010',
-      barcode: '8938501000103',
-      name: 'Combo nướng 4 người',
-      unit: 'Set',
-      price: 469000,
-      cost: 285000,
-      categoryId: 'cat-1',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [],
-    },
-    {
-      id: 'p-11',
-      sku: 'QT011',
-      barcode: '8938501000110',
-      name: 'Bánh mì bơ nướng',
-      unit: 'Cái',
-      price: 15000,
-      cost: 6000,
-      categoryId: 'cat-1',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [],
-    },
-    {
-      id: 'p-12',
-      sku: 'QT012',
-      barcode: '8938501000127',
-      name: 'Rau củ & Đậu bắp nướng',
-      unit: 'Đĩa',
-      price: 25000,
-      cost: 10000,
-      categoryId: 'cat-1',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [],
-    },
-    {
-      id: 'p-13',
-      sku: 'QT013',
-      barcode: '8935001712015',
-      name: 'Bia Tiger',
-      unit: 'Chai',
-      price: 25000,
-      cost: 17500,
-      categoryId: 'cat-2',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [],
-    },
-    {
-      id: 'p-14',
-      sku: 'QT014',
-      barcode: '8935001712022',
-      name: 'Bia Hà Nội',
-      unit: 'Chai',
-      price: 20000,
-      cost: 13500,
-      categoryId: 'cat-2',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [],
-    },
-    {
-      id: 'p-15',
-      sku: 'QT015',
-      barcode: '8934588012112',
-      name: 'Coca-Cola',
-      unit: 'Lon',
-      price: 15000,
-      cost: 9500,
-      categoryId: 'cat-2',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [],
-    },
-    {
-      id: 'p-16',
-      sku: 'QT016',
-      barcode: '8934588022227',
-      name: 'Nước suối',
-      unit: 'Chai',
-      price: 10000,
-      cost: 4500,
-      categoryId: 'cat-2',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [],
-    },
-    {
-      id: 'p-17',
-      sku: 'QT017',
-      barcode: '8938501000172',
-      name: 'Trà đá',
-      unit: 'Ly',
-      price: 5000,
-      cost: 1500,
-      categoryId: 'cat-2',
-      trackStock: true,
-      isTimed: false,
-      modifiers: [],
-    },
-  ],
-  inventory: [],
-  suppliers: [
-    { id: 'sup-1', name: 'Công ty Thực phẩm Tươi sống & Thịt nhập khẩu Việt', phone: '02838123456', email: 'sales@thucphamviet.vn', address: 'KCN Tân Bình, TP.HCM', debt: 2500000 },
-    { id: 'sup-2', name: 'Đại lý Bia & Nước giải khát Miền Nam', phone: '02839654321', email: 'order@ngkmn.vn', address: 'Quận 12, TP.HCM', debt: 0 },
-  ],
-  customers: [
-    { id: 'cus-1', name: 'Phạm Thị Lan (Khách VIP)', phone: '0912345678', address: 'Quận 1, TP.HCM', points: 250, debt: 0 },
-    { id: 'cus-2', name: 'Trần Hoàng Nam (Đặt tiệc)', phone: '0987654321', address: 'Quận 3, TP.HCM', points: 450, debt: 350000 },
-  ],
-  promotions: [
-    { id: 'promo-1', name: 'Giảm 10% hóa đơn từ 300k', code: 'GIAM10', type: 'PERCENT', value: 10, conditions: { percent: 10, minOrder: 300000 }, active: true, startAt: '2026-01-01T00:00:00.000Z', endAt: '2027-12-31T23:59:59.000Z' },
-    { id: 'promo-2', name: 'Giảm 50.000đ tiệc từ 500k', code: 'QUANTHIT50K', type: 'AMOUNT', value: 50000, conditions: { amount: 50000, minOrder: 500000 }, active: true, startAt: '2026-01-01T00:00:00.000Z', endAt: '2027-12-31T23:59:59.000Z' },
-  ],
   bankAccounts: [
-    { id: 'bank-1', bankBin: '970422', bankName: 'MB Bank', accountNo: '6522082003', accountName: 'BUI VAN DAT', provider: 'SEPAY', webhookSecret: 'demo-sepay-key', isDefault: true, active: true },
+    { id: 'bank-1', bankBin: '970422', bankName: 'MB Bank', accountNo: '6522082003', accountName: 'BUI VAN DAT', provider: 'SEPAY', webhookSecret: 'demo-sepay-key', active: true },
   ],
+  products: [],
+  inventory: [],
+  tables: [],
   orders: [],
-  notifications: [],
-  kitchenTickets: [],
   purchaseOrders: [],
-  shifts: [
-    { id: 'shift-1', storeId: 'store-1', userId: 'user-1', userName: 'Bùi Văn Đạt (Chủ Quán Thịt)', status: 'OPEN', openingCash: 2000000, expectedCash: 2450000, closingCash: null, openedAt: nowIso(), closedAt: null },
-  ],
-  debts: [
-    { id: 'debt-1', type: 'CUSTOMER', customerId: 'cus-2', customerName: 'Trần Hoàng Nam (Đặt tiệc)', amount: 350000, balance: 350000, note: 'Nợ tiệc công ty #QT1000', createdAt: nowIso() },
-  ],
+  suppliers: [],
+  customers: [],
+  promotions: [],
+  shifts: [],
+  debts: [],
+  cashbook: [],
+  payrolls: [],
+  einvoices: [],
+  kitchenTickets: [],
+  notifications: [],
   einvoiceConfig: {
     provider: 'MOBIFONE',
-    taxCode: '0109876543',
-    companyName: 'HỘ KINH DOANH QUÁN THỊT',
-    address: '123 Nguyễn Trãi, Quận 1, TP. Hồ Chí Minh',
+    taxCode: '',
+    companyName: 'Quán Thịt',
+    address: '',
     serial: '1C26TQT',
     templateCode: '1/001',
-    username: 'quanthit_hddt',
+    username: '',
     password: '',
     autoIssue: false,
-    connected: true,
+    connected: false,
     digitalSignature: {
-      provider: 'VNPT-CA / HSM Cloud',
-      serialNumber: '54010126QT8899',
-      validTo: '2028-12-31',
-      status: 'ACTIVE',
+      provider: '',
+      serialNumber: '',
+      validTo: '',
+      status: 'INACTIVE',
     },
     updatedAt: nowIso(),
   },
-  einvoices: [],
-  cashbook: [
-    {
-      id: 'cb-1',
-      storeId: 'store-1',
-      type: 'EXPENSE',
-      category: 'Mua thịt & nguyên liệu',
-      amount: 1850000,
-      method: 'CASH',
-      personId: 'user-1',
-      personName: 'Bùi Văn Đạt (Chủ quán)',
-      note: 'Mua 12kg ba chỉ bò + 6kg nầm bò chợ sáng',
-      date: nowIso().slice(0, 10),
-      createdById: 'user-1',
-      createdByName: 'Bùi Văn Đạt (Chủ quán)',
-      createdAt: nowIso(),
-    },
-    {
-      id: 'cb-2',
-      storeId: 'store-1',
-      type: 'EXPENSE',
-      category: 'Mua than / gas / đá',
-      amount: 240000,
-      method: 'CASH',
-      personId: 'user-3',
-      personName: 'Lê Thu Ngân',
-      note: 'Mua 3 bao than hoa + 2 túi đá bi',
-      date: nowIso().slice(0, 10),
-      createdById: 'user-3',
-      createdByName: 'Lê Thu Ngân',
-      createdAt: nowIso(),
-    },
-    {
-      id: 'cb-3',
-      storeId: 'store-1',
-      type: 'EXPENSE',
-      category: 'Mua rau / gia vị',
-      amount: 185000,
-      method: 'VIETQR',
-      personId: 'user-2',
-      personName: 'Trần Thị Quản Lý',
-      note: 'Mua xà lách, kim chi, đậu bắp, bơ',
-      date: nowIso().slice(0, 10),
-      createdById: 'user-2',
-      createdByName: 'Trần Thị Quản Lý',
-      createdAt: nowIso(),
-    },
-  ],
-  payrolls: [
-    {
-      id: 'pay-2026-12-user-1',
-      storeId: 'store-1',
-      userId: 'user-1',
-      staffName: 'Bùi Văn Đạt (Chủ quán)',
-      staffPhone: '0901234567',
-      role: 'OWNER',
-      month: '2026-12',
-      salaryType: 'CO_DINH',
-      baseRate: 15000000,
-      workUnits: 26,
-      bonus: 0,
-      allowance: 0,
-      advance: 0,
-      penalty: 0,
-      totalSalary: 15000000,
-      status: 'DRAFT',
-      paidAt: null,
-      paidMethod: null,
-      cashbookId: null,
-      note: 'Lương cố định chủ quán',
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    },
-    {
-      id: 'pay-2026-12-user-2',
-      storeId: 'store-1',
-      userId: 'user-2',
-      staffName: 'Trần Thị Quản Lý',
-      staffPhone: '0902222333',
-      role: 'MANAGER',
-      month: '2026-12',
-      salaryType: 'CO_DINH',
-      baseRate: 9000000,
-      workUnits: 26,
-      bonus: 0,
-      allowance: 500000,
-      advance: 0,
-      penalty: 0,
-      totalSalary: 9500000,
-      status: 'DRAFT',
-      paidAt: null,
-      paidMethod: null,
-      cashbookId: null,
-      note: 'Quản lý ca tối ngoài sân',
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    },
-    {
-      id: 'pay-2026-12-user-3',
-      storeId: 'store-1',
-      userId: 'user-3',
-      staffName: 'Lê Thu Ngân',
-      staffPhone: '0903333444',
-      role: 'CASHIER',
-      month: '2026-12',
-      salaryType: 'THEO_CA',
-      baseRate: 250000,
-      workUnits: 24,
-      bonus: 300000,
-      allowance: 0,
-      advance: 500000,
-      penalty: 0,
-      totalSalary: 5800000,
-      status: 'DRAFT',
-      paidAt: null,
-      paidMethod: null,
-      cashbookId: null,
-      note: 'Thu ngân + phục vụ bàn (250k/ca)',
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    },
-  ],
 };
 
-// Khởi tạo tồn kho cho 2 cơ sở
-for (const store of db.stores) {
-  for (const p of db.products) {
-    db.inventory.push({
-      id: `inv-${store.id}-${p.id}`,
-      storeId: store.id,
-      productId: p.id,
-      product: p,
-      qty: p.trackStock === false ? 999 : (store.id === 'store-1' ? 80 : 50),
-    });
-  }
-}
-
-// Tạo sẵn 2 bàn Ngoài sân đang phục vụ (Bàn 02, Bàn 05) + 1 đơn Mang về (#MV01) + 2 đơn món nướng đã thanh toán + 1 HĐĐT NĐ70 mẫu
-const table02OpenedAt = new Date(Date.now() - 25 * 60 * 1000).toISOString();
-const table05OpenedAt = new Date(Date.now() - 12 * 60 * 1000).toISOString();
-
-db.orders.push(
-  {
-    id: 'ord-demo-table-02',
-    code: 'QT1004',
-    storeId: 'store-1',
-    orderType: 'DINE_IN',
-    takeawayCode: null,
-    tableId: 'tbl-02',
-    tableName: 'Bàn 02',
-    areaName: 'Ngoài sân',
-    createdById: 'user-3',
-    createdByName: 'Lê Thu Ngân',
-    createdByRole: 'CASHIER',
-    customerId: null,
-    customer: null,
-    status: 'PENDING_PAYMENT',
-    subtotal: 390000,
-    discount: 0,
-    total: 390000,
-    paid: 0,
-    debt: 390000,
-    note: 'Nướng vừa chín tới, thêm rau cuốn',
-    items: [
-      { id: 'oi-t2-1', productId: 'p-1', productName: 'Ba chỉ bò Mỹ nướng', unit: 'Đĩa', qty: 2, price: 85000, discount: 0, total: 170000, modifiers: [{ name: 'Cay vừa', price: 0 }], kitchenStatus: 'SENT' },
-      { id: 'oi-t2-2', productId: 'p-3', productName: 'Nầm bò nướng bơ tỏi', unit: 'Đĩa', qty: 1, price: 95000, discount: 0, total: 95000, modifiers: [{ name: 'Nhiều bơ', price: 0 }], kitchenStatus: 'SENT' },
-      { id: 'oi-t2-3', productId: 'p-12', productName: 'Rau củ & Đậu bắp nướng', unit: 'Đĩa', qty: 1, price: 25000, discount: 0, total: 25000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-t2-4', productId: 'p-13', productName: 'Bia Tiger', unit: 'Chai', qty: 4, price: 25000, discount: 0, total: 100000, modifiers: [], kitchenStatus: 'SENT' },
-    ],
-    payments: [],
-    createdAt: table02OpenedAt,
-  },
-  {
-    id: 'ord-demo-table-05',
-    code: 'QT1005',
-    storeId: 'store-1',
-    orderType: 'DINE_IN',
-    takeawayCode: null,
-    tableId: 'tbl-05',
-    tableName: 'Bàn 05',
-    areaName: 'Ngoài sân',
-    createdById: 'user-2',
-    createdByName: 'Trần Thị Quản Lý',
-    createdByRole: 'MANAGER',
-    customerId: null,
-    customer: null,
-    status: 'PENDING_PAYMENT',
-    subtotal: 399000,
-    discount: 0,
-    total: 399000,
-    paid: 0,
-    debt: 399000,
-    note: 'Nhóm 3 khách ngoài sân',
-    items: [
-      { id: 'oi-t5-1', productId: 'p-9', productName: 'Combo nướng 2 người', unit: 'Set', qty: 1, price: 249000, discount: 0, total: 249000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-t5-2', productId: 'p-8', productName: 'Bạch tuộc nướng sa tế', unit: 'Đĩa', qty: 1, price: 110000, discount: 0, total: 110000, modifiers: [{ name: 'Ít cay', price: 0 }], kitchenStatus: 'SENT' },
-      { id: 'oi-t5-3', productId: 'p-15', productName: 'Coca-Cola', unit: 'Lon', qty: 2, price: 15000, discount: 0, total: 30000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-t5-4', productId: 'p-17', productName: 'Trà đá', unit: 'Ly', qty: 2, price: 5000, discount: 0, total: 10000, modifiers: [], kitchenStatus: 'SENT' },
-    ],
-    payments: [],
-    createdAt: table05OpenedAt,
-  },
-  {
-    id: 'ord-demo-takeaway-1',
-    code: 'QT1003',
-    storeId: 'store-1',
-    orderType: 'TAKEAWAY',
-    takeawayCode: 'MV01',
-    tableId: null,
-    tableName: 'Mang về',
-    areaName: 'Mang về',
-    recipientName: 'Anh Hùng',
-    recipientPhone: '0918888999',
-    pickupTime: '15 phút nữa',
-    deliveryAddress: '',
-    packagingNote: 'Đóng hộp riêng nước chấm, thêm rau cuốn',
-    createdById: 'user-3',
-    createdByName: 'Lê Thu Ngân',
-    createdByRole: 'CASHIER',
-    customerId: null,
-    customer: null,
-    status: 'PENDING_PAYMENT',
-    subtotal: 279000,
-    discount: 0,
-    total: 279000,
-    paid: 0,
-    debt: 279000,
-    note: 'Đang chuẩn bị mang về',
-    items: [
-      { id: 'oi-mv-1', productId: 'p-9', productName: 'Combo nướng 2 người', unit: 'Set', qty: 1, price: 249000, discount: 0, total: 249000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-mv-2', productId: 'p-11', productName: 'Bánh mì bơ nướng', unit: 'Cái', qty: 2, price: 15000, discount: 0, total: 30000, modifiers: [], kitchenStatus: 'SENT' },
-    ],
-    payments: [],
-    createdAt: nowIso(),
-  },
-  {
-    id: 'ord-demo-1',
-    code: 'QT1001',
-    storeId: 'store-1',
-    orderType: 'DINE_IN',
-    takeawayCode: null,
-    tableId: null,
-    tableName: 'Bàn 01',
-    areaName: 'Ngoài sân',
-    customerId: 'cus-1',
-    customer: db.customers[0],
-    status: 'PAID',
-    subtotal: 445000,
-    discount: 0,
-    total: 445000,
-    paid: 445000,
-    debt: 0,
-    items: [
-      { id: 'oi-1', productId: 'p-1', productName: 'Ba chỉ bò Mỹ nướng', unit: 'Đĩa', qty: 2, price: 85000, discount: 0, total: 170000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-2', productId: 'p-5', productName: 'Sườn sụn nướng mật ong', unit: 'Đĩa', qty: 1, price: 85000, discount: 0, total: 85000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-3', productId: 'p-4', productName: 'Bò cuộn nấm kim châm', unit: 'Đĩa', qty: 1, price: 90000, discount: 0, total: 90000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-4', productId: 'p-13', productName: 'Bia Tiger', unit: 'Chai', qty: 4, price: 25000, discount: 0, total: 100000, modifiers: [], kitchenStatus: 'SENT' },
-    ],
-    payments: [{ id: 'pay-1', method: 'CASH', amount: 445000, status: 'SUCCESS', createdAt: nowIso() }],
-    einvoiceId: 'einv-demo-1',
-    einvoiceCode: 'M1-26-00001',
-    createdAt: nowIso(),
-  },
-  {
-    id: 'ord-demo-2',
-    code: 'QT1002',
-    storeId: 'store-1',
-    orderType: 'DINE_IN',
-    takeawayCode: null,
-    tableId: null,
-    tableName: 'Bàn 03',
-    areaName: 'Ngoài sân',
-    customerId: null,
-    customer: null,
-    status: 'PAID',
-    subtotal: 644000,
-    discount: 64400,
-    total: 579600,
-    paid: 579600,
-    debt: 0,
-    items: [
-      { id: 'oi-5', productId: 'p-10', productName: 'Combo nướng 4 người', unit: 'Set', qty: 1, price: 469000, discount: 0, total: 469000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-6', productId: 'p-6', productName: 'Thịt dải heo nướng', unit: 'Đĩa', qty: 1, price: 95000, discount: 0, total: 95000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-7', productId: 'p-14', productName: 'Bia Hà Nội', unit: 'Chai', qty: 4, price: 20000, discount: 0, total: 80000, modifiers: [], kitchenStatus: 'SENT' },
-    ],
-    payments: [{ id: 'pay-2', method: 'VIETQR', amount: 579600, status: 'SUCCESS', createdAt: nowIso() }],
-    createdAt: nowIso(),
-  },
-);
-
-// Đánh dấu Bàn 02 và Bàn 05 đang có khách (Ngoài sân)
-const demoTable02 = db.tables.find((t) => t.id === 'tbl-02');
-if (demoTable02) {
-  demoTable02.status = 'OCCUPIED';
-  demoTable02.activeOrderId = 'ord-demo-table-02';
-  demoTable02.openedAt = table02OpenedAt;
-}
-const demoTable05 = db.tables.find((t) => t.id === 'tbl-05');
-if (demoTable05) {
-  demoTable05.status = 'OCCUPIED';
-  demoTable05.activeOrderId = 'ord-demo-table-05';
-  demoTable05.openedAt = table05OpenedAt;
-}
-
-db.notifications.push(
-  {
-    id: 'notif-demo-1',
-    storeId: 'store-1',
-    type: 'TAKEAWAY_CREATED',
-    title: 'Quan Thit • Đơn 🛍️ Mang về #MV01',
-    message: 'Lê Thu Ngân tạo đơn 🛍️ Mang về #MV01 (Anh Hùng - 0918888999) • #QT1003 — 279.000đ',
-    amount: 279000,
-    orderId: 'ord-demo-takeaway-1',
-    orderCode: 'QT1003',
-    tableName: 'Mang về #MV01',
-    orderType: 'TAKEAWAY',
-    actorName: 'Lê Thu Ngân',
-    actorRole: 'CASHIER',
-    createdAt: nowIso(),
-  },
-  {
-    id: 'notif-demo-2',
-    storeId: 'store-1',
-    type: 'VIETQR_CONFIRMED',
-    title: 'Quan Thit • Thanh toán VietQR (🍽️ Bàn 03)',
-    message: 'Nhận chuyển khoản VietQR MB Bank 579.600đ • 🍽️ Bàn 03 (#QT1002)',
-    amount: 579600,
-    orderId: 'ord-demo-2',
-    orderCode: 'QT1002',
-    tableName: 'Bàn 03',
-    orderType: 'DINE_IN',
-    actorName: 'VietQR MB Bank',
-    actorRole: 'SYSTEM',
-    createdAt: nowIso(),
-  },
-  {
-    id: 'notif-demo-3',
-    storeId: 'store-1',
-    type: 'PAYMENT_RECEIVED',
-    title: 'Quan Thit • Thanh toán Tiền mặt (🍽️ Bàn 01)',
-    message: 'Bùi Văn Đạt (Chủ quán) vừa thanh toán 445.000đ (Tiền mặt) • 🍽️ Bàn 01 (#QT1001)',
-    amount: 445000,
-    orderId: 'ord-demo-1',
-    orderCode: 'QT1001',
-    tableName: 'Bàn 01',
-    orderType: 'DINE_IN',
-    actorName: 'Bùi Văn Đạt (Chủ quán)',
-    actorRole: 'OWNER',
-    createdAt: nowIso(),
-  },
-);
-
-db.einvoices.push({
-  id: 'einv-demo-1',
-  orderId: 'ord-demo-1',
-  orderCode: 'QT1001',
-  storeId: 'store-1',
-  provider: 'MOBIFONE',
-  taxCode: '0109876543',
-  serial: '1C26TQT',
-  templateCode: '1/001',
-  invoiceNo: '0000001',
-  cqtCode: 'M1-26-00001',
-  lookupCode: 'QT8A4F2C10',
-  status: 'ISSUED',
-  buyerName: 'Phạm Thị Lan (Khách VIP)',
-  buyerTaxCode: '',
-  buyerEmail: 'lan.pham@demo.vn',
-  buyerAddress: 'Quận 1, TP.HCM',
-  subtotal: 445000,
-  discount: 0,
-  vatRate: 8,
-  vatAmount: Math.round(445000 * 8 / 108),
-  total: 445000,
-  signedBy: 'HỘ KINH DOANH QUÁN THỊT',
-  signedAt: nowIso(),
-  issuedAt: nowIso(),
-});
-
-let orderSeq = 1006;
-let takeawaySeq = 2;
+let orderSeq = 1001;
+let takeawaySeq = 1;
 let kitchenSeq = 1;
-let einvoiceSeq = 2;
+let einvoiceSeq = 1;
 
 // ======================== HELPER FUNCTIONS ========================
 function paged(arr, req) {
@@ -2782,12 +2133,12 @@ function defaultPayrollConfigForUser(user, month) {
     };
   }
   if (user.role === 'OWNER') {
-    return { salaryType: 'CO_DINH', baseRate: 15000000, workUnits: 26, bonus: 0, allowance: 0, advance: 0, penalty: 0, note: 'Lương cố định chủ quán' };
+    return { salaryType: 'CO_DINH', baseRate: 0, workUnits: 0, bonus: 0, allowance: 0, advance: 0, penalty: 0, note: '' };
   }
   if (user.role === 'MANAGER') {
-    return { salaryType: 'CO_DINH', baseRate: 9000000, workUnits: 26, bonus: 0, allowance: 500000, advance: 0, penalty: 0, note: 'Quản lý ca tối ngoài sân' };
+    return { salaryType: 'CO_DINH', baseRate: 0, workUnits: 0, bonus: 0, allowance: 0, advance: 0, penalty: 0, note: '' };
   }
-  return { salaryType: 'THEO_CA', baseRate: 250000, workUnits: 0, bonus: 0, allowance: 0, advance: 0, penalty: 0, note: `Bảng lương tháng ${month}` };
+  return { salaryType: 'THEO_CA', baseRate: 0, workUnits: 0, bonus: 0, allowance: 0, advance: 0, penalty: 0, note: '' };
 }
 
 function ensurePayrollEntriesForMonth(month, storeId = 'store-1') {
@@ -3094,17 +2445,108 @@ api.get('/reports/summary', (req, res) => {
   });
 });
 
-api.get('/reports/sales-by-day', (_req, res) => {
-  const today = new Date().toISOString().slice(0, 10);
-  const todayRev = db.orders.filter((o) => o.status === 'PAID').reduce((s, o) => s + o.total, 0);
-  res.json([
-    { date: '2026-12-20', revenue: 6850000, orders: 18 },
-    { date: '2026-12-21', revenue: 8420000, orders: 22 },
-    { date: '2026-12-22', revenue: 7150000, orders: 19 },
-    { date: '2026-12-23', revenue: 9890000, orders: 26 },
-    { date: '2026-12-24', revenue: 12640000, orders: 34 },
-    { date: today, revenue: todayRev, orders: db.orders.filter((o) => o.status === 'PAID').length },
-  ]);
+api.get('/reports/sales-by-day', (req, res) => {
+  const storeId = getStoreId(req);
+  const days = Math.max(1, Math.min(90, Number(req.query.days || 7)));
+  const dayMap = new Map();
+  const now = new Date();
+
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    dayMap.set(d, { date: d, revenue: 0, orders: 0 });
+  }
+
+  for (const o of db.orders) {
+    if (o.status !== 'PAID') continue;
+    if (storeId && o.storeId && o.storeId !== storeId) continue;
+    const dateKey = String(o.createdAt || nowIso()).slice(0, 10);
+    const cur = dayMap.get(dateKey) || { date: dateKey, revenue: 0, orders: 0 };
+    cur.revenue += Number(o.total || 0);
+    cur.orders += 1;
+    dayMap.set(dateKey, cur);
+  }
+
+  const result = [...dayMap.values()].sort((a, b) => a.date.localeCompare(b.date));
+  res.json(result);
+});
+
+// ======================== ADMIN RESET DATA ========================
+api.post('/admin/reset-data', (req, res) => {
+  const owner = db.users.find((u) => u.id === 'user-1') || db.users.find((u) => u.role === 'OWNER');
+  const password = String(req.body?.password ?? '');
+
+  if (!owner || !password || String(owner.password || '') !== password) {
+    return res.status(401).json({
+      statusCode: 401,
+      message: 'Mật khẩu chủ sở hữu không đúng',
+    });
+  }
+
+  const keptOwner = {
+    id: owner.id || 'user-1',
+    email: owner.email || 'admin@demo.vn',
+    name: owner.name || 'Bùi Văn Đạt (Chủ quán)',
+    phone: owner.phone || '0901234567',
+    password: owner.password,
+    role: 'OWNER',
+    storeIds: ['store-1'],
+    active: true,
+  };
+
+  db.tenant = { id: 'tenant-1', code: 'QUANTHIT', name: 'Quán Thịt' };
+  db.stores = [
+    { id: 'store-1', code: 'QT01', name: 'Quán Thịt', address: '', phone: '0901234567', createdAt: nowIso() },
+  ];
+  db.users = [keptOwner];
+  db.areas = [{ id: 'area-1', name: 'Ngoài sân' }];
+  db.categories = [
+    { id: 'cat-1', name: 'Món nướng' },
+    { id: 'cat-2', name: 'Đồ uống' },
+  ];
+  db.bankAccounts = [
+    {
+      id: 'bank-1',
+      bankBin: '970422',
+      bankName: 'MB Bank',
+      accountNo: '6522082003',
+      accountName: 'BUI VAN DAT',
+      provider: 'SEPAY',
+      webhookSecret: 'demo-sepay-key',
+      active: true,
+    },
+  ];
+  db.products = [];
+  db.inventory = [];
+  db.tables = [];
+  db.orders = [];
+  db.purchaseOrders = [];
+  db.suppliers = [];
+  db.customers = [];
+  db.promotions = [];
+  db.shifts = [];
+  db.debts = [];
+  db.cashbook = [];
+  db.payrolls = [];
+  db.einvoices = [];
+  db.kitchenTickets = [];
+  db.notifications = [];
+
+  orderSeq = 1001;
+  takeawaySeq = 1;
+  kitchenSeq = 1;
+  einvoiceSeq = 1;
+
+  const storeId = getStoreId(req);
+  const money = computeLiveMoneySummary('store-1');
+  realtime.to('store:store-1').emit('sync.money', money);
+  if (storeId && storeId !== 'store-1') {
+    realtime.to(`store:${storeId}`).emit('sync.money', money);
+  }
+
+  res.json({
+    ok: true,
+    message: 'Đã xóa toàn bộ dữ liệu, chỉ giữ lại Chủ sở hữu',
+  });
 });
 
 api.get('/reports/top-products', (_req, res) => {
@@ -3351,14 +2793,12 @@ app.get('*', (_req, res) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n=============================================================`);
-  console.log(`  Quan Thit POS DEMO đang chạy!`);
+  console.log(`  Quan Thit POS Server đang chạy!`);
   console.log(`  Web POS (PC & Mobile): http://localhost:${PORT}`);
-  console.log(`  Tài khoản đăng nhập:   admin@demo.vn / 123456`);
+  console.log(`  Tài khoản Chủ quán:    admin@demo.vn / 0901234567 / 123456`);
   console.log(`  VietQR MB Bank:        6522082003 (BUI VAN DAT)`);
-  console.log(`  Sơ đồ bàn:             15 bàn (Ngoài sân — Bàn 01 → Bàn 15)`);
-  console.log(`  Thực đơn:              Món nướng & Đồ uống (17 món)`);
+  console.log(`  Dữ liệu khởi tạo:      Trống sạch (chỉ giữ Chủ sở hữu & 2 danh mục)`);
   console.log(`  Sổ Thu Chi & Lương:    /api/v1/cashbook & /api/v1/payroll`);
   console.log(`  Hóa đơn điện tử NĐ70:  MobiFone / CyberLotus / XCyber / VNPT / Viettel`);
-  console.log(`  VietQR Demo:           Tự động xác nhận, phát loa & trống bàn sau 6s!`);
   console.log(`=============================================================\n`);
 });

@@ -88,6 +88,21 @@ class AppUpdateCheckResult {
       remote != null && remote!.buildNumber > currentBuildNumber;
 }
 
+/// Thông tin tệp APK đã được Android tải ngầm hoàn tất sẵn trên máy.
+class PreDownloadedUpdate {
+  final String version;
+  final int buildNumber;
+  final String path;
+  final String notes;
+
+  const PreDownloadedUpdate({
+    required this.version,
+    required this.buildNumber,
+    required this.path,
+    required this.notes,
+  });
+}
+
 /// Dịch vụ cập nhật ứng dụng OTA trực tiếp trong app (Android APK).
 class AppUpdaterService {
   AppUpdaterService._();
@@ -185,6 +200,82 @@ class AppUpdaterService {
   Future<void> openInstallPermissionSettings() async {
     if (!Platform.isAndroid) return;
     await _channel.invokeMethod<bool>('openInstallPermissionSettings');
+  }
+
+  /// Đọc trạng thái bật/tắt tự động tải ngầm khi tắt màn hình (Android WorkManager).
+  Future<bool> getBackgroundAutoUpdate() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      final enabled =
+          await _channel.invokeMethod<bool>('getBackgroundAutoUpdate');
+      return enabled ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// Bật hoặc tắt tác vụ tải ngầm tự động khi tắt màn hình (Android WorkManager).
+  Future<bool> setBackgroundAutoUpdate(bool enabled) async {
+    if (!Platform.isAndroid) return false;
+    final res = await _channel.invokeMethod<bool>(
+      'setBackgroundAutoUpdate',
+      <String, dynamic>{'enabled': enabled},
+    );
+    return res ?? enabled;
+  }
+
+  /// Kiểm tra xem Android đã tải ngầm hoàn tất bản APK mới hơn sẵn trên máy chưa.
+  Future<PreDownloadedUpdate?> getPreDownloadedUpdate() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final dynamic raw =
+          await _channel.invokeMethod<dynamic>('getPreDownloadedUpdate');
+      if (raw is! Map) return null;
+      final map = Map<String, dynamic>.from(raw);
+      final path = (map['path'] ?? '').toString().trim();
+      final version = (map['version'] ?? '').toString().trim();
+      final notes = (map['notes'] ?? '').toString().trim();
+      final dynamic rawBuild = map['buildNumber'];
+      final int buildNumber;
+      if (rawBuild is int) {
+        buildNumber = rawBuild;
+      } else if (rawBuild is num) {
+        buildNumber = rawBuild.round();
+      } else {
+        buildNumber = int.tryParse(rawBuild?.toString() ?? '') ?? 0;
+      }
+      if (path.isEmpty || buildNumber <= 0) return null;
+      final file = File(path);
+      if (!await file.exists() || await file.length() == 0) return null;
+      return PreDownloadedUpdate(
+        version: version,
+        buildNumber: buildNumber,
+        path: path,
+        notes: notes,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Kích hoạt tải ngầm ngay qua Android DownloadManager (vẫn chạy kể cả khi tắt màn hình).
+  Future<bool> triggerBackgroundDownloadNow({
+    required String apkUrl,
+    required String version,
+    required int buildNumber,
+    String notes = '',
+  }) async {
+    if (!Platform.isAndroid) return false;
+    final ok = await _channel.invokeMethod<bool>(
+      'triggerBackgroundDownloadNow',
+      <String, dynamic>{
+        'apkUrl': apkUrl,
+        'version': version,
+        'buildNumber': buildNumber,
+        'notes': notes,
+      },
+    );
+    return ok ?? false;
   }
 
   /// Gọi trình cài đặt Android cho tệp APK đã tải sẵn tại [filePath].

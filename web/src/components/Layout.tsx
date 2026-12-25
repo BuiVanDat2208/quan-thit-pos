@@ -1008,19 +1008,8 @@ export default function Layout() {
       >
         <form onSubmit={submitSwitchToStaff} className="space-y-3">
           <p className="text-xs text-slate-600">
-            Đăng nhập bằng SĐT nhân viên để giao ca bán hàng (nhân viên sẽ không thể quay lại quyền Chủ nếu không có mật khẩu Chủ sở hữu).
+            Đăng nhập bằng SĐT nhân viên do Chủ sở hữu tạo để giao ca bán hàng (nhân viên sẽ không thể quay lại quyền Chủ nếu không có mật khẩu Chủ sở hữu).
           </p>
-          <button
-            type="button"
-            onClick={() => {
-              setStaffSwitchPhone('0903333444');
-              setStaffSwitchPw('123456');
-              setStaffSwitchErr('');
-            }}
-            className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-left text-xs font-medium text-emerald-800 hover:bg-emerald-100"
-          >
-            ⚡ Điền nhanh Thu ngân mẫu (<span className="font-mono font-bold">0903333444</span> / <span className="font-mono font-bold">123456</span>)
-          </button>
           <div>
             <label className="label">Số điện thoại nhân viên</label>
             <input
@@ -1028,7 +1017,7 @@ export default function Layout() {
               inputMode="tel"
               required
               autoFocus
-              placeholder="VD: 0903333444"
+              placeholder="Nhập SĐT nhân viên do Chủ quán tạo"
               value={staffSwitchPhone}
               onChange={(e) => setStaffSwitchPhone(e.target.value)}
             />
