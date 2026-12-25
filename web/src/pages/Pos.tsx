@@ -877,14 +877,14 @@ export default function Pos() {
           : `🍳 Đã lưu & gửi bếp ${tableName} (#${orderCode})`,
         { skipNotif: true },
       );
-      qc.invalidateQueries({ queryKey: ['tables'] });
+      await qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
       qc.invalidateQueries({ queryKey: ['inventory'] });
       resetCart();
       if (orderMode === 'TAKEAWAY') {
         nav('/tables?tab=takeaway');
-      } else if (selectedTable) {
+      } else {
         nav('/tables');
       }
     } catch (e) {

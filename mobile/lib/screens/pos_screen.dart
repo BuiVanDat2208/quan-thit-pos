@@ -1482,6 +1482,9 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       ref.read(posCartProvider.notifier).clear();
       if (mounted) {
         Navigator.of(context).pop();
+        // Chuyển sang tab Sơ đồ bàn -> Mang về
+        ref.read(tablesProvider.notifier).selectArea(takeawayAreaChip);
+        ref.read(homeTabIndexProvider.notifier).state = 1;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: Colors.deepOrange.shade700,
@@ -1581,6 +1584,8 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
     if (mounted) {
       setState(() => _submitting = false);
       Navigator.of(context).pop();
+      // Chuyển thẳng sang tab Sơ đồ bàn (index = 1) sau khi lưu & gửi bếp
+      ref.read(homeTabIndexProvider.notifier).state = 1;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: Colors.deepOrange.shade700,

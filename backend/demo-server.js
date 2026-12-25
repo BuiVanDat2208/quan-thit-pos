@@ -1029,12 +1029,46 @@ function enrichTable(table) {
   const itemCount = activeOrder
     ? activeOrder.items.reduce((s, i) => s + Number(i.qty || 0), 0)
     : 0;
+  const flatItems = activeOrder
+    ? activeOrder.items.map((it) => ({
+        lineId: it.id,
+        id: it.id,
+        productId: it.productId,
+        name: it.name || it.productName || 'Món ăn',
+        productName: it.productName || it.name || 'Món ăn',
+        unit: it.unit || 'Đĩa',
+        qty: Number(it.qty || 1),
+        price: Number(it.price || 0),
+        discount: Number(it.discount || 0),
+        total: Number(it.total || 0),
+        modifiers: Array.isArray(it.modifiers) ? it.modifiers : [],
+        note: it.note || '',
+        sentToKitchen: it.kitchenStatus === 'SENT' || Boolean(it.sentToKitchen),
+        isTimed: Boolean(it.isTimed),
+        roundingMinutes: Number(it.roundMinutes || 15),
+        startedAt: it.startedAt || null,
+        product: {
+          id: it.productId,
+          name: it.productName || it.name || 'Món ăn',
+          unit: it.unit || 'Đĩa',
+          price: Number(it.basePrice ?? it.price ?? 0),
+          isTimed: Boolean(it.isTimed),
+          roundingMinutes: Number(it.roundMinutes || 15),
+        },
+      }))
+    : [];
   return {
     ...table,
     area: table.area || table.areaName || 'Ngoài sân',
     seats: table.seats || 4,
+    guestCount: table.guestCount || 0,
     isTimed: Boolean(table.isTimed),
     isTimedRoom: Boolean(table.isTimedRoom ?? table.isTimed),
+    startedAt: table.openedAt || activeOrder?.createdAt || null,
+    discount: activeOrder ? Number(activeOrder.discount || 0) : 0,
+    note: activeOrder ? String(activeOrder.note || '') : '',
+    customer: activeOrder?.customer || null,
+    items: flatItems,
     activeOrder: activeOrder
       ? {
           ...activeOrder,
