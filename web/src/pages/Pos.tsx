@@ -965,6 +965,9 @@ export default function Pos() {
           const updated = (
             await api.post(`/orders/${existingActiveOrder.id}/items`, {
               items: mapCartItemsPayload(),
+              discountType,
+              discountPercent: discountType === 'PERCENT' ? Math.min(100, Math.max(0, Number(manualDiscount || 0))) : undefined,
+              discount: totalDiscount,
               note: note || undefined,
               recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
               recipientPhone: orderMode === 'TAKEAWAY' ? recipientPhone.trim() || undefined : undefined,
@@ -1006,16 +1009,35 @@ export default function Pos() {
       }
 
       if (method === 'VIETQR') {
-        const qr = (await api.post(`/orders/${targetOrderId}/vietqr`, {})).data as VietQrInfo;
+        const qr = (
+          await api.post(`/orders/${targetOrderId}/vietqr`, {
+            discountType,
+            discountPercent: discountType === 'PERCENT' ? Math.min(100, Math.max(0, Number(manualDiscount || 0))) : undefined,
+            discount: totalDiscount,
+            amount: payTargetTotal,
+          })
+        ).data as VietQrInfo;
         setQrOrder({ id: targetOrderId, code: targetOrderCode, qr, takeawayCode });
         setSubmitting(false);
         return;
       }
 
       if (method === 'DEBT') {
-        await api.post(`/orders/${targetOrderId}/pay`, { method: 'DEBT', amount: payTargetTotal });
+        await api.post(`/orders/${targetOrderId}/pay`, {
+          method: 'DEBT',
+          amount: payTargetTotal,
+          discountType,
+          discountPercent: discountType === 'PERCENT' ? Math.min(100, Math.max(0, Number(manualDiscount || 0))) : undefined,
+          discount: totalDiscount,
+        });
       } else {
-        await api.post(`/orders/${targetOrderId}/pay`, { method, amount: Math.min(payTargetTotal, paidAmt) });
+        await api.post(`/orders/${targetOrderId}/pay`, {
+          method,
+          amount: Math.min(payTargetTotal, paidAmt),
+          discountType,
+          discountPercent: discountType === 'PERCENT' ? Math.min(100, Math.max(0, Number(manualDiscount || 0))) : undefined,
+          discount: totalDiscount,
+        });
       }
 
       const rec = buildReceipt(targetOrderCode, paidAmt, method, false, takeawayCode);

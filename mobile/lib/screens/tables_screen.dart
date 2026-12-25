@@ -1550,14 +1550,32 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
     String? titleOverride,
   }) async {
     String method = 'CASH';
-    final paidCtrl = TextEditingController(text: '$total');
+    String discountType = 'AMOUNT';
+    int discountVal = discount;
+    int calcDiscountAmt() {
+      if (discountType == 'PERCENT') {
+        final pct = discountVal.clamp(0, 100).toInt();
+        return ((subtotal * pct) / 100).round().clamp(0, subtotal).toInt();
+      }
+      return discountVal.clamp(0, subtotal).toInt();
+    }
+
+    int calcFinalTotal() {
+      final t = subtotal - calcDiscountAmt();
+      return t < 0 ? 0 : t;
+    }
+
+    final discountCtrl = TextEditingController(text: initNumText(discountVal));
+    final paidCtrl = TextEditingController(text: initNumText(calcFinalTotal()));
 
     final proceed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) {
+          final currentDiscount = calcDiscountAmt();
+          final finalTotal = calcFinalTotal();
           final paid = parseMoneyInput(paidCtrl.text);
-          final change = paid - total;
+          final change = paid - finalTotal;
           return AlertDialog(
             title: Text(titleOverride ?? 'Thanh toán • ${table.name}'),
             content: SingleChildScrollView(
@@ -1565,8 +1583,121 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  // Giảm giá % hoặc đ trực tiếp khi thanh toán bàn
+                  Row(
+                    children: [
+                      const Text(
+                        'Giảm giá:',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(width: 6),
+                      ToggleButtons(
+                        isSelected: [
+                          discountType == 'PERCENT',
+                          discountType == 'AMOUNT',
+                        ],
+                        onPressed: (idx) {
+                          setDlg(() {
+                            discountType = idx == 0 ? 'PERCENT' : 'AMOUNT';
+                            discountVal = discountType == 'PERCENT'
+                                ? discountVal.clamp(0, 100).toInt()
+                                : 0;
+                            discountCtrl.text = initNumText(discountVal);
+                            paidCtrl.text = initNumText(calcFinalTotal());
+                          });
+                        },
+                        constraints: const BoxConstraints(
+                          minWidth: 34,
+                          minHeight: 30,
+                        ),
+                        borderRadius: BorderRadius.circular(8),
+                        children: const [
+                          Text('%', style: TextStyle(fontWeight: FontWeight.bold)),
+                          Text('đ', style: TextStyle(fontWeight: FontWeight.bold)),
+                        ],
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: TextField(
+                          controller: discountCtrl,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: const [
+                            NoLeadingZeroNumberFormatter(),
+                          ],
+                          textAlign: TextAlign.right,
+                          decoration: InputDecoration(
+                            hintText: '0',
+                            suffixText: discountType == 'PERCENT' ? '%' : 'đ',
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 8,
+                            ),
+                          ),
+                          onChanged: (v) {
+                            setDlg(() {
+                              final raw = parseMoneyInput(v);
+                              discountVal = discountType == 'PERCENT'
+                                  ? raw.clamp(0, 100).toInt()
+                                  : raw;
+                              paidCtrl.text = initNumText(calcFinalTotal());
+                            });
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      ...(discountType == 'PERCENT'
+                          ? [5, 10, 15, 20].map(
+                              (pct) => ChoiceChip(
+                                label: Text('$pct%'),
+                                selected: discountVal == pct,
+                                visualDensity: VisualDensity.compact,
+                                onSelected: (_) {
+                                  setDlg(() {
+                                    discountVal = pct;
+                                    discountCtrl.text = '$pct';
+                                    paidCtrl.text = initNumText(calcFinalTotal());
+                                  });
+                                },
+                              ),
+                            )
+                          : [10000, 20000, 50000].map(
+                              (amt) => ChoiceChip(
+                                label: Text('${amt ~/ 1000}k'),
+                                selected: discountVal == amt,
+                                visualDensity: VisualDensity.compact,
+                                onSelected: (_) {
+                                  setDlg(() {
+                                    discountVal = amt;
+                                    discountCtrl.text = '$amt';
+                                    paidCtrl.text = initNumText(calcFinalTotal());
+                                  });
+                                },
+                              ),
+                            )),
+                    ],
+                  ),
+                  if (currentDiscount > 0) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Đã giảm: −${fmtMoney(currentDiscount)}',
+                      style: TextStyle(
+                        color: Colors.green.shade700,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
                   Text(
-                    'Tổng thanh toán: ${fmtMoney(total)}',
+                    'Tổng thanh toán: ${fmtMoney(finalTotal)}',
                     style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
@@ -1600,9 +1731,11 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
                     TextField(
                       controller: paidCtrl,
                       keyboardType: TextInputType.number,
+                      inputFormatters: const [NoLeadingZeroNumberFormatter()],
                       onChanged: (_) => setDlg(() {}),
                       decoration: const InputDecoration(
                         labelText: 'Tiền khách đưa (VND)',
+                        hintText: '0',
                         border: OutlineInputBorder(),
                         isDense: true,
                       ),
@@ -1639,8 +1772,12 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
         },
       ),
     );
+    discountCtrl.dispose();
     paidCtrl.dispose();
     if (proceed != true || !mounted) return;
+
+    final appliedDiscount = calcDiscountAmt();
+    final finalTotal = calcFinalTotal();
 
     setState(() => _busy = true);
     final clientId = const Uuid().v4();
@@ -1656,12 +1793,15 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
       if (table.customer != null) 'customerId': table.customer!.id,
       if (table.customer != null) 'customerName': table.customer!.name,
       'code': orderCode,
+      'tableId': table.id,
       'tableName': table.name,
       'subtotal': subtotal,
-      'discount': discount,
-      'total': total,
-      'paid': method == 'VIETQR' ? 0 : total,
-      'debt': method == 'VIETQR' ? total : 0,
+      'discountType': discountType,
+      if (discountType == 'PERCENT') 'discountPercent': discountVal,
+      'discount': appliedDiscount,
+      'total': finalTotal,
+      'paid': method == 'VIETQR' ? 0 : finalTotal,
+      'debt': method == 'VIETQR' ? finalTotal : 0,
       'status': method == 'VIETQR' ? 'PENDING_PAYMENT' : 'PAID',
       'paymentMethod': method,
       'note': table.note,
@@ -1681,7 +1821,7 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
         if (method != 'VIETQR') {
           await api.post('/orders/${createdOrder.id}/pay', {
             'method': method,
-            'amount': total,
+            'amount': finalTotal,
           });
         }
       } catch (e) {
@@ -1735,7 +1875,7 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
     if (method == 'VIETQR') {
       final dynamicQr = buildLocalVietQr(
         orderCode: createdOrder.code,
-        amount: total,
+        amount: finalTotal,
         bankBin: settings.bankBin,
         bankName: settings.bankName,
         accountNo: settings.accountNo,
@@ -1776,11 +1916,11 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
       final methodLabel = method == 'CARD' ? 'Thẻ' : 'Tiền mặt';
       await ref.read(notificationProvider.notifier).notify(
             'Thanh toán thành công #${createdOrder.code}',
-            '${table.name} • ${fmtMoney(total)} • $methodLabel',
+            '${table.name} • ${fmtMoney(finalTotal)} • $methodLabel',
             type: 'payment',
           );
       await SystemNotificationService.instance.showPaymentAlert(
-        amount: total,
+        amount: finalTotal,
         orderCode: createdOrder.code,
         tableName: table.name,
         method: methodLabel,
@@ -1816,7 +1956,7 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
           showPaidBillDialog(
             overlayCtx,
             orderCode: createdOrder.code,
-            amount: total,
+            amount: finalTotal,
             method: method,
             tableName: table.name,
             itemCount: itemCount,

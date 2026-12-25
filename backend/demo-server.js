@@ -1644,6 +1644,130 @@ api.post('/tables', (req, res) => {
   res.status(201).json(enrichTable(table));
 });
 
+api.patch('/tables/:id', (req, res) => {
+  const table = db.tables.find((t) => t.id === req.params.id);
+  if (!table) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy bàn' });
+
+  const actorUser = getActorUser(req);
+  const body = req.body || {};
+  const storeId = table.storeId || getStoreId(req);
+
+  if (body.name !== undefined && String(body.name).trim()) {
+    table.name = String(body.name).trim();
+  }
+  if (body.area !== undefined || body.areaName !== undefined) {
+    const nextArea = String(body.area || body.areaName || 'Ngoài sân').trim() || 'Ngoài sân';
+    table.area = nextArea;
+    table.areaName = nextArea;
+  }
+  if (body.seats !== undefined) {
+    table.seats = Math.max(1, Number(body.seats || 4));
+  }
+  if (body.guestCount !== undefined) {
+    table.guestCount = Math.max(0, Number(body.guestCount || 0));
+  }
+  if (body.isTimed !== undefined || body.isTimedRoom !== undefined) {
+    const timed = Boolean(body.isTimedRoom ?? body.isTimed);
+    table.isTimed = timed;
+    table.isTimedRoom = timed;
+  }
+  if (body.hourlyRate !== undefined) {
+    table.hourlyRate = Math.max(0, Number(body.hourlyRate || 0));
+  }
+  if (body.roundingMinutes !== undefined) {
+    table.roundingMinutes = Math.max(1, Number(body.roundingMinutes || 15));
+  }
+
+  const nextStatus = body.status ? String(body.status).toUpperCase() : null;
+  const incomingItems = Array.isArray(body.items) ? body.items : null;
+
+  if (nextStatus === 'EMPTY' || (incomingItems && incomingItems.length === 0 && !table.isTimed)) {
+    table.status = 'EMPTY';
+    table.activeOrderId = null;
+    table.openedAt = null;
+    table.guestCount = 0;
+  } else if (nextStatus === 'OCCUPIED' || (incomingItems && incomingItems.length > 0)) {
+    let order = table.activeOrderId
+      ? db.orders.find((o) => o.id === table.activeOrderId && o.status !== 'PAID' && o.status !== 'CANCELLED')
+      : null;
+
+    const normalizedItems = (incomingItems || []).map((raw) => {
+      const prod = raw.product && typeof raw.product === 'object' ? raw.product : null;
+      return buildOrderItem(
+        {
+          productId: raw.productId || prod?.id,
+          productName: raw.productName || raw.name || prod?.name || 'Món ăn',
+          unit: raw.unit || prod?.unit || 'Đĩa',
+          qty: Number(raw.qty || 1),
+          price: Number(raw.price ?? prod?.price ?? 0),
+          discount: Number(raw.discount || 0),
+          modifiers: raw.modifiers || [],
+          note: raw.note || '',
+          isTimed: Boolean(raw.isTimed ?? prod?.isTimed ?? false),
+          hourlyRate: Number(raw.hourlyRate ?? prod?.hourlyRate ?? 0),
+          roundMinutes: Number(raw.roundMinutes ?? raw.roundingMinutes ?? prod?.roundMinutes ?? 15),
+          startedAt: raw.startedAt,
+        },
+        { sendToKitchen: Boolean(raw.sentToKitchen) },
+      );
+    });
+
+    if (!order) {
+      const code = `QT${orderSeq++}`;
+      order = {
+        id: uid(),
+        code,
+        storeId,
+        orderType: 'DINE_IN',
+        takeawayCode: null,
+        tableId: table.id,
+        tableName: table.name,
+        areaName: table.areaName || 'Ngoài sân',
+        createdById: actorUser.id,
+        createdByName: actorUser.name,
+        createdByRole: actorUser.role,
+        customerId: body.customer?.id || null,
+        customer: body.customer || null,
+        status: 'PENDING_PAYMENT',
+        subtotal: 0,
+        discountType: String(body.discountType || '').toUpperCase() === 'PERCENT' ? 'PERCENT' : 'AMOUNT',
+        discountPercent: Number(body.discountPercent || 0),
+        discount: Number(body.discount || 0),
+        total: 0,
+        paid: 0,
+        debt: 0,
+        note: String(body.note || ''),
+        clientId: uid(),
+        items: normalizedItems,
+        payments: [],
+        createdAt: body.startedAt || nowIso(),
+      };
+      recalculateOrderTotals(order);
+      db.orders.unshift(order);
+    } else {
+      if (incomingItems !== null) {
+        order.items = normalizedItems;
+      }
+      if (body.note !== undefined) order.note = String(body.note || '');
+      if (body.customer !== undefined) {
+        order.customer = body.customer || null;
+        order.customerId = body.customer?.id || null;
+      }
+      applyDiscountUpdatesToOrder(order, body);
+      recalculateOrderTotals(order);
+    }
+
+    table.status = 'OCCUPIED';
+    table.activeOrderId = order.id;
+    table.openedAt = table.openedAt || body.startedAt || nowIso();
+    realtime.to(`store:${storeId}`).emit('order.updated', order);
+  }
+
+  emitTableUpdated(table, { actorName: actorUser.name, at: nowIso() });
+  emitDataChanged(storeId, 'tables', 'updated', actorUser, { id: table.id, status: table.status });
+  res.json(enrichTable(table));
+});
+
 api.delete('/tables/:id', (req, res) => {
   const idx = db.tables.findIndex((t) => t.id === req.params.id);
   if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy bàn' });
