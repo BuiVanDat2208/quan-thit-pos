@@ -33,6 +33,18 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Configure consistent OTA signing key
+        working-directory: mobile
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > android/app/release-keystore.jks
+            echo "Using production KEYSTORE_BASE64 from GitHub Secrets"
+          else
+            echo "Using consistent dev OTA keystore android/app/ota-debug.p12 for seamless in-place updates"
+          fi
+
       - name: Bootstrap Android platform files & install dependencies
         working-directory: mobile
         run: |
@@ -51,11 +63,21 @@ jobs:
           done
           exit $code
 
-      - name: Build Android APK (Release)
+      - name: Build Android APK (Release with auto-increment version)
         working-directory: mobile
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          BUILD_NAME="1.0.${{ github.run_number }}"
+          BUILD_NUMBER=$((100 + ${{ github.run_number }}))
+          echo "BUILD_NAME=$BUILD_NAME" >> $GITHUB_ENV
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> $GITHUB_ENV
+          echo "Building Quan Thit POS v$BUILD_NAME (build $BUILD_NUMBER)..."
+
           set +e
-          flutter build apk --release --no-tree-shake-icons 2>&1 | tee build.log
+          flutter build apk --release --no-tree-shake-icons --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" 2>&1 | tee build.log
           code=${PIPESTATUS[0]}
           if [ $code -ne 0 ]; then
             grep -A 3 -E "Error:|FAILURE:|Exception:|lib/.*\.dart:" build.log | head -n 40 | while IFS= read -r line; do
@@ -63,27 +85,49 @@ jobs:
             done
             exit $code
           fi
+
           cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/QuanThit-POS-Android.apk
+
+          COMMIT_MSG=$(git log -1 --pretty=%s | sed 's/"/\\"/g')
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          cat <<EOF > build/app/outputs/flutter-apk/version.json
+          {
+            "appName": "Quan Thit",
+            "version": "$BUILD_NAME",
+            "buildNumber": $BUILD_NUMBER,
+            "apkUrl": "https://github.com/${{ github.repository }}/releases/download/latest/QuanThit-POS-Android.apk",
+            "releaseUrl": "https://github.com/${{ github.repository }}/releases/tag/latest",
+            "notes": "$COMMIT_MSG",
+            "publishedAt": "$PUBLISHED_AT",
+            "forceUpdate": false
+          }
+          EOF
+          cat build/app/outputs/flutter-apk/version.json
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: QuanThit-POS-Android-APK
-          path: mobile/build/app/outputs/flutter-apk/QuanThit-POS-Android.apk
+          path: |
+            mobile/build/app/outputs/flutter-apk/QuanThit-POS-Android.apk
+            mobile/build/app/outputs/flutter-apk/version.json
           retention-days: 30
 
-      - name: Publish Direct Download Release
+      - name: Publish Direct Download & OTA Auto-Update Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Quan Thit POS — Android APK (Mới nhất)
+          name: Quan Thit POS v${{ env.BUILD_NAME }} — Android APK (Tự động cập nhật)
           body: |
-            ## Quan Thit POS — Bản cài đặt Android (.apk)
-            - Đổi tên & giao diện **Quan Thit** (*Bán nhanh – Thu chuẩn – Quản gọn*)
-            - Đầy đủ Sơ đồ bàn (Chuyển/Gộp/Tách bàn, Gửi bếp), Topping & Phòng VIP tính giờ
+            ## Quan Thit POS v${{ env.BUILD_NAME }} (Build ${{ env.BUILD_NUMBER }})
+            - Tự động kiểm tra & cài đặt cập nhật ngay trong ứng dụng (OTA Auto-Update) — không cần gỡ hay tải lại thủ công!
+            - Sơ đồ bàn (Chuyển/Gộp/Tách bàn, Gửi bếp), Topping & Phòng VIP tính giờ
             - Thanh toán **VietQR Động & Tĩnh** (MB Bank `6522082003` — `BUI VAN DAT`) + **Loa Heo Vàng**
-            - **Hóa đơn điện tử NĐ70**, Phân quyền Chủ sở hữu / Nhân viên, Hoạt động Offline SQLite & Đồng bộ Realtime
+            - **Thông báo nổi trên thanh trạng thái điện thoại** khi Thanh toán / Tạo đơn / Tạo bàn
+            - Tạo & đăng nhập Nhân viên bằng **SĐT** + **Mật khẩu riêng Chủ sở hữu** + **Hóa đơn điện tử NĐ70**
 
-            👉 Tải file **`QuanThit-POS-Android.apk`** bên dưới và cài trực tiếp trên điện thoại Android.
-          files: mobile/build/app/outputs/flutter-apk/QuanThit-POS-Android.apk
+            👉 Tải lần đầu file **`QuanThit-POS-Android.apk`** bên dưới. Từ các bản sau, ứng dụng sẽ tự động báo và cập nhật trực tiếp ngay trong app!
+          files: |
+            mobile/build/app/outputs/flutter-apk/QuanThit-POS-Android.apk
+            mobile/build/app/outputs/flutter-apk/version.json
           make_latest: true

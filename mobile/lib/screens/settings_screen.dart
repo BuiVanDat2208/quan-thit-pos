@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import '../core/app_updater_service.dart';
 import '../core/settings.dart';
 import '../core/system_notification_service.dart';
 import '../core/utils.dart';
@@ -11,6 +12,7 @@ import '../providers/app_providers.dart';
 import '../providers/einvoice_provider.dart';
 import '../providers/notification_provider.dart';
 import '../widgets/server_config_dialog.dart';
+import '../widgets/update_dialog.dart';
 import 'einvoice_screen.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -23,7 +25,61 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _scanning = false;
   bool _printerBusy = false;
+  bool _checkingUpdate = false;
+  AppVersionInfo? _appVersion;
   List<BluetoothInfo> _devices = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAppVersion();
+  }
+
+  Future<void> _loadAppVersion() async {
+    try {
+      final info = await AppUpdaterService.instance.getCurrentVersionInfo();
+      if (mounted) {
+        setState(() => _appVersion = info);
+      }
+    } catch (_) {
+      // Bỏ qua nếu nền tảng chưa cung cấp PackageInfo
+    }
+  }
+
+  Future<void> _checkForUpdateManually() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    try {
+      final result = await AppUpdaterService.instance.checkForUpdate();
+      if (!mounted) return;
+      setState(() {
+        _appVersion = AppVersionInfo(
+          version: result.currentVersion,
+          buildNumber: result.currentBuildNumber,
+        );
+      });
+      if (result.hasUpdate) {
+        await showUpdateDialog(context, result);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: Colors.green,
+            content: Text('✅ Bạn đang dùng phiên bản mới nhất!'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: Colors.red.shade700,
+          content: Text('Không kiểm tra được cập nhật: ${apiErrorMessage(e)}'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
+    }
+  }
 
   Future<void> _scanPrinters() async {
     setState(() => _scanning = true);
@@ -783,6 +839,101 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     )
                   : const Text('Đồng bộ'),
             ),
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // 6b. Cập nhật ứng dụng tự động (OTA)
+        Card(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                decoration: BoxDecoration(
+                  color: cs.primaryContainer.withOpacity(0.45),
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(14),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      backgroundColor: cs.primary,
+                      child: const Icon(
+                        Icons.system_update_rounded,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            '🔄 Cập nhật ứng dụng tự động (OTA)',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
+                            ),
+                          ),
+                          Text(
+                            _appVersion != null
+                                ? 'Phiên bản hiện tại: ${_appVersion!.displayLabel}'
+                                : 'Đang đọc phiên bản ứng dụng...',
+                            style: const TextStyle(fontSize: 12.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.verified_outlined,
+                          size: 16,
+                          color: Colors.green.shade700,
+                        ),
+                        const SizedBox(width: 6),
+                        const Expanded(
+                          child: Text(
+                            'Tự động kiểm tra mỗi khi mở app • Giữ nguyên 100% dữ liệu',
+                            style: TextStyle(fontSize: 12.5),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    FilledButton.icon(
+                      onPressed:
+                          _checkingUpdate ? null : _checkForUpdateManually,
+                      icon: _checkingUpdate
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.cloud_download_outlined),
+                      label: Text(
+                        _checkingUpdate
+                            ? 'Đang kiểm tra bản mới...'
+                            : 'Kiểm tra cập nhật ngay',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 10),

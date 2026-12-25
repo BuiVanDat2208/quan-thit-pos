@@ -31,6 +31,8 @@ dependencies:
   print_bluetooth_thermal: ^1.1.2
   esc_pos_utils_plus: ^2.0.4
   fl_chart: ^0.69.0
+  package_info_plus: ^8.1.0
+  path_provider: ^2.1.4
 
 dev_dependencies:
   flutter_test:

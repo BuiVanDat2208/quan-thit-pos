@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../core/app_updater_service.dart';
 import '../core/settings.dart';
 import '../core/system_notification_service.dart';
 import '../core/utils.dart';
@@ -8,6 +9,7 @@ import '../providers/app_providers.dart';
 import '../providers/notification_provider.dart';
 import '../providers/tables_provider.dart';
 import '../widgets/notification_sheet.dart';
+import '../widgets/update_dialog.dart';
 import 'customers_debts_screen.dart';
 import 'dashboard_screen.dart';
 import 'einvoice_screen.dart';
@@ -45,6 +47,8 @@ class _NavItem {
 }
 
 class _HomeShellState extends ConsumerState<HomeShell> {
+  static bool _updateCheckedThisSession = false;
+
   StreamSubscription<Map<String, dynamic>>? _paymentSub;
   StreamSubscription<Map<String, dynamic>>? _orderCreatedSub;
   StreamSubscription<Map<String, dynamic>>? _tableCreatedSub;
@@ -52,6 +56,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   @override
   void initState() {
     super.initState();
+    Future<void>.delayed(const Duration(seconds: 3), _checkAutoUpdateOnce);
     final socket = ref.read(socketServiceProvider);
     _paymentSub = socket.onPaymentReceived.listen((payload) async {
       final settings = ref.read(settingsProvider);
@@ -167,6 +172,26 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         );
       }
     });
+  }
+
+  Future<void> _checkAutoUpdateOnce() async {
+    if (_updateCheckedThisSession || !mounted) return;
+    _updateCheckedThisSession = true;
+    try {
+      final result = await AppUpdaterService.instance.checkForUpdate();
+      if (!mounted || !result.hasUpdate || result.remote == null) return;
+      final remote = result.remote!;
+      await SystemNotificationService.instance.showNotification(
+        title: 'Quan Thit có bản cập nhật mới v${remote.version}',
+        body: remote.notes.isNotEmpty
+            ? remote.notes
+            : 'Phiên bản v${remote.version} (Build ${remote.buildNumber}) đã sẵn sàng để cập nhật ngay.',
+      );
+      if (!mounted) return;
+      await showUpdateDialog(context, result);
+    } catch (_) {
+      // Kiểm tra cập nhật âm thầm: bỏ qua nếu đang offline hoặc chưa có bản phát hành
+    }
   }
 
   @override
