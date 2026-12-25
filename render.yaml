@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: quan-thit-pos
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm run build
+    startCommand: node backend/demo-server.js
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DEMO_PORT
+        value: "10000"
+      - key: PORT
+        value: "10000"

@@ -16,7 +16,7 @@ const { Server } = require('socket.io');
 const { generateVietQr } = require('./dist/common/utils/vietqr');
 const { buildPaymentSpeechText } = require('./dist/common/utils/vietnamese-number');
 
-const PORT = Number(process.env.DEMO_PORT || 3000);
+const PORT = Number(process.env.PORT || process.env.DEMO_PORT || 3000);
 const WEB_DIST = path.resolve(__dirname, '../web/dist');
 
 const app = express();
