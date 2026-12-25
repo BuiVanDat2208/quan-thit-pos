@@ -173,6 +173,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         tableName: tableName,
         method: bankName,
         accountNo: accountNo,
+        deduplicate: true,
       );
       unawaited(ref.read(liveMoneyProvider.notifier).refresh());
       if (mounted) {

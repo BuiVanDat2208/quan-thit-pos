@@ -5,6 +5,7 @@ import { getSharedAudioContext, unlockWebAudioContext } from './realtimeBus';
 let viVoice: SpeechSynthesisVoice | null = null;
 let audioUnlockArmed = false;
 let speechPrimed = false;
+const recentSpeechKeys = new Set<string>();
 
 function pickVoice() {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -134,9 +135,15 @@ export function speak(text: string, force = false) {
  * Loa Heo Vàng — Quan Thit Voice Payment Announcer:
  * Plays crisp "TING!" bell chime right before speaking "Nhận thành công <số tiền> đồng".
  */
-export function announcePayment(amount: number, speechText?: string, force = false) {
+export function announcePayment(amount: number, speechText?: string, force = false, dedupKey?: string) {
   const { speakerEnabled, speakerVolume } = useSettings.getState();
   if (!force && !speakerEnabled) return;
+
+  if (!force && dedupKey) {
+    if (recentSpeechKeys.has(dedupKey)) return;
+    recentSpeechKeys.add(dedupKey);
+    window.setTimeout(() => recentSpeechKeys.delete(dedupKey), 5000);
+  }
 
   playTingChime(speakerVolume ?? 1);
   const text = speechText || `Nhận thành công ${numberToVietnameseWords(amount)} đồng`;

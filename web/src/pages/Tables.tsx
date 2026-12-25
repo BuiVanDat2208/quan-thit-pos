@@ -6,10 +6,12 @@ import { fmt, money } from '../lib/format';
 import { getLocalDefaultBankAccountNo, LocalDiningTable, LocalOrder } from '../lib/localDb';
 import { alertPaymentReceived, alertTableEvent } from '../lib/notify';
 import { broadcastLocalEvent } from '../lib/realtimeBus';
+import { PaymentReceived } from '../lib/socket';
 import { announcePayment } from '../lib/speech';
 import { useAuth, useSettings } from '../store/auth';
 import Modal from '../components/Modal';
-import { printKitchenTicket, printReceipt } from '../components/Receipt';
+import PaidBillModal, { PaidBillData } from '../components/PaidBillModal';
+import { printKitchenTicket, printReceipt, ReceiptData } from '../components/Receipt';
 import VietQrPanel, { VietQrInfo } from '../components/VietQrPanel';
 import { toast } from '../components/Toast';
 
@@ -73,6 +75,9 @@ export default function Tables() {
   const [cashGiven, setCashGiven] = useState(0);
   const [qrInfo, setQrInfo] = useState<VietQrInfo | null>(null);
   const [paying, setPaying] = useState(false);
+
+  // Paid Bill Success Modal (for table & takeaway VietQR / Cash / Card payments)
+  const [paidBill, setPaidBill] = useState<PaidBillData | null>(null);
 
   useEffect(() => {
     const t = window.setInterval(() => setNowMs(Date.now()), 15000);
@@ -296,6 +301,41 @@ export default function Tables() {
     }
   };
 
+  const buildOrderReceipt = (
+    ord: LocalOrder,
+    placeLabel: string,
+    method: PayMethod,
+    remain: number,
+    cashGivenAmt: number,
+    isTakeaway: boolean,
+  ): ReceiptData => ({
+    code: ord.code,
+    createdAt: ord.createdAt || new Date().toISOString(),
+    cashier: user?.name || user?.email,
+    tableName: placeLabel,
+    orderType: isTakeaway ? 'TAKEAWAY' : 'DINE_IN',
+    takeawayCode: isTakeaway ? ord.takeawayCode : undefined,
+    recipientName: isTakeaway ? ord.recipientName : undefined,
+    recipientPhone: isTakeaway ? ord.recipientPhone : undefined,
+    pickupNote: isTakeaway ? ord.pickupNote : undefined,
+    packagingNote: isTakeaway ? ord.packagingNote : undefined,
+    customerName: ord.customer?.name,
+    items: ord.items.map((it) => ({
+      name: it.product?.name || it.name,
+      qty: it.qty,
+      price: it.price,
+      discount: it.discount,
+      modifiers: it.modifiers,
+      note: it.note,
+    })),
+    subtotal: ord.subtotal,
+    discount: ord.discount,
+    total: ord.total,
+    paid: method === 'CASH' ? Math.max(remain, cashGivenAmt) : remain,
+    change: method === 'CASH' ? Math.max(0, cashGivenAmt - remain) : 0,
+    method,
+  });
+
   const finishTablePayment = async (methodOverride?: PayMethod) => {
     const tbl = selectedTable;
     const ord = tbl?.activeOrder;
@@ -305,7 +345,9 @@ export default function Tables() {
     setPaying(true);
     try {
       await api.post(`/orders/${ord.id}/pay`, { method: m, amount: remain });
-      announcePayment(remain);
+      const rec = buildOrderReceipt(ord, tbl.name, m, remain, cashGiven, false);
+      const itemCount = ord.items.reduce((s, it) => s + Number(it.qty || 1), 0);
+      announcePayment(remain, undefined, false, ord.id);
       alertPaymentReceived({
         orderId: ord.id,
         orderCode: ord.code,
@@ -316,28 +358,27 @@ export default function Tables() {
         actorName: user?.name || user?.phone,
       });
       if (autoPrint) {
-        printReceipt({
-          code: ord.code,
-          createdAt: ord.createdAt,
-          cashier: user?.name || user?.email,
-          tableName: tbl.name,
-          customerName: ord.customer?.name,
-          items: ord.items.map((it) => ({
-            name: it.product?.name || it.name,
-            qty: it.qty,
-            price: it.price,
-            discount: it.discount,
-            modifiers: it.modifiers,
-            note: it.note,
-          })),
-          subtotal: ord.subtotal,
-          discount: ord.discount,
-          total: ord.total,
-          paid: m === 'CASH' ? Math.max(remain, cashGiven) : remain,
-          change: m === 'CASH' ? Math.max(0, cashGiven - remain) : 0,
-          method: m,
-        });
+        printReceipt(rec);
       }
+      const billData: PaidBillData | null =
+        m !== 'DEBT'
+          ? {
+              orderCode: ord.code,
+              orderType: 'DINE_IN',
+              tableName: tbl.name,
+              amount: remain,
+              paid: rec.paid,
+              change: rec.change,
+              method: m,
+              bankName: qrInfo?.bankAccount?.bankName,
+              accountNo: qrInfo?.bankAccount?.accountNo,
+              accountName: qrInfo?.bankAccount?.accountName,
+              paidAt: new Date().toISOString(),
+              itemCount,
+              cashier: user?.name || user?.phone || user?.email,
+              receipt: rec,
+            }
+          : null;
       toast.success(`✅ Thanh toán xong ${tbl.name} (${money(remain)}) — Đã giải phóng bàn!`, { skipNotif: true });
       setPayOpen(false);
       setQrInfo(null);
@@ -346,6 +387,8 @@ export default function Tables() {
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['shift-current'] });
       qc.invalidateQueries({ queryKey: ['report-summary'] });
+      qc.invalidateQueries({ queryKey: ['reports'] });
+      if (billData) setPaidBill(billData);
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
@@ -411,7 +454,9 @@ export default function Tables() {
     setTakeawayPaying(true);
     try {
       await api.post(`/orders/${ord.id}/pay`, { method: m, amount: remain });
-      announcePayment(remain);
+      const rec = buildOrderReceipt(ord, placeLabel, m, remain, takeawayCashGiven, true);
+      const itemCount = ord.items.reduce((s, it) => s + Number(it.qty || 1), 0);
+      announcePayment(remain, undefined, false, ord.id);
       alertPaymentReceived({
         orderId: ord.id,
         orderCode: ord.code,
@@ -422,34 +467,28 @@ export default function Tables() {
         actorName: user?.name || user?.phone,
       });
       if (autoPrint) {
-        printReceipt({
-          code: ord.code,
-          createdAt: ord.createdAt,
-          cashier: user?.name || user?.email,
-          tableName: placeLabel,
-          orderType: 'TAKEAWAY',
-          takeawayCode: ord.takeawayCode,
-          recipientName: ord.recipientName,
-          recipientPhone: ord.recipientPhone,
-          pickupNote: ord.pickupNote,
-          packagingNote: ord.packagingNote,
-          customerName: ord.customer?.name,
-          items: ord.items.map((it) => ({
-            name: it.product?.name || it.name,
-            qty: it.qty,
-            price: it.price,
-            discount: it.discount,
-            modifiers: it.modifiers,
-            note: it.note,
-          })),
-          subtotal: ord.subtotal,
-          discount: ord.discount,
-          total: ord.total,
-          paid: m === 'CASH' ? Math.max(remain, takeawayCashGiven) : remain,
-          change: m === 'CASH' ? Math.max(0, takeawayCashGiven - remain) : 0,
-          method: m,
-        });
+        printReceipt(rec);
       }
+      const billData: PaidBillData | null =
+        m !== 'DEBT'
+          ? {
+              orderCode: ord.code,
+              orderType: 'TAKEAWAY',
+              takeawayCode: ord.takeawayCode || ord.code,
+              amount: remain,
+              paid: rec.paid,
+              change: rec.change,
+              method: m,
+              bankName: takeawayQrInfo?.bankAccount?.bankName,
+              accountNo: takeawayQrInfo?.bankAccount?.accountNo,
+              accountName: takeawayQrInfo?.bankAccount?.accountName,
+              paidAt: new Date().toISOString(),
+              itemCount,
+              cashier: user?.name || user?.phone || user?.email,
+              recipientName: ord.recipientName || ord.customer?.name,
+              receipt: rec,
+            }
+          : null;
       toast.success(`✅ Đã thanh toán & giao khách ${placeLabel} (${money(remain)})!`, { skipNotif: true });
       setTakeawayPayOrder(null);
       setTakeawayQrInfo(null);
@@ -457,12 +496,133 @@ export default function Tables() {
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['shift-current'] });
       qc.invalidateQueries({ queryKey: ['report-summary'] });
+      qc.invalidateQueries({ queryKey: ['reports'] });
+      if (billData) setPaidBill(billData);
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
       setTakeawayPaying(false);
     }
   };
+
+  // Auto-complete Table VietQR when Socket.IO / Webhook payment.received arrives
+  useEffect(() => {
+    const tbl = selectedTable;
+    const ord = tbl?.activeOrder;
+    if (!payOpen || !qrInfo || !tbl || !ord) return;
+    const onPay = (ev: Event) => {
+      const p = (ev as CustomEvent<PaymentReceived>).detail;
+      if (p.orderId === ord.id || p.orderCode === ord.code) {
+        const remain = p.amount || Math.max(0, ord.total - ord.paid);
+        const rec = buildOrderReceipt(ord, tbl.name, 'VIETQR', remain, remain, false);
+        const itemCount = ord.items.reduce((s, it) => s + Number(it.qty || 1), 0);
+        if (!p._announcedByLayout) {
+          announcePayment(remain, p.speechText, false, ord.id);
+          alertPaymentReceived({
+            orderId: ord.id,
+            orderCode: ord.code,
+            amount: remain,
+            method: 'VIETQR',
+            tableName: tbl.name,
+            bankAccountNo: p.bankAccountNo || qrInfo.bankAccount?.accountNo || getLocalDefaultBankAccountNo(),
+            actorName: p.createdByName || user?.name || user?.phone,
+          });
+        }
+        if (autoPrint) printReceipt(rec);
+        const billData: PaidBillData = {
+          orderCode: ord.code,
+          orderType: 'DINE_IN',
+          tableName: tbl.name,
+          amount: remain,
+          paid: remain,
+          method: 'VIETQR',
+          bankName: qrInfo.bankAccount?.bankName,
+          accountNo: qrInfo.bankAccount?.accountNo,
+          accountName: qrInfo.bankAccount?.accountName,
+          paidAt: p.at || new Date().toISOString(),
+          itemCount,
+          cashier: user?.name || user?.phone || user?.email,
+          receipt: rec,
+        };
+        toast.success(`✅ Thanh toán VietQR xong ${tbl.name} (${money(remain)}) — Đã giải phóng bàn!`, {
+          skipNotif: true,
+        });
+        setPayOpen(false);
+        setQrInfo(null);
+        closePanel();
+        qc.invalidateQueries({ queryKey: ['tables'] });
+        qc.invalidateQueries({ queryKey: ['orders'] });
+        qc.invalidateQueries({ queryKey: ['inventory'] });
+        qc.invalidateQueries({ queryKey: ['shift-current'] });
+        qc.invalidateQueries({ queryKey: ['report-summary'] });
+        qc.invalidateQueries({ queryKey: ['reports'] });
+        setPaidBill(billData);
+      }
+    };
+    window.addEventListener('payment.received', onPay);
+    return () => window.removeEventListener('payment.received', onPay);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payOpen, qrInfo, selectedTable, autoPrint]);
+
+  // Auto-complete Takeaway VietQR when Socket.IO / Webhook payment.received arrives
+  useEffect(() => {
+    const ord = takeawayPayOrder;
+    if (!ord || !takeawayQrInfo) return;
+    const onPay = (ev: Event) => {
+      const p = (ev as CustomEvent<PaymentReceived>).detail;
+      if (p.orderId === ord.id || p.orderCode === ord.code) {
+        const remain = p.amount || Math.max(0, ord.total - ord.paid);
+        const mvCode = p.takeawayCode || ord.takeawayCode || ord.code;
+        const placeLabel = `Mang về #${mvCode}`;
+        const rec = buildOrderReceipt(ord, placeLabel, 'VIETQR', remain, remain, true);
+        const itemCount = ord.items.reduce((s, it) => s + Number(it.qty || 1), 0);
+        if (!p._announcedByLayout) {
+          announcePayment(remain, p.speechText, false, ord.id);
+          alertPaymentReceived({
+            orderId: ord.id,
+            orderCode: ord.code,
+            amount: remain,
+            method: 'VIETQR',
+            tableName: placeLabel,
+            bankAccountNo: p.bankAccountNo || takeawayQrInfo.bankAccount?.accountNo || getLocalDefaultBankAccountNo(),
+            actorName: p.createdByName || user?.name || user?.phone,
+          });
+        }
+        if (autoPrint) printReceipt(rec);
+        const billData: PaidBillData = {
+          orderCode: ord.code,
+          orderType: 'TAKEAWAY',
+          takeawayCode: mvCode,
+          amount: remain,
+          paid: remain,
+          method: 'VIETQR',
+          bankName: takeawayQrInfo.bankAccount?.bankName,
+          accountNo: takeawayQrInfo.bankAccount?.accountNo,
+          accountName: takeawayQrInfo.bankAccount?.accountName,
+          paidAt: p.at || new Date().toISOString(),
+          itemCount,
+          cashier: user?.name || user?.phone || user?.email,
+          recipientName: ord.recipientName || ord.customer?.name,
+          receipt: rec,
+        };
+        toast.success(`✅ Đã thanh toán VietQR & giao khách ${placeLabel} (${money(remain)})!`, {
+          skipNotif: true,
+        });
+        setTakeawayPayOrder(null);
+        setTakeawayQrInfo(null);
+        qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
+        qc.invalidateQueries({ queryKey: ['orders'] });
+        qc.invalidateQueries({ queryKey: ['inventory'] });
+        qc.invalidateQueries({ queryKey: ['shift-current'] });
+        qc.invalidateQueries({ queryKey: ['report-summary'] });
+        qc.invalidateQueries({ queryKey: ['reports'] });
+        setPaidBill(billData);
+      }
+    };
+    window.addEventListener('payment.received', onPay);
+    return () => window.removeEventListener('payment.received', onPay);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [takeawayPayOrder, takeawayQrInfo, autoPrint]);
 
   const handleAddTableSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -1092,6 +1252,7 @@ export default function Tables() {
         onClose={() => !paying && setPayOpen(false)}
         title={qrInfo ? `VietQR — ${selectedTable?.name} (#${order?.code})` : `💳 Thanh toán ${selectedTable?.name || ''}`}
         width="max-w-lg"
+        preventBackdropClose={Boolean(qrInfo)}
       >
         {selectedTable && order && (
           qrInfo ? (
@@ -1188,6 +1349,7 @@ export default function Tables() {
             : ''
         }
         width="max-w-lg"
+        preventBackdropClose={Boolean(takeawayQrInfo)}
       >
         {takeawayPayOrder &&
           (takeawayQrInfo ? (
@@ -1332,6 +1494,9 @@ export default function Tables() {
           </div>
         </form>
       </Modal>
+
+      {/* Paid Bill Success Modal */}
+      <PaidBillModal bill={paidBill} onClose={() => setPaidBill(null)} />
     </div>
   );
 }

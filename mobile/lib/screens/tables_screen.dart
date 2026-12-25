@@ -13,6 +13,7 @@ import '../providers/live_money_provider.dart';
 import '../providers/notification_provider.dart';
 import '../providers/pos_provider.dart';
 import '../providers/tables_provider.dart';
+import '../widgets/paid_bill_dialog.dart';
 import '../widgets/vietqr_payment_dialog.dart';
 
 /// Sơ đồ Bàn Ngoài sân & Đơn Mang về của Quan Thit:
@@ -525,6 +526,37 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
       await ref.read(syncProvider.notifier).refreshPendingCount();
     }
 
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    final printer = ref.read(printerServiceProvider);
+    final store = ref.read(currentStoreProvider);
+    final takeawayTag =
+        (order.takeawayCode != null && order.takeawayCode!.trim().isNotEmpty)
+            ? order.takeawayCode!.trim()
+            : order.code;
+    final itemCount =
+        order.totalItemCount > 0 ? order.totalItemCount : order.items.length;
+
+    void onPrintReceipt() {
+      unawaited(() async {
+        final ok = await printer.printReceipt(
+          order: paidOrder,
+          store: store,
+          paper80: settings.paper80,
+          macAddress: settings.printerMac,
+        );
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              ok
+                  ? '🖨️ Đã gửi lệnh in hóa đơn ${formatPaidBillCode(paidOrder.code)}'
+                  : 'Chưa kết nối máy in Bluetooth trong Cài đặt',
+            ),
+          ),
+        );
+      }());
+    }
+
     if (method == 'VIETQR') {
       final dynamicQr = buildLocalVietQr(
         orderCode: paidOrder.code,
@@ -535,16 +567,30 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
         accountName: settings.accountName,
       );
       if (!mounted) return;
-      final paidOk = await showDialog<bool>(
+      await showDialog<bool>(
         context: context,
         barrierDismissible: false,
         builder: (_) => VietQrPaymentDialog(
           order: paidOrder,
           dynamicQr: dynamicQr,
           isLocalOrder: isLocalOrder,
+          takeawayCode: takeawayTag,
+          itemCount: itemCount,
+          onConfirmPayment: () async {
+            if (ref.read(einvoiceProvider).config.autoIssue) {
+              await ref
+                  .read(einvoiceProvider.notifier)
+                  .issueForOrder(paidOrder);
+            }
+            await ref
+                .read(takeawayOrdersProvider.notifier)
+                .removeTakeawayOrder(order.id);
+            await ref.read(liveMoneyProvider.notifier).refresh();
+          },
+          onPrint: onPrintReceipt,
         ),
       );
-      if (paidOk != true) return;
+      return;
     } else {
       final methodLabel = method == 'CARD' ? 'Thẻ' : 'Tiền mặt';
       await ref.read(notificationProvider.notifier).notify(
@@ -559,12 +605,12 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
         method: methodLabel,
       );
       if (settings.autoPrint && settings.printerMac != null) {
-        await ref.read(printerServiceProvider).printReceipt(
-              order: paidOrder,
-              store: ref.read(currentStoreProvider),
-              paper80: settings.paper80,
-              macAddress: settings.printerMac,
-            );
+        await printer.printReceipt(
+          order: paidOrder,
+          store: store,
+          paper80: settings.paper80,
+          macAddress: settings.printerMac,
+        );
       }
     }
 
@@ -578,13 +624,14 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
     await ref.read(liveMoneyProvider.notifier).refresh();
 
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: Colors.green.shade700,
-          content: Text(
-            'Đã thanh toán đơn Mang về ${order.takeawayCode ?? order.code} (${fmtMoney(order.total)})',
-          ),
-        ),
+      await showPaidBillDialog(
+        context,
+        orderCode: paidOrder.code,
+        amount: order.total,
+        method: method,
+        takeawayCode: takeawayTag,
+        itemCount: itemCount,
+        onPrint: onPrintReceipt,
       );
     }
   }
@@ -1585,6 +1632,33 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
       await ref.read(syncProvider.notifier).refreshPendingCount();
     }
 
+    if (!mounted) return;
+    final rootNav = Navigator.of(context, rootNavigator: true);
+    final messenger = ScaffoldMessenger.of(context);
+    final printer = ref.read(printerServiceProvider);
+    final store = ref.read(currentStoreProvider);
+    final itemCount = items.fold<int>(0, (s, e) => s + e.qty);
+
+    void onPrintReceipt() {
+      unawaited(() async {
+        final ok = await printer.printReceipt(
+          order: createdOrder,
+          store: store,
+          paper80: settings.paper80,
+          macAddress: settings.printerMac,
+        );
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              ok
+                  ? '🖨️ Đã gửi lệnh in hóa đơn ${formatPaidBillCode(createdOrder.code)}'
+                  : 'Chưa kết nối máy in Bluetooth trong Cài đặt',
+            ),
+          ),
+        );
+      }());
+    }
+
     if (method == 'VIETQR') {
       final dynamicQr = buildLocalVietQr(
         orderCode: createdOrder.code,
@@ -1603,9 +1677,28 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
           order: createdOrder,
           dynamicQr: dynamicQr,
           isLocalOrder: isLocalOrder,
+          tableName: table.name,
+          itemCount: itemCount,
+          onConfirmPayment: () async {
+            if (ref.read(einvoiceProvider).config.autoIssue) {
+              await ref
+                  .read(einvoiceProvider.notifier)
+                  .issueForOrder(createdOrder);
+            }
+            if (clearTableAfterPay) {
+              await ref.read(tablesProvider.notifier).clearTable(table.id);
+            }
+            await ref.read(liveMoneyProvider.notifier).refresh();
+          },
+          onPrint: onPrintReceipt,
         ),
       );
-      if (paidOk != true) return;
+      if (paidOk == true && mounted) {
+        if (clearTableAfterPay) {
+          Navigator.of(context).pop();
+        }
+      }
+      return;
     } else {
       final methodLabel = method == 'CARD' ? 'Thẻ' : 'Tiền mặt';
       await ref.read(notificationProvider.notifier).notify(
@@ -1620,12 +1713,12 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
         method: methodLabel,
       );
       if (settings.autoPrint && settings.printerMac != null) {
-        await ref.read(printerServiceProvider).printReceipt(
-              order: createdOrder,
-              store: ref.read(currentStoreProvider),
-              paper80: settings.paper80,
-              macAddress: settings.printerMac,
-            );
+        await printer.printReceipt(
+          order: createdOrder,
+          store: store,
+          paper80: settings.paper80,
+          macAddress: settings.printerMac,
+        );
       }
     }
 
@@ -1644,14 +1737,20 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
       if (clearTableAfterPay) {
         Navigator.of(context).pop();
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: Colors.green.shade700,
-          content: Text(
-            'Đã thanh toán ${table.name} (${fmtMoney(total)})',
+      final overlayCtx = rootNav.overlay?.context;
+      if (overlayCtx != null && overlayCtx.mounted) {
+        unawaited(
+          showPaidBillDialog(
+            overlayCtx,
+            orderCode: createdOrder.code,
+            amount: total,
+            method: method,
+            tableName: table.name,
+            itemCount: itemCount,
+            onPrint: onPrintReceipt,
           ),
-        ),
-      );
+        );
+      }
     }
   }
 

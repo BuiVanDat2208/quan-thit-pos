@@ -233,7 +233,7 @@ export default function Layout() {
       // Voice announcement for payment notifications on ALL devices (Owner, Manager & Staff)
       if (category === 'payment' && amount > 0 && p.method !== 'DEBT') {
         if (!isDuplicate('voice.payment', `${p.orderId || p.orderCode || dedupId}:${Math.round(amount)}`)) {
-          announcePayment(amount, p.speechText);
+          announcePayment(amount, p.speechText, false, p.orderId || p.orderCode || dedupId);
         }
       }
 
@@ -281,7 +281,7 @@ export default function Layout() {
       if (isDuplicate('payment.received', p.orderId || p.orderCode)) return;
       const amt = Number(p.amount ?? ('total' in p ? p.total : 0) ?? 0);
       if (!isDuplicate('voice.payment', `${p.orderId || p.orderCode || ''}:${Math.round(amt)}`)) {
-        announcePayment(amt, p.speechText);
+        announcePayment(amt, p.speechText, false, p.orderId || p.orderCode);
       }
       useMoneySync.getState().applyPaymentDelta({
         amount: amt,
@@ -299,7 +299,11 @@ export default function Layout() {
         actorName: 'createdByName' in p ? p.createdByName : undefined,
         skipBroadcast: true,
       });
-      window.dispatchEvent(new CustomEvent('payment.received', { detail: p }));
+      window.dispatchEvent(
+        new CustomEvent('payment.received', {
+          detail: { ...p, _announcedByLayout: true },
+        }),
+      );
       void hydrateRealtimeState();
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['takeaway-orders'] });

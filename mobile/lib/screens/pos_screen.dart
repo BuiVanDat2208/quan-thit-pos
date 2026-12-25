@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
@@ -13,6 +14,7 @@ import '../providers/notification_provider.dart';
 import '../providers/pos_provider.dart';
 import '../providers/tables_provider.dart';
 import '../widgets/barcode_scanner_dialog.dart';
+import '../widgets/paid_bill_dialog.dart';
 import '../widgets/vietqr_payment_dialog.dart';
 
 const String _bestSellerCategory = '⭐ Bán chạy';
@@ -1573,6 +1575,34 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
     }
   }
 
+  VoidCallback _makePrintCallback({
+    required Order order,
+    required AppSettings settings,
+    required ScaffoldMessengerState messenger,
+  }) {
+    final printer = ref.read(printerServiceProvider);
+    final store = ref.read(currentStoreProvider);
+    return () {
+      unawaited(() async {
+        final ok = await printer.printReceipt(
+          order: order,
+          store: store,
+          paper80: settings.paper80,
+          macAddress: settings.printerMac,
+        );
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              ok
+                  ? '🖨️ Đã gửi lệnh in hóa đơn ${formatPaidBillCode(order.code)}'
+                  : 'Chưa kết nối máy in Bluetooth trong Cài đặt',
+            ),
+          ),
+        );
+      }());
+    };
+  }
+
   Future<void> _postPaymentCleanup(
     Order paidOrder,
     String? activeTableId,
@@ -1605,6 +1635,9 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
     final shortCode = 'QT${suffix.substring(suffix.length - 6)}';
     final isVietQr = _method == 'VIETQR';
     final nowIso = DateTime.now().toIso8601String();
+    final cartTableName = cart.isTakeaway ? null : cart.tableName;
+    final cartTakeawayCode = cart.isTakeaway ? cart.takeawayCode : null;
+    final cartItemCount = cart.itemCount;
 
     final offlinePayload = {
       ...orderPayload,
@@ -1627,6 +1660,14 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
     await ref.read(syncProvider.notifier).refreshPendingCount();
 
     final localOrder = Order.fromJson(offlinePayload, offlinePending: true);
+    if (!mounted) return;
+    final rootNav = Navigator.of(context, rootNavigator: true);
+    final messenger = ScaffoldMessenger.of(context);
+    final printCallback = _makePrintCallback(
+      order: localOrder,
+      settings: settings,
+      messenger: messenger,
+    );
 
     if (isVietQr) {
       final qr = buildLocalVietQr(
@@ -1646,16 +1687,22 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
           order: localOrder,
           dynamicQr: qr,
           isLocalOrder: true,
+          tableName: cartTableName,
+          takeawayCode: cartTakeawayCode,
+          itemCount: cartItemCount,
+          onConfirmPayment: () async {
+            await _postPaymentCleanup(
+              localOrder,
+              cart.activeTableId,
+              cart.activeTakeawayOrderId,
+            );
+            ref.read(posCartProvider.notifier).clear();
+          },
+          onPrint: printCallback,
         ),
       );
       if (paidOk == true && mounted) {
-        await _postPaymentCleanup(
-          localOrder,
-          cart.activeTableId,
-          cart.activeTakeawayOrderId,
-        );
-        ref.read(posCartProvider.notifier).clear();
-        if (mounted) Navigator.of(context).pop();
+        Navigator.of(context).pop();
       }
       return;
     }
@@ -1699,17 +1746,35 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
     ref.read(posCartProvider.notifier).clear();
     if (mounted) {
       Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor:
-              settings.standaloneMode ? Colors.green.shade700 : Colors.orange,
-          content: Text(
-            settings.standaloneMode
-                ? 'Thanh toán thành công đơn ${localOrder.code}'
-                : 'Đã lưu đơn Offline ${localOrder.code}! Đơn sẽ tự đồng bộ khi có mạng.',
+      if (_method == 'CASH' || _method == 'CARD') {
+        final overlayCtx = rootNav.overlay?.context;
+        if (overlayCtx != null && overlayCtx.mounted) {
+          unawaited(
+            showPaidBillDialog(
+              overlayCtx,
+              orderCode: localOrder.code,
+              amount: payAmount > 0 ? payAmount : cart.total,
+              method: _method,
+              tableName: cartTableName,
+              takeawayCode: cartTakeawayCode,
+              itemCount: cartItemCount,
+              onPrint: printCallback,
+            ),
+          );
+        }
+      } else {
+        messenger.showSnackBar(
+          SnackBar(
+            backgroundColor:
+                settings.standaloneMode ? Colors.green.shade700 : Colors.orange,
+            content: Text(
+              settings.standaloneMode
+                  ? 'Đã ghi nhận đơn ${localOrder.code}'
+                  : 'Đã lưu đơn Offline ${localOrder.code}! Đơn sẽ tự đồng bộ khi có mạng.',
+            ),
           ),
-        ),
-      );
+        );
+      }
     }
   }
 
@@ -1731,6 +1796,9 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
     final payAmount = _method == 'CASH'
         ? (paidInput >= cart.total ? cart.total : paidInput)
         : (_method == 'DEBT' ? 0 : cart.total);
+    final cartTableName = cart.isTakeaway ? null : cart.tableName;
+    final cartTakeawayCode = cart.isTakeaway ? cart.takeawayCode : null;
+    final cartItemCount = cart.itemCount;
 
     final orderPayload = {
       'clientId': clientId,
@@ -1771,6 +1839,14 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       final api = ref.read(apiClientProvider);
       final orderRes = await api.post('/orders', orderPayload);
       final order = Order.fromJson(asMap(orderRes.data));
+      if (!mounted) return;
+      final rootNav = Navigator.of(context, rootNavigator: true);
+      final messenger = ScaffoldMessenger.of(context);
+      final printCallback = _makePrintCallback(
+        order: order,
+        settings: settings,
+        messenger: messenger,
+      );
 
       if (_method == 'VIETQR') {
         VietQrResult qr;
@@ -1802,16 +1878,25 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
         final paidOk = await showDialog<bool>(
           context: context,
           barrierDismissible: false,
-          builder: (_) => VietQrPaymentDialog(order: order, dynamicQr: qr),
+          builder: (_) => VietQrPaymentDialog(
+            order: order,
+            dynamicQr: qr,
+            tableName: cartTableName,
+            takeawayCode: cartTakeawayCode,
+            itemCount: cartItemCount,
+            onConfirmPayment: () async {
+              await _postPaymentCleanup(
+                order,
+                cart.activeTableId,
+                cart.activeTakeawayOrderId,
+              );
+              ref.read(posCartProvider.notifier).clear();
+            },
+            onPrint: printCallback,
+          ),
         );
         if (paidOk == true && mounted) {
-          await _postPaymentCleanup(
-            order,
-            cart.activeTableId,
-            cart.activeTakeawayOrderId,
-          );
-          ref.read(posCartProvider.notifier).clear();
-          if (mounted) Navigator.of(context).pop();
+          Navigator.of(context).pop();
         }
         return;
       }
@@ -1862,12 +1947,30 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       ref.read(posCartProvider.notifier).clear();
       if (mounted) {
         Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: Colors.green.shade700,
-            content: Text('Thanh toán thành công đơn ${order.code}'),
-          ),
-        );
+        if (_method == 'CASH' || _method == 'CARD') {
+          final overlayCtx = rootNav.overlay?.context;
+          if (overlayCtx != null && overlayCtx.mounted) {
+            unawaited(
+              showPaidBillDialog(
+                overlayCtx,
+                orderCode: order.code,
+                amount: payAmount > 0 ? payAmount : order.total,
+                method: _method,
+                tableName: cartTableName,
+                takeawayCode: cartTakeawayCode,
+                itemCount: cartItemCount,
+                onPrint: printCallback,
+              ),
+            );
+          }
+        } else {
+          messenger.showSnackBar(
+            SnackBar(
+              backgroundColor: Colors.green.shade700,
+              content: Text('Đã ghi công nợ đơn ${order.code}'),
+            ),
+          );
+        }
       }
     } catch (e) {
       if (isNetworkError(e)) {

@@ -19,6 +19,7 @@ class SocketService {
   final _connCtrl = StreamController<bool>.broadcast();
 
   Stream<Map<String, dynamic>> get onPaymentReceived => _paymentCtrl.stream;
+  Stream<Map<String, dynamic>> get paymentStream => _paymentCtrl.stream;
   Stream<Map<String, dynamic>> get onOrderUpdated => _orderCtrl.stream;
   Stream<Map<String, dynamic>> get orderCreatedStream =>
       _orderCreatedCtrl.stream;

@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quan_thit/core/local_db.dart';
 import 'package:quan_thit/core/utils.dart';
@@ -8,6 +9,7 @@ import 'package:quan_thit/models/product.dart';
 import 'package:quan_thit/models/table_model.dart';
 import 'package:quan_thit/models/user.dart';
 import 'package:quan_thit/providers/pos_provider.dart';
+import 'package:quan_thit/widgets/paid_bill_dialog.dart';
 
 void main() {
   test('VietQR local EMVCo generator produces valid MB Bank payload', () {
@@ -177,5 +179,123 @@ void main() {
     final parsed = StaffPayroll.fromDbMap(updated.toDbMap());
     expect(parsed.workUnits, 11.0);
     expect(parsed.totalSalary, 2750000);
+  });
+
+  test('PaidBillDialog format helpers format bill code, badge, method, and time', () {
+    expect(formatPaidBillCode('QT1005'), '#QT1005');
+    expect(formatPaidBillCode('#QT1005'), '#QT1005');
+    expect(formatPaidBillBadge(tableName: 'Bàn 03'), '🌿 Bàn 03');
+    expect(formatPaidBillBadge(takeawayCode: 'MV01'), '🛍️ Mang về #MV01');
+    expect(formatPaidBillBadge(takeawayCode: '#MV02'), '🛍️ Mang về #MV02');
+    expect(
+      formatPaidBillMethod(
+        'VIETQR',
+        bankInfo: 'MB Bank 6522082003 • BUI VAN DAT',
+      ),
+      'Chuyển khoản VietQR — MB Bank 6522082003 • BUI VAN DAT',
+    );
+    expect(formatPaidBillMethod('CASH'), 'Tiền mặt');
+    expect(formatPaidBillMethod('CARD'), 'Thẻ');
+    expect(
+      formatPaidBillTime(DateTime(2026, 12, 25, 19, 45)),
+      '19:45 25/12/2026',
+    );
+  });
+
+  testWidgets('PaidBillDialog shows bill details and cancels auto-close on print', (tester) async {
+    var printed = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: ElevatedButton(
+                onPressed: () {
+                  showPaidBillDialog(
+                    context,
+                    orderCode: 'QT1005',
+                    amount: 390000,
+                    method: 'VIETQR',
+                    tableName: 'Bàn 03',
+                    itemCount: 4,
+                    bankInfo: 'MB Bank 6522082003 • BUI VAN DAT',
+                    paidAt: DateTime(2026, 12, 25, 19, 45),
+                    onPrint: () => printed = true,
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('THANH TOÁN THÀNH CÔNG'), findsOneWidget);
+    expect(find.text('SỐ BILL: #QT1005'), findsOneWidget);
+    expect(find.text('🌿 Bàn 03'), findsOneWidget);
+    expect(find.text('${fmtNum(390000)}đ'), findsOneWidget);
+    expect(
+      find.text('Chuyển khoản VietQR — MB Bank 6522082003 • BUI VAN DAT'),
+      findsOneWidget,
+    );
+    expect(find.text('19:45 25/12/2026'), findsOneWidget);
+    expect(find.text('4 món'), findsOneWidget);
+    expect(find.text('Đóng (8s)'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('Đóng (6s)'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('🖨️ In hóa đơn'));
+    await tester.tap(find.text('🖨️ In hóa đơn'));
+    await tester.pump();
+    expect(printed, isTrue);
+    expect(find.text('Đóng'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Đóng'));
+    await tester.tap(find.text('Đóng'));
+    await tester.pumpAndSettle();
+    expect(find.text('THANH TOÁN THÀNH CÔNG'), findsNothing);
+  });
+
+  testWidgets('PaidBillDialog auto-closes after 8s countdown', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: ElevatedButton(
+              onPressed: () {
+                showPaidBillDialog(
+                  context,
+                  orderCode: 'QT1006',
+                  amount: 150000,
+                  method: 'CASH',
+                  takeawayCode: 'MV01',
+                );
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('SỐ BILL: #QT1006'), findsOneWidget);
+    expect(find.text('🛍️ Mang về #MV01'), findsOneWidget);
+    expect(find.text('Tiền mặt'), findsOneWidget);
+    expect(find.text('Đóng (8s)'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 8));
+    await tester.pumpAndSettle();
+
+    expect(find.text('THANH TOÁN THÀNH CÔNG'), findsNothing);
   });
 }

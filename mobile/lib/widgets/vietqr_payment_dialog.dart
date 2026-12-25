@@ -10,31 +10,48 @@ import '../core/vietqr_local.dart';
 import '../models/models.dart';
 import '../providers/app_providers.dart';
 import '../providers/notification_provider.dart';
+import 'paid_bill_dialog.dart';
 
 /// Hộp thoại thanh toán VietQR chuẩn Quan Thit:
+/// - Giữ mở cố định cho tới khi tiền thực sự về (hoặc thu ngân xác nhận / bấm Đóng).
 /// - Hỗ trợ chuyển đổi tức thì giữa **QR Động** (`QT<mã đơn>` + số tiền chính xác)
 ///   và **QR Tĩnh** (EMVCo NAPAS 247 MB Bank `6522082003` `BUI VAN DAT`).
-/// - Lắng nghe sự kiện `payment.received` qua Socket.IO + Loa Heo Vàng TTS vi-VN.
+/// - Lắng nghe `socket.paymentStream` (`payment.received` từ webhook ngân hàng SePay/Casso/PayOS),
+///   phát Loa Heo Vàng TTS vi-VN, bắn thông báo Heads-Up hệ thống, chạy `onConfirmPayment()`
+///   và tự động đóng QR để bật màn hình **THANH TOÁN THÀNH CÔNG — SỐ BILL**.
 class VietQrPaymentDialog extends ConsumerStatefulWidget {
   const VietQrPaymentDialog({
     super.key,
     required this.order,
     required this.dynamicQr,
     this.isLocalOrder = false,
+    this.tableName,
+    this.takeawayCode,
+    this.itemCount,
+    this.onConfirmPayment,
+    this.onPrint,
   });
 
   final Order order;
   final VietQrResult dynamicQr;
   final bool isLocalOrder;
+  final String? tableName;
+  final String? takeawayCode;
+  final int? itemCount;
+  final Future<void> Function()? onConfirmPayment;
+  final VoidCallback? onPrint;
 
   @override
   ConsumerState<VietQrPaymentDialog> createState() =>
       _VietQrPaymentDialogState();
 }
 
-class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog> {
+class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog>
+    with SingleTickerProviderStateMixin {
   StreamSubscription<Map<String, dynamic>>? _sub;
+  late final AnimationController _pulseCtrl;
   bool _confirmed = false;
+  bool _confirming = false;
   bool _useStaticQr = false;
 
   late final VietQrResult _staticQr;
@@ -42,6 +59,11 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog> {
   @override
   void initState() {
     super.initState();
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1100),
+    )..repeat(reverse: true);
+
     final settings = ref.read(settingsProvider);
     _staticQr = buildStaticVietQr(
       displayAmount: widget.dynamicQr.amount,
@@ -52,58 +74,215 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog> {
       contentHint: widget.dynamicQr.content,
     );
 
-    _sub = ref.read(socketServiceProvider).onPaymentReceived.listen((payload) {
-      final oid = asStr(payload['orderId']);
-      final code = asStr(payload['orderCode']);
-      if (oid == widget.order.id || code == widget.order.code) {
+    _sub = ref.read(socketServiceProvider).paymentStream.listen((payload) {
+      if (_matchesOrder(payload)) {
         _onPaidConfirmed(payload);
       }
     });
   }
 
+  bool _matchesOrder(Map<String, dynamic> payload) {
+    final oid = (asStr(payload['orderId']) ?? '').trim();
+    final rawCode =
+        (asStr(payload['orderCode']) ?? asStr(payload['code']) ?? '').trim();
+    final code = rawCode.replaceFirst(RegExp(r'^#+'), '').toUpperCase();
+    final clientId = (asStr(payload['clientId']) ?? '').trim();
+    final orderCodeNorm = widget.order.code
+        .trim()
+        .replaceFirst(RegExp(r'^#+'), '')
+        .toUpperCase();
+
+    if (oid.isNotEmpty &&
+        widget.order.id.isNotEmpty &&
+        oid == widget.order.id) {
+      return true;
+    }
+    if (code.isNotEmpty &&
+        orderCodeNorm.isNotEmpty &&
+        code == orderCodeNorm) {
+      return true;
+    }
+    if (clientId.isNotEmpty &&
+        (widget.order.clientId ?? '').isNotEmpty &&
+        clientId == widget.order.clientId) {
+      return true;
+    }
+    return false;
+  }
+
+  String? get _effectiveTableName {
+    final t = widget.tableName?.trim();
+    if (t != null && t.isNotEmpty) return t;
+    final ot = widget.order.tableName?.trim();
+    return (ot != null && ot.isNotEmpty) ? ot : null;
+  }
+
+  String? get _effectiveTakeawayCode {
+    final tk = widget.takeawayCode?.trim();
+    if (tk != null && tk.isNotEmpty) return tk;
+    final otk = widget.order.takeawayCode?.trim();
+    return (otk != null && otk.isNotEmpty) ? otk : null;
+  }
+
+  int? get _effectiveItemCount {
+    if (widget.itemCount != null && widget.itemCount! > 0) {
+      return widget.itemCount;
+    }
+    final orderCount = widget.order.totalItemCount;
+    return orderCount > 0 ? orderCount : null;
+  }
+
   Future<void> _onPaidConfirmed(Map<String, dynamic>? payload) async {
     if (_confirmed) return;
-    setState(() => _confirmed = true);
+    _sub?.cancel();
+    _sub = null;
+    _pulseCtrl.stop();
 
-    final settings = ref.read(settingsProvider);
-    if (settings.speakerEnabled) {
-      if (payload != null) {
-        await ref.read(ttsServiceProvider).speakPayment(payload);
-      } else {
-        await ref.read(ttsServiceProvider).speakAmount(widget.dynamicQr.amount);
-      }
+    if (mounted) {
+      setState(() {
+        _confirmed = true;
+        _confirming = false;
+      });
+    } else {
+      _confirmed = true;
+      _confirming = false;
     }
-    if (payload == null) {
-      await ref.read(notificationProvider.notifier).notify(
-            'Ting! Nhận VietQR #${widget.order.code}',
-            'Nhận thành công ${fmtMoney(widget.dynamicQr.amount)} (${_useStaticQr ? 'QR Tĩnh' : 'QR Động'})',
-            type: 'payment',
-          );
-      await SystemNotificationService.instance.showPaymentAlert(
-        amount: widget.dynamicQr.amount,
-        orderCode: widget.order.code,
-        tableName: widget.order.tableName,
-        method: settings.bankName,
-        accountNo: settings.accountNo,
+
+    // Đọc sẵn provider & navigator trước khi đóng dialog
+    final settings = ref.read(settingsProvider);
+    final tts = ref.read(ttsServiceProvider);
+    final notifNotifier = ref.read(notificationProvider.notifier);
+    final printer = ref.read(printerServiceProvider);
+    final currentStore = ref.read(currentStoreProvider);
+    final localDb = ref.read(localDbProvider);
+    final rootNav = mounted ? Navigator.of(context, rootNavigator: true) : null;
+    final messenger = mounted ? ScaffoldMessenger.maybeOf(context) : null;
+
+    final activeQr = _useStaticQr ? _staticQr : widget.dynamicQr;
+    final bankName = activeQr.bankName ?? settings.bankName;
+    final accountNo = activeQr.accountNo ?? settings.accountNo;
+    final accountName = activeQr.accountName ?? settings.accountName;
+    final bankInfo = '$bankName $accountNo • $accountName';
+
+    final tableName = _effectiveTableName;
+    final takeawayCode = _effectiveTakeawayCode;
+    final itemCount = _effectiveItemCount;
+    final badgeLabel = formatPaidBillBadge(
+          tableName: tableName,
+          takeawayCode: takeawayCode,
+        ) ??
+        tableName;
+
+    // Nếu webhook về khi đơn đang lưu cục bộ, cập nhật SQLite ngay
+    if (payload != null && (widget.isLocalOrder || settings.standaloneMode)) {
+      await localDb.markOrderPaidLocal(
+        widget.order.clientId ?? widget.order.id,
+        paidAmount: widget.dynamicQr.amount,
+        method: 'VIETQR',
       );
     }
+
+    // Chạy callback nghiệp vụ (đánh dấu PAID, giải phóng bàn, làm mới tiền live...)
+    if (widget.onConfirmPayment != null) {
+      await widget.onConfirmPayment!();
+    }
+
+    // Loa Heo Vàng đọc báo tiền
+    if (settings.speakerEnabled) {
+      if (payload != null) {
+        unawaited(tts.speakPayment(payload));
+      } else {
+        unawaited(tts.speakAmount(widget.dynamicQr.amount));
+      }
+    }
+
+    // Lưu lịch sử thông báo & bắn OS Heads-Up Notification
+    if (payload == null) {
+      unawaited(
+        notifNotifier.notify(
+          'Ting! Nhận VietQR ${formatPaidBillCode(widget.order.code)}',
+          'Nhận thành công ${fmtMoney(widget.dynamicQr.amount)} (${_useStaticQr ? 'QR Tĩnh' : 'QR Động'})',
+          type: 'payment',
+        ),
+      );
+    }
+    unawaited(
+      SystemNotificationService.instance.showPaymentAlert(
+        amount: widget.dynamicQr.amount,
+        orderCode: widget.order.code,
+        tableName: badgeLabel,
+        method: bankName,
+        accountNo: accountNo,
+        deduplicate: true,
+      ),
+    );
+
+    // Tự động in nếu bật autoPrint
     if (settings.autoPrint && settings.printerMac != null) {
-      await ref.read(printerServiceProvider).printReceipt(
-            order: widget.order,
-            store: ref.read(currentStoreProvider),
-            paper80: settings.paper80,
-            macAddress: settings.printerMac,
-          );
+      unawaited(
+        printer.printReceipt(
+          order: widget.order,
+          store: currentStore,
+          paper80: settings.paper80,
+          macAddress: settings.printerMac,
+        ),
+      );
+    }
+
+    final VoidCallback printAction = widget.onPrint ??
+        () {
+          unawaited(() async {
+            final ok = await printer.printReceipt(
+              order: widget.order,
+              store: currentStore,
+              paper80: settings.paper80,
+              macAddress: settings.printerMac,
+            );
+            messenger?.showSnackBar(
+              SnackBar(
+                content: Text(
+                  ok
+                      ? '🖨️ Đã gửi lệnh in hóa đơn ${formatPaidBillCode(widget.order.code)}'
+                      : 'Chưa kết nối máy in Bluetooth trong Cài đặt',
+                ),
+              ),
+            );
+          }());
+        };
+
+    if (!mounted) return;
+    Navigator.of(context).pop(true);
+
+    final overlayCtx = rootNav?.overlay?.context;
+    if (overlayCtx != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!overlayCtx.mounted) return;
+        showPaidBillDialog(
+          overlayCtx,
+          orderCode: widget.order.code,
+          amount: widget.dynamicQr.amount,
+          method: 'VIETQR',
+          tableName: tableName,
+          takeawayCode: takeawayCode,
+          itemCount: itemCount,
+          bankInfo: bankInfo,
+          onPrint: printAction,
+        );
+      });
     }
   }
 
   @override
   void dispose() {
     _sub?.cancel();
+    _pulseCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _manualConfirm() async {
+    if (_confirming || _confirmed) return;
+    setState(() => _confirming = true);
+
     final settings = ref.read(settingsProvider);
     if (widget.isLocalOrder || settings.standaloneMode) {
       await ref.read(localDbProvider).markOrderPaidLocal(
@@ -129,6 +308,7 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog> {
             );
         await _onPaidConfirmed(null);
       } else if (mounted) {
+        setState(() => _confirming = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(apiErrorMessage(e))),
         );
@@ -139,33 +319,179 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog> {
   @override
   Widget build(BuildContext context) {
     final activeQr = _useStaticQr ? _staticQr : widget.dynamicQr;
+    final settings = ref.watch(settingsProvider);
     final cs = Theme.of(context).colorScheme;
+    final bankName = activeQr.bankName ?? settings.bankName;
+    final accountNo = activeQr.accountNo ?? settings.accountNo;
+    final accountName = activeQr.accountName ?? settings.accountName;
+    final billCode = formatPaidBillCode(widget.order.code);
+    final targetBadge = formatPaidBillBadge(
+      tableName: _effectiveTableName,
+      takeawayCode: _effectiveTakeawayCode,
+    );
+    final isTakeaway = (_effectiveTakeawayCode ?? '').isNotEmpty ||
+        (targetBadge != null && targetBadge.startsWith('🛍️'));
 
-    return AlertDialog(
-      title: Text(
-        _confirmed ? 'Đã thanh toán VietQR!' : 'Thanh toán VietQR • Quan Thit',
-        textAlign: TextAlign.center,
-        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-      ),
-      content: SingleChildScrollView(
-        child: Column(
+    return PopScope(
+      canPop: false,
+      child: AlertDialog(
+        titlePadding: const EdgeInsets.fromLTRB(18, 16, 18, 6),
+        contentPadding: const EdgeInsets.fromLTRB(18, 8, 18, 8),
+        title: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (_confirmed) ...[
-              const Icon(Icons.check_circle, color: Colors.green, size: 72),
-              const SizedBox(height: 12),
-              Text(
-                'Ting! Nhận thành công ${fmtMoney(widget.dynamicQr.amount)}',
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.green,
+            const Text(
+              'Chuyển khoản VietQR • Quan Thit',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: cs.primary.withOpacity(0.12),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: cs.primary.withOpacity(0.4)),
+                  ),
+                  child: Text(
+                    'BILL $billCode',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      color: cs.primary,
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 4),
-              Text('Mã đơn: ${widget.order.code}'),
-            ] else ...[
+                if (targetBadge != null)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isTakeaway
+                          ? Colors.deepOrange.shade50
+                          : Colors.green.shade50,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: isTakeaway
+                            ? Colors.deepOrange.shade300
+                            : Colors.green.shade300,
+                      ),
+                    ),
+                    child: Text(
+                      targetBadge,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: isTakeaway
+                            ? Colors.deepOrange.shade900
+                            : Colors.green.shade900,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Live waiting status pill (pulsing + spinner)
+              if (_confirmed)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.green.shade50,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: Colors.green.shade400,
+                      width: 1.4,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.check_circle_rounded,
+                        size: 18,
+                        color: Colors.green.shade700,
+                      ),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Text(
+                          '✅ Đã nhận tiền chuyển khoản — đang chốt bill $billCode...',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.green.shade900,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                AnimatedBuilder(
+                  animation: _pulseCtrl,
+                  builder: (context, child) {
+                    final opacity =
+                        (0.65 + 0.35 * _pulseCtrl.value).clamp(0.0, 1.0).toDouble();
+                    return Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade50,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: Colors.amber.shade600.withOpacity(opacity),
+                          width: 1.4,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.2,
+                              color: Colors.amber.shade800,
+                            ),
+                          ),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Text(
+                              '⏳ Đang chờ tiền chuyển khoản về $bankName $accountNo...',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.amber.shade900,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              const SizedBox(height: 10),
+
+              // Dynamic / Static VietQR toggle
               SegmentedButton<bool>(
                 segments: const [
                   ButtonSegment(
@@ -184,6 +510,8 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog> {
                     setState(() => _useStaticQr = v.first),
               ),
               const SizedBox(height: 12),
+
+              // QR Code frame
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
@@ -198,52 +526,60 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog> {
                     ? QrImageView(
                         data: activeQr.qrString,
                         version: QrVersions.auto,
-                        size: 215,
+                        size: 210,
                         backgroundColor: Colors.white,
                       )
                     : const SizedBox(
-                        width: 215,
-                        height: 215,
+                        width: 210,
+                        height: 210,
                         child: Center(child: Text('Không có chuỗi QR')),
                       ),
               ),
               const SizedBox(height: 10),
+
+              // Amount
               Text(
                 _useStaticQr
                     ? 'QR Tĩnh tại quầy (Khách tự nhập ${fmtMoney(widget.dynamicQr.amount)})'
                     : fmtMoney(activeQr.amount),
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  fontSize: _useStaticQr ? 14 : 20,
-                  fontWeight: FontWeight.bold,
+                  fontSize: _useStaticQr ? 14 : 22,
+                  fontWeight: FontWeight.w900,
                   color: cs.primary,
                 ),
               ),
               const SizedBox(height: 6),
+
+              // Bank Account Info
               Text(
-                '${activeQr.bankName ?? defaultBankName} (${activeQr.bankBin ?? defaultBankBin})',
-                style: const TextStyle(fontWeight: FontWeight.w600),
+                '$bankName (${activeQr.bankBin ?? defaultBankBin})',
+                style: const TextStyle(fontWeight: FontWeight.w700),
               ),
               Text(
-                'STK: ${activeQr.accountNo ?? defaultAccountNo} • ${activeQr.accountName ?? defaultAccountName}',
+                'STK: $accountNo • $accountName',
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 13),
               ),
+
               if (!_useStaticQr)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Flexible(
                       child: Text(
-                        'Nội dung: ${activeQr.content}',
+                        'Nội dung CK: ${activeQr.content}',
                         style: const TextStyle(fontWeight: FontWeight.w600),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
                     IconButton(
                       icon: const Icon(Icons.copy, size: 18),
+                      tooltip: 'Sao chép nội dung CK',
                       onPressed: () {
-                        Clipboard.setData(ClipboardData(text: activeQr.content));
+                        Clipboard.setData(
+                          ClipboardData(text: activeQr.content),
+                        );
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
                             content: Text('Đã sao chép nội dung CK'),
@@ -253,70 +589,49 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog> {
                     ),
                   ],
                 ),
-              const SizedBox(height: 6),
-              if (widget.isLocalOrder ||
-                  ref.read(settingsProvider).standaloneMode)
-                Text(
-                  'Quét bằng App Ngân hàng bất kỳ rồi bấm "Xác nhận đã nhận tiền" để Loa Heo Vàng đọc báo.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: cs.onSurfaceVariant,
-                  ),
-                )
-              else
-                const Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                    SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        'Đang chờ ngân hàng báo tiền tự động...',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                    ),
-                  ],
+
+              const SizedBox(height: 4),
+              Text(
+                (widget.isLocalOrder || settings.standaloneMode)
+                    ? 'Quét bằng App Ngân hàng bất kỳ rồi bấm "✅ Đã nhận tiền (Xác nhận)" để chốt đơn.'
+                    : 'Tự động chốt đơn & báo Loa Heo Vàng ngay khi ngân hàng báo tiền, hoặc bấm xác nhận thủ công bên dưới.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: cs.onSurfaceVariant,
                 ),
+              ),
             ],
-          ],
+          ),
         ),
-      ),
-      actions: [
-        if (_confirmed) ...[
-          OutlinedButton.icon(
-            onPressed: () async {
-              final s = ref.read(settingsProvider);
-              await ref.read(printerServiceProvider).printReceipt(
-                    order: widget.order,
-                    store: ref.read(currentStoreProvider),
-                    paper80: s.paper80,
-                    macAddress: s.printerMac,
-                  );
-            },
-            icon: const Icon(Icons.print),
-            label: const Text('In hóa đơn'),
+        actionsPadding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
+        actions: [
+          TextButton(
+            onPressed: _confirming ? null : () => Navigator.of(context).pop(false),
+            child: const Text('Hủy / Đóng'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Hoàn tất'),
-          ),
-        ] else ...[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Đóng'),
-          ),
-          FilledButton.icon(
-            onPressed: _manualConfirm,
-            icon: const Icon(Icons.check_circle_outline, size: 18),
-            label: const Text('Xác nhận đã nhận tiền'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.green.shade700,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            ),
+            onPressed: (_confirming || _confirmed) ? null : _manualConfirm,
+            child: _confirming
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Text(
+                    '✅ Đã nhận tiền (Xác nhận)',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
           ),
         ],
-      ],
+      ),
     );
   }
 }

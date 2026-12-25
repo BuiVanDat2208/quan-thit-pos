@@ -59,6 +59,27 @@ export default function VietQrPanel({
 
   return (
     <div className="space-y-4 text-center">
+      {/* Live Waiting Banner — Always visible so staff know QR stays open until transfer completes */}
+      <div className="rounded-xl border border-amber-300 bg-gradient-to-r from-amber-50 via-yellow-50 to-amber-50 px-3.5 py-2.5 text-left shadow-sm">
+        <div className="flex items-start gap-2.5">
+          <span className="relative mt-1 flex h-3 w-3 shrink-0">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-500 opacity-75" />
+            <span className="relative inline-flex h-3 w-3 rounded-full bg-amber-500" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="animate-pulse text-xs font-bold leading-snug text-amber-900 sm:text-sm">
+              ⏳ Đang chờ tiền chuyển khoản về {bankName} {accountNo} ({accountName})...
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-700">
+              <span>Tự động hoàn tất &amp; hiện hóa đơn ngay khi nhận tiền</span>
+              <span className="rounded-full bg-amber-200/70 px-2 py-0.5 font-mono font-bold text-amber-900">
+                {mm}:{ss}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
       {/* Dynamic vs Static Tabs */}
       <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
         <button
@@ -87,11 +108,6 @@ export default function VietQrPanel({
 
       {tab === 'dynamic' ? (
         <>
-          <div className="inline-flex items-center gap-2 rounded-full bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800 border border-amber-200">
-            <span className="h-2 w-2 animate-ping rounded-full bg-amber-500" />
-            Đang chờ chuyển khoản tự động... ({mm}:{ss})
-          </div>
-
           <img
             src={dynamicUrl}
             alt="VietQR Động"
@@ -158,17 +174,17 @@ export default function VietQrPanel({
         </div>
       )}
 
-      <div className="flex flex-wrap justify-end gap-2 pt-1">
+      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
         <button type="button" className="btn-outline" onClick={onBack} disabled={submitting}>
           Quay lại
         </button>
         <button
           type="button"
-          className="btn bg-emerald-600 px-4 py-2 text-white hover:bg-emerald-700"
+          className="btn bg-emerald-600 px-4 py-2 font-semibold text-white shadow-sm hover:bg-emerald-700"
           disabled={submitting}
           onClick={onConfirmPaid}
         >
-          ✅ Xác nhận đã nhận tiền (Phát loa)
+          {submitting ? 'Đang xác nhận...' : '✅ Đã nhận tiền (Xác nhận thủ công)'}
         </button>
       </div>
     </div>

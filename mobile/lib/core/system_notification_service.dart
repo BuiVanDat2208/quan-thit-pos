@@ -19,6 +19,8 @@ class SystemNotificationService {
 
   bool _initialized = false;
   int _nextId = 1000;
+  String? _lastPaymentAlertKey;
+  DateTime? _lastPaymentAlertAt;
 
   int _allocateId() {
     _nextId = (_nextId + 1) & 0x7FFFFFFF;
@@ -114,7 +116,19 @@ class SystemNotificationService {
     String? tableName,
     String? method,
     String? accountNo,
+    bool deduplicate = false,
   }) async {
+    if (deduplicate) {
+      final now = DateTime.now();
+      final key = '${orderCode.trim().toUpperCase()}:$amount';
+      if (_lastPaymentAlertKey == key &&
+          _lastPaymentAlertAt != null &&
+          now.difference(_lastPaymentAlertAt!) < const Duration(seconds: 4)) {
+        return;
+      }
+      _lastPaymentAlertKey = key;
+      _lastPaymentAlertAt = now;
+    }
     final title = 'Quan Thit • Thanh toán +${fmtNum(amount)}đ';
     final parts = <String>[];
     final cleanTable = tableName?.trim() ?? '';

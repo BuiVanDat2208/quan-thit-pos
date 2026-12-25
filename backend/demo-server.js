@@ -2468,10 +2468,13 @@ api.post('/orders/:id/vietqr', async (req, res) => {
     content,
   });
 
-  // Trong chế độ demo: tự động giả lập ngân hàng gửi webhook báo tiền sau 6 giây + giải phóng bàn
-  setTimeout(() => {
-    confirmVietQrPayment(order, bankAccount, `DEMO_SEPAY_${Date.now()}`);
-  }, 6000);
+  // Mặc định KHÔNG tự giả lập xác nhận — chỉ đóng QR khi nhận webhook ngân hàng thật
+  // (SePay/Casso/PayOS) hoặc thu ngân bấm xác nhận. Chỉ tự giả lập nếu bật DEMO_AUTO_CONFIRM_VIETQR=true.
+  if (process.env.DEMO_AUTO_CONFIRM_VIETQR === 'true') {
+    setTimeout(() => {
+      confirmVietQrPayment(order, bankAccount, `DEMO_SEPAY_${Date.now()}`);
+    }, 6000);
+  }
 
   res.json({ ...qr, isStatic: false, bankAccount });
 });

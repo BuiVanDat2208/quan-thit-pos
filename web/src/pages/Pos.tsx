@@ -17,6 +17,7 @@ import { alertOrderCreated, alertPaymentReceived, alertTableEvent } from '../lib
 import { useAuth, useSettings } from '../store/auth';
 import Modal from '../components/Modal';
 import CameraScannerModal from '../components/CameraScannerModal';
+import PaidBillModal, { PaidBillData } from '../components/PaidBillModal';
 import { printKitchenTicket, printReceipt, ReceiptData } from '../components/Receipt';
 import VietQrPanel, { VietQrInfo } from '../components/VietQrPanel';
 import { toast } from '../components/Toast';
@@ -227,7 +228,13 @@ export default function Pos() {
   const [submitting, setSubmitting] = useState(false);
 
   // VietQR live waiting state
-  const [qrOrder, setQrOrder] = useState<{ id: string; code: string; qr: VietQrInfo } | null>(null);
+  const [qrOrder, setQrOrder] = useState<{
+    id: string;
+    code: string;
+    qr: VietQrInfo;
+    takeawayCode?: string;
+  } | null>(null);
+  const [paidBill, setPaidBill] = useState<PaidBillData | null>(null);
   const [lastReceipt, setLastReceipt] = useState<ReceiptData | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
 
@@ -607,34 +614,80 @@ export default function Pos() {
     payMethod: PayMethod,
     offline = false,
     takeawayCodeOverride?: string,
-  ): ReceiptData => ({
-    code,
-    createdAt: new Date().toISOString(),
-    cashier: user?.name || user?.email,
-    tableName,
-    orderType: orderMode,
-    takeawayCode: orderMode === 'TAKEAWAY' ? takeawayCodeOverride || existingTakeawayOrder?.takeawayCode : undefined,
-    recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
-    recipientPhone: orderMode === 'TAKEAWAY' ? recipientPhone.trim() || undefined : undefined,
-    pickupNote: orderMode === 'TAKEAWAY' ? pickupNote.trim() || undefined : undefined,
-    packagingNote: orderMode === 'TAKEAWAY' ? packagingNote.trim() || undefined : undefined,
-    customerName: selectedCustomer?.name,
-    items: cart.map((i) => ({
-      name: i.product.name,
-      qty: i.qty,
-      price: i.price,
-      discount: i.discount,
-      modifiers: i.modifiers,
-      note: i.note,
-    })),
-    subtotal,
-    discount: totalDiscount,
-    total: grandTotalWithExisting,
-    paid,
-    change: payMethod === 'CASH' ? Math.max(0, paid - grandTotalWithExisting) : 0,
-    debt: Math.max(0, grandTotalWithExisting - paid),
+  ): ReceiptData => {
+    const resolvedTakeawayCode =
+      orderMode === 'TAKEAWAY' ? takeawayCodeOverride || existingTakeawayOrder?.takeawayCode : undefined;
+    const resolvedTableName =
+      orderMode === 'TAKEAWAY'
+        ? resolvedTakeawayCode
+          ? `Mang về #${resolvedTakeawayCode}`
+          : 'Mang về'
+        : selectedTable?.name || 'Tại bàn';
+    const combinedItems = [
+      ...(existingActiveOrder?.items || []).map((it) => ({
+        name: it.product?.name || it.name,
+        qty: it.qty,
+        price: it.price,
+        discount: it.discount,
+        modifiers: it.modifiers,
+        note: it.note,
+      })),
+      ...cart.map((i) => ({
+        name: i.product.name,
+        qty: i.qty,
+        price: i.price,
+        discount: i.discount,
+        modifiers: i.modifiers,
+        note: i.note,
+      })),
+    ];
+    return {
+      code,
+      createdAt: new Date().toISOString(),
+      cashier: user?.name || user?.email,
+      tableName: resolvedTableName,
+      orderType: orderMode,
+      takeawayCode: resolvedTakeawayCode,
+      recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
+      recipientPhone: orderMode === 'TAKEAWAY' ? recipientPhone.trim() || undefined : undefined,
+      pickupNote: orderMode === 'TAKEAWAY' ? pickupNote.trim() || undefined : undefined,
+      packagingNote: orderMode === 'TAKEAWAY' ? packagingNote.trim() || undefined : undefined,
+      customerName: selectedCustomer?.name,
+      items: combinedItems,
+      subtotal: (existingActiveOrder?.subtotal || 0) + subtotal,
+      discount: (existingActiveOrder?.discount || 0) + totalDiscount,
+      total: grandTotalWithExisting,
+      paid,
+      change: payMethod === 'CASH' ? Math.max(0, paid - grandTotalWithExisting) : 0,
+      debt: Math.max(0, grandTotalWithExisting - paid),
+      method: payMethod,
+      offline,
+    };
+  };
+
+  const buildPaidBillData = (
+    rec: ReceiptData,
+    payMethod: PayMethod,
+    amountPaid: number,
+    bankAccount?: VietQrInfo['bankAccount'],
+    paidAt?: string,
+  ): PaidBillData => ({
+    orderCode: rec.code,
+    orderType: rec.orderType || orderMode,
+    tableName: orderMode === 'DINE_IN' ? selectedTable?.name || 'Tại bàn' : undefined,
+    takeawayCode: rec.takeawayCode,
+    amount: amountPaid,
+    paid: rec.paid,
+    change: rec.change,
     method: payMethod,
-    offline,
+    bankName: bankAccount?.bankName,
+    accountNo: bankAccount?.accountNo,
+    accountName: bankAccount?.accountName,
+    paidAt: paidAt || rec.createdAt || new Date().toISOString(),
+    itemCount: rec.items.reduce((s, it) => s + Number(it.qty || 1), 0),
+    cashier: rec.cashier || user?.name || user?.phone || user?.email,
+    recipientName: rec.recipientName,
+    receipt: rec,
   });
 
   const resetCart = (keepMode = true) => {
@@ -669,15 +722,34 @@ export default function Pos() {
     const onPay = (ev: Event) => {
       const p = (ev as CustomEvent<PaymentReceived>).detail;
       if (p.orderId === qrOrder.id || p.orderCode === qrOrder.code) {
-        const rec = buildReceipt(qrOrder.code, p.amount || grandTotalWithExisting, 'VIETQR', false, p.takeawayCode);
+        const payAmt = p.amount || qrOrder.qr.amount || grandTotalWithExisting;
+        const mvCode = p.takeawayCode || qrOrder.takeawayCode;
+        const rec = buildReceipt(qrOrder.code, payAmt, 'VIETQR', false, mvCode);
+        const billModalData = buildPaidBillData(rec, 'VIETQR', payAmt, qrOrder.qr.bankAccount, p.at);
         setLastReceipt(rec);
         if (autoPrint) printReceipt(rec);
-        toast.success(`Thanh toán VietQR thành công đơn ${qrOrder.code}!`);
+        if (!p._announcedByLayout) {
+          announcePayment(payAmt, p.speechText, false, qrOrder.id);
+          alertPaymentReceived({
+            orderId: qrOrder.id,
+            orderCode: qrOrder.code,
+            amount: payAmt,
+            method: 'VIETQR',
+            tableName: orderMode === 'TAKEAWAY' ? `Mang về #${mvCode || qrOrder.code}` : tableName,
+            bankAccountNo: p.bankAccountNo || qrOrder.qr.bankAccount?.accountNo || getLocalDefaultBankAccountNo(),
+            actorName: p.createdByName || user?.name || user?.phone,
+          });
+        }
+        toast.success(`✅ Thanh toán VietQR thành công đơn #${qrOrder.code}!`, { skipNotif: true });
         qc.invalidateQueries({ queryKey: ['orders'] });
         qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
         qc.invalidateQueries({ queryKey: ['tables'] });
         qc.invalidateQueries({ queryKey: ['inventory'] });
+        qc.invalidateQueries({ queryKey: ['shift-current'] });
+        qc.invalidateQueries({ queryKey: ['report-summary'] });
+        qc.invalidateQueries({ queryKey: ['reports'] });
         resetCart();
+        setPaidBill(billModalData);
       }
     };
     window.addEventListener('payment.received', onPay);
@@ -926,7 +998,7 @@ export default function Pos() {
 
       if (method === 'VIETQR') {
         const qr = (await api.post(`/orders/${targetOrderId}/vietqr`, {})).data as VietQrInfo;
-        setQrOrder({ id: targetOrderId, code: targetOrderCode, qr });
+        setQrOrder({ id: targetOrderId, code: targetOrderCode, qr, takeawayCode });
         setSubmitting(false);
         return;
       }
@@ -938,9 +1010,10 @@ export default function Pos() {
       }
 
       const rec = buildReceipt(targetOrderCode, paidAmt, method, false, takeawayCode);
+      const billModalData = method !== 'DEBT' ? buildPaidBillData(rec, method, payTargetTotal) : null;
       setLastReceipt(rec);
       if (autoPrint) printReceipt(rec);
-      announcePayment(payTargetTotal);
+      announcePayment(payTargetTotal, undefined, false, targetOrderId);
       alertPaymentReceived({
         orderId: targetOrderId,
         orderCode: targetOrderCode,
@@ -957,7 +1030,11 @@ export default function Pos() {
       qc.invalidateQueries({ queryKey: ['inventory'] });
       qc.invalidateQueries({ queryKey: ['shift-current'] });
       qc.invalidateQueries({ queryKey: ['report-summary'] });
+      qc.invalidateQueries({ queryKey: ['reports'] });
       resetCart();
+      if (billModalData) {
+        setPaidBill(billModalData);
+      }
     } catch (e) {
       const axErr = e as { message?: string; response?: unknown };
       if (!axErr.response && method !== 'VIETQR') {
@@ -974,18 +1051,20 @@ export default function Pos() {
     if (!qrOrder) return;
     setSubmitting(true);
     const payAmt = qrOrder.qr.amount || grandTotalWithExisting;
+    const mvCode = qrOrder.takeawayCode;
     try {
       await api.post(`/orders/${qrOrder.id}/pay`, { method: 'VIETQR', amount: payAmt });
-      const rec = buildReceipt(qrOrder.code, payAmt, 'VIETQR');
+      const rec = buildReceipt(qrOrder.code, payAmt, 'VIETQR', false, mvCode);
+      const billModalData = buildPaidBillData(rec, 'VIETQR', payAmt, qrOrder.qr.bankAccount);
       setLastReceipt(rec);
       if (autoPrint) printReceipt(rec);
-      announcePayment(payAmt);
+      announcePayment(payAmt, undefined, false, qrOrder.id);
       alertPaymentReceived({
         orderId: qrOrder.id,
         orderCode: qrOrder.code,
         amount: payAmt,
         method: 'VIETQR',
-        tableName,
+        tableName: orderMode === 'TAKEAWAY' ? `Mang về #${mvCode || qrOrder.code}` : tableName,
         bankAccountNo: qrOrder.qr.bankAccount?.accountNo || getLocalDefaultBankAccountNo(),
         actorName: user?.name || user?.phone,
       });
@@ -996,7 +1075,9 @@ export default function Pos() {
       qc.invalidateQueries({ queryKey: ['inventory'] });
       qc.invalidateQueries({ queryKey: ['shift-current'] });
       qc.invalidateQueries({ queryKey: ['report-summary'] });
+      qc.invalidateQueries({ queryKey: ['reports'] });
       resetCart();
+      setPaidBill(billModalData);
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
@@ -1808,6 +1889,7 @@ export default function Pos() {
         onClose={() => !submitting && setPayOpen(false)}
         title={qrOrder ? `Quét mã VietQR — Đơn ${qrOrder.code}` : `Thanh toán (${tableName})`}
         width="max-w-lg"
+        preventBackdropClose={Boolean(qrOrder)}
       >
         {qrOrder ? (
           <VietQrPanel
@@ -1916,6 +1998,8 @@ export default function Pos() {
         onClose={() => setScannerOpen(false)}
         onDetected={handleBarcodeDetected}
       />
+      {/* Paid Bill Success Modal */}
+      <PaidBillModal bill={paidBill} onClose={() => setPaidBill(null)} />
     </div>
   );
 }

@@ -5,6 +5,8 @@ import 'utils.dart';
 class TtsService {
   final FlutterTts _tts = FlutterTts();
   bool _initialized = false;
+  String? _lastSpokenText;
+  DateTime? _lastSpokenAt;
 
   Future<void> init() async {
     if (_initialized) return;
@@ -21,11 +23,20 @@ class TtsService {
   }
 
   Future<void> speak(String text) async {
-    if (text.trim().isEmpty) return;
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    final now = DateTime.now();
+    if (_lastSpokenText == trimmed &&
+        _lastSpokenAt != null &&
+        now.difference(_lastSpokenAt!) < const Duration(seconds: 3)) {
+      return;
+    }
+    _lastSpokenText = trimmed;
+    _lastSpokenAt = now;
     await init();
     try {
       await _tts.stop();
-      await _tts.speak(text);
+      await _tts.speak(trimmed);
     } catch (_) {}
   }
 

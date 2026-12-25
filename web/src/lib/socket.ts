@@ -15,6 +15,7 @@ export interface PaymentReceived {
   createdByName?: string;
   at?: string;
   speechText?: string;
+  _announcedByLayout?: boolean;
 }
 
 export interface OrderCreatedEvent {
