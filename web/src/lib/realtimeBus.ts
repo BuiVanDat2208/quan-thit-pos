@@ -4,7 +4,10 @@ export type RealtimeEventName =
   | 'order.updated'
   | 'inventory.updated'
   | 'kitchen.sent'
-  | 'table.updated';
+  | 'table.updated'
+  | 'table.created'
+  | 'table.opened'
+  | 'staff.created';
 
 export interface RealtimeEventPayload {
   orderId?: string;
@@ -12,11 +15,16 @@ export interface RealtimeEventPayload {
   storeId?: string;
   tableId?: string;
   tableName?: string;
+  area?: string;
+  seats?: number;
   total?: number;
   amount?: number;
   method?: string;
   createdByName?: string;
   createdByRole?: string;
+  staffName?: string;
+  staffPhone?: string;
+  staffRole?: string;
   message?: string;
   speechText?: string;
   bankAccountNo?: string;

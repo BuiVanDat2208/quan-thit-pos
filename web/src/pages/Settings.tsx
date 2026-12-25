@@ -6,6 +6,12 @@ import {
   buildStaticVietQrUrl,
   DEFAULT_BANK_ACCOUNT,
 } from '../lib/localDb';
+import {
+  alertPaymentReceived,
+  getNotificationPermission,
+  pushPhoneAlert,
+  requestBrowserNotificationPermission,
+} from '../lib/notify';
 import { useAuth, useSettings } from '../store/auth';
 import { announcePayment } from '../lib/speech';
 import { pendingCount, syncNow } from '../lib/offline';
@@ -42,6 +48,20 @@ export default function Settings() {
   const [pending, setPending] = useState(0);
   const [syncing, setSyncing] = useState(false);
 
+  // Browser Push Notification Permission State
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermission(),
+  );
+
+  // Owner Private Password Change Form
+  const [pwForm, setPwForm] = useState({
+    currentPassword: '',
+    newPassword: '',
+    confirmPassword: '',
+  });
+  const [showPw, setShowPw] = useState(false);
+  const [pwError, setPwError] = useState('');
+
   const [bankForm, setBankForm] = useState({
     id: DEFAULT_BANK_ACCOUNT.id,
     bankBin: DEFAULT_BANK_ACCOUNT.bankBin,
@@ -73,6 +93,68 @@ export default function Settings() {
   useEffect(() => {
     pendingCount().then(setPending);
   }, []);
+
+  const changePasswordMut = useMutation({
+    mutationFn: async () => {
+      if (!pwForm.currentPassword) throw new Error('Vui lòng nhập mật khẩu hiện tại');
+      if (pwForm.newPassword.trim().length < 4) throw new Error('Mật khẩu mới cần tối thiểu 4 ký tự');
+      if (pwForm.newPassword !== pwForm.confirmPassword) throw new Error('Mật khẩu nhập lại không khớp');
+      return (
+        await api.post('/auth/change-password', {
+          currentPassword: pwForm.currentPassword,
+          newPassword: pwForm.newPassword.trim(),
+        })
+      ).data;
+    },
+    onSuccess: () => {
+      setPwError('');
+      setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      pushPhoneAlert({
+        category: 'info',
+        title: 'Đã cập nhật Mật khẩu Chủ sở hữu 🔐',
+        body: 'Mật khẩu riêng mới đã có hiệu lực ngay cho cả đăng nhập & chuyển quyền.',
+      });
+      toast.success('🔐 Đổi mật khẩu Chủ sở hữu thành công!', { skipNotif: true });
+    },
+    onError: (e) => {
+      const msg = errMsg(e);
+      setPwError(msg);
+      toast.error(msg);
+    },
+  });
+
+  const handleChangePassword = (e: FormEvent) => {
+    e.preventDefault();
+    setPwError('');
+    changePasswordMut.mutate();
+  };
+
+  const handleEnableBrowserNotif = async () => {
+    const res = await requestBrowserNotificationPermission();
+    setNotifPerm(res);
+    if (res === 'granted') {
+      pushPhoneAlert({
+        category: 'payment',
+        title: 'Đã bật thông báo hệ thống 🔔',
+        body: 'Quan Thit sẽ gửi thông báo nổi kiểu điện thoại khi có thanh toán, đơn mới & mở bàn.',
+      });
+    } else if (res === 'denied') {
+      toast.error('Trình duyệt đang chặn quyền Thông báo. Vui lòng cho phép trong cài đặt trang web.');
+    } else if (res === 'unsupported') {
+      toast.info('Trình duyệt này chỉ hỗ trợ thông báo nổi trong ứng dụng (Heads-Up Pill).');
+    }
+  };
+
+  const handlePreviewHeadsUp = () => {
+    alertPaymentReceived({
+      orderCode: 'QT1005',
+      amount: testAmount || 150000,
+      method: 'VIETQR',
+      tableName: 'Bàn 03',
+      bankAccountNo: bankForm.accountNo || DEFAULT_BANK_ACCOUNT.accountNo,
+      actorName: user?.name || 'Thu ngân',
+    });
+  };
 
   const saveBankMut = useMutation({
     mutationFn: async () => {
@@ -142,7 +224,127 @@ export default function Settings() {
     <div className="mx-auto max-w-4xl space-y-4 pb-16 md:pb-4">
       <div>
         <h1 className="text-xl font-bold text-slate-900">⚙️ Cài đặt hệ thống — Quan Thit</h1>
-        <p className="text-xs text-slate-500">Loa báo tiền (Loa Heo Vàng), VietQR MB Bank, máy in nhiệt &amp; đồng bộ ngoại tuyến</p>
+        <p className="text-xs text-slate-500">
+          Bảo mật Chủ sở hữu, Thông báo kiểu điện thoại, Loa báo tiền (Loa Heo Vàng), VietQR MB Bank &amp; máy in nhiệt
+        </p>
+      </div>
+
+      {/* 🔐 Bảo mật — Đổi mật khẩu Chủ sở hữu (OWNER only) */}
+      {user?.role === 'OWNER' && (
+        <div className="card space-y-4 border-2 border-brand-200 bg-gradient-to-br from-brand-50/40 via-white to-orange-50/20">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">🔐 Bảo mật — Đổi mật khẩu Chủ sở hữu</h2>
+              <p className="text-xs text-slate-600">
+                Mật khẩu riêng bảo vệ đăng nhập Chủ sở hữu và ngăn nhân viên tự ý chuyển quyền quản trị (hoạt động cả Online &amp; Offline).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowPw((v) => !v)}
+              className="btn-outline px-2.5 py-1 text-xs"
+            >
+              {showPw ? '🙈 Ẩn mật khẩu' : '👁️ Hiện mật khẩu'}
+            </button>
+          </div>
+
+          <form onSubmit={handleChangePassword} className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <label className="label">Mật khẩu hiện tại</label>
+                <input
+                  type={showPw ? 'text' : 'password'}
+                  className="input font-mono"
+                  required
+                  placeholder="VD: 123456"
+                  value={pwForm.currentPassword}
+                  onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="label">Mật khẩu mới</label>
+                <input
+                  type={showPw ? 'text' : 'password'}
+                  className="input font-mono"
+                  required
+                  minLength={4}
+                  placeholder="Tối thiểu 4 ký tự"
+                  value={pwForm.newPassword}
+                  onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="label">Nhập lại mật khẩu mới</label>
+                <input
+                  type={showPw ? 'text' : 'password'}
+                  className="input font-mono"
+                  required
+                  minLength={4}
+                  placeholder="Nhập lại mật khẩu mới"
+                  value={pwForm.confirmPassword}
+                  onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
+                />
+              </div>
+            </div>
+
+            {pwError && <div className="rounded-lg bg-red-50 p-2 text-xs font-medium text-red-600">{pwError}</div>}
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500">
+                Tài khoản Chủ sở hữu: <b className="font-mono text-slate-700">{user.phone || user.email}</b>
+              </span>
+              <button type="submit" className="btn-primary" disabled={changePasswordMut.isPending}>
+                {changePasswordMut.isPending ? 'Đang cập nhật...' : '🔐 Cập nhật mật khẩu Chủ sở hữu'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 📱 Thông báo nổi kiểu điện thoại + Thông báo đẩy hệ thống */}
+      <div className="card space-y-3 border border-slate-200 bg-gradient-to-br from-slate-900 via-stone-900 to-slate-800 text-white">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-white">📱 Thông báo nổi kiểu điện thoại &amp; Thông báo hệ thống</h2>
+            <p className="text-xs text-zinc-300">
+              Hiển thị thẻ thông báo trượt từ cạnh trên màn hình (kiểu VietinBank iPay) kèm chuông và đẩy thông báo ra hệ thống mỗi khi có <b>Thanh toán</b>, <b>Đơn mới</b> hoặc <b>Tạo / Mở bàn</b>.
+            </p>
+          </div>
+          <span
+            className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+              notifPerm === 'granted'
+                ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40'
+                : notifPerm === 'denied'
+                  ? 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-400/40'
+                  : 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/40'
+            }`}
+          >
+            {notifPerm === 'granted'
+              ? '✓ Thông báo hệ thống đã bật'
+              : notifPerm === 'denied'
+                ? '✕ Đang bị chặn bởi trình duyệt'
+                : notifPerm === 'unsupported'
+                  ? '● Chỉ hỗ trợ trong ứng dụng'
+                  : '● Chưa bật thông báo hệ thống'}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button
+            type="button"
+            onClick={handleEnableBrowserNotif}
+            className="btn bg-gradient-to-r from-brand-500 to-orange-500 px-4 py-2 text-xs font-semibold text-white shadow hover:from-brand-600 hover:to-orange-600"
+          >
+            🔔 Bật thông báo hệ thống trên điện thoại/máy tính
+          </button>
+          <button
+            type="button"
+            onClick={handlePreviewHeadsUp}
+            className="btn border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20"
+          >
+            📱 Thử thông báo nổi (kiểu VietinBank iPay)
+          </button>
+        </div>
       </div>
 
       {/* Loa báo tiền (Loa Heo Vàng) + MB Bank QR Tĩnh/Động */}
@@ -190,7 +392,7 @@ export default function Settings() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-end gap-2 rounded-xl bg-white p-3 border border-amber-200/70">
+        <div className="flex flex-wrap items-end gap-2 rounded-xl border border-amber-200/70 bg-white p-3">
           <div className="w-48">
             <label className="label">Số tiền thử loa (VND)</label>
             <input
@@ -251,7 +453,7 @@ export default function Settings() {
               <div>
                 <label className="label">Chủ tài khoản (không dấu)</label>
                 <input
-                  className="input uppercase font-semibold"
+                  className="input font-semibold uppercase"
                   value={bankForm.accountName}
                   onChange={(e) => setBankForm({ ...bankForm, accountName: e.target.value.toUpperCase() })}
                 />
@@ -334,7 +536,7 @@ export default function Settings() {
           <div>Tên: <b>{store?.name || 'Quan Thit'}</b></div>
           <div>Địa chỉ: {store?.address || '—'}</div>
           <div>Điện thoại: {store?.phone || '—'}</div>
-          <div>Nhân viên: {user?.name || user?.email} ({user?.role})</div>
+          <div>Nhân viên: {user?.name || user?.phone || user?.email} ({user?.role})</div>
         </div>
       </div>
     </div>

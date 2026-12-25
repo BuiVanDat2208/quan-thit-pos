@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../core/settings.dart';
+import '../core/system_notification_service.dart';
 import '../core/utils.dart';
 import '../core/vietqr_local.dart';
 import '../models/models.dart';
@@ -969,6 +970,20 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
           '$staffName vừa tạo đơn #${localOrder.code} (${cart.tableName}) • ${fmtMoney(cart.total)} • $_methodLabel',
           type: 'order',
         );
+    await SystemNotificationService.instance.showOrderAlert(
+      orderCode: localOrder.code,
+      total: cart.total,
+      tableName: cart.tableName,
+      staffName: staffName,
+    );
+    if (_method != 'DEBT' && payAmount > 0) {
+      await SystemNotificationService.instance.showPaymentAlert(
+        amount: payAmount,
+        orderCode: localOrder.code,
+        tableName: cart.tableName,
+        method: _methodLabel,
+      );
+    }
 
     if (settings.autoPrint && settings.printerMac != null) {
       await ref.read(printerServiceProvider).printReceipt(
@@ -1100,6 +1115,20 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
             '$staffName vừa tạo đơn #${order.code} (${cart.tableName}) • ${fmtMoney(order.total)} • $_methodLabel',
             type: 'order',
           );
+      await SystemNotificationService.instance.showOrderAlert(
+        orderCode: order.code,
+        total: order.total,
+        tableName: cart.tableName,
+        staffName: staffName,
+      );
+      if (_method != 'DEBT' && payAmount > 0) {
+        await SystemNotificationService.instance.showPaymentAlert(
+          amount: payAmount,
+          orderCode: order.code,
+          tableName: cart.tableName,
+          method: _methodLabel,
+        );
+      }
 
       if (settings.autoPrint && settings.printerMac != null) {
         await ref.read(printerServiceProvider).printReceipt(

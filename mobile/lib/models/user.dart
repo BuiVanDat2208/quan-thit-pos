@@ -40,6 +40,8 @@ class User {
   final String role; // OWNER | MANAGER | CASHIER
   final String? tenantId;
   final List<String> storeIds;
+  final bool isActive;
+  final String? createdAt;
 
   const User({
     required this.id,
@@ -49,6 +51,8 @@ class User {
     required this.role,
     this.tenantId,
     this.storeIds = const [],
+    this.isActive = true,
+    this.createdAt,
   });
 
   factory User.fromJson(Map<String, dynamic> j) => User(
@@ -61,6 +65,10 @@ class User {
         storeIds: (j['storeIds'] is List)
             ? (j['storeIds'] as List).map((e) => e.toString()).toList()
             : const [],
+        isActive: j.containsKey('isActive')
+            ? j['isActive'] != false
+            : (j.containsKey('active') ? asInt(j['active']) != 0 : true),
+        createdAt: asStr(j['createdAt']),
       );
 
   bool get isOwner => role == 'OWNER';

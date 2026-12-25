@@ -17,6 +17,25 @@
 
 #print-root { display: none; }
 
+@keyframes headsup-slide-down {
+  0% {
+    opacity: 0;
+    transform: translateY(-28px) scale(0.95);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(3px) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-headsup {
+  animation: headsup-slide-down 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media print {
   body * { visibility: hidden; }
   #root { display: none; }

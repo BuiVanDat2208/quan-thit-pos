@@ -1,15 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, listOf } from '../lib/api';
-import { Role, Store, useAuth, useSettings } from '../store/auth';
+import { api, errMsg, listOf } from '../lib/api';
+import { Role, Store, useAuth, User, useSettings } from '../store/auth';
 import { NotificationType, useNotifications } from '../store/notifications';
 import { connectSocket, disconnectSocket, OrderCreatedEvent, PaymentReceived } from '../lib/socket';
-import { getLocalDemoSession } from '../lib/localDb';
+import { getLocalDefaultBankAccountNo, getLocalDemoSession, handleLocalRequest } from '../lib/localDb';
 import { playNotificationChime, RealtimeEventPayload, subscribeLocalEvent } from '../lib/realtimeBus';
+import {
+  alertOrderCreated,
+  alertPaymentReceived,
+  alertTableEvent,
+  getNotificationPermission,
+  pushPhoneAlert,
+  requestBrowserNotificationPermission,
+} from '../lib/notify';
 import { announcePayment } from '../lib/speech';
-import { dt, money } from '../lib/format';
+import { dt } from '../lib/format';
 import { onQueueChange, pendingCount, startAutoSync, syncNow } from '../lib/offline';
+import Modal from './Modal';
 import { toast } from './Toast';
 
 const ROLE_BADGE: Record<Role, { label: string; cls: string }> = {
@@ -54,11 +63,27 @@ export default function Layout() {
   const { items: notifications, markRead, markAllRead, clear: clearNotifications } = useNotifications();
   const nav = useNavigate();
   const qc = useQueryClient();
+
   const [online, setOnline] = useState(navigator.onLine);
   const [pending, setPending] = useState(0);
   const [collapsed, setCollapsed] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() => getNotificationPermission());
+
+  // Secure Switch-to-Owner Password Modal
+  const [ownerSwitchOpen, setOwnerSwitchOpen] = useState(false);
+  const [ownerSwitchPw, setOwnerSwitchPw] = useState('');
+  const [ownerSwitchErr, setOwnerSwitchErr] = useState('');
+  const [ownerSwitchLoading, setOwnerSwitchLoading] = useState(false);
+
+  // Switch-to-Staff Modal (from Owner -> Staff)
+  const [staffSwitchOpen, setStaffSwitchOpen] = useState(false);
+  const [staffSwitchPhone, setStaffSwitchPhone] = useState('');
+  const [staffSwitchPw, setStaffSwitchPw] = useState('');
+  const [staffSwitchErr, setStaffSwitchErr] = useState('');
+  const [staffSwitchLoading, setStaffSwitchLoading] = useState(false);
+
   const notifRef = useRef<HTMLDivElement>(null);
   const seenEventsRef = useRef<Set<string>>(new Set());
 
@@ -66,6 +91,7 @@ export default function Layout() {
 
   useEffect(() => {
     if (!notifOpen) return;
+    setNotifPerm(getNotificationPermission());
     const onDown = (e: MouseEvent) => {
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
@@ -122,15 +148,15 @@ export default function Layout() {
 
     const handleOrderCreated = (p: OrderCreatedEvent | RealtimeEventPayload) => {
       if (isDuplicate('order.created', p.orderId || p.orderCode)) return;
-      playNotificationChime();
       const amountVal = Number(p.total ?? p.amount ?? 0);
-      const tablePart = p.tableName ? ` (${p.tableName})` : '';
-      const amountPart = amountVal > 0 ? ` — ${money(amountVal)}` : '';
-      const message =
-        p.message ||
-        `${p.createdByName || 'Nhân viên'} vừa tạo đơn #${p.orderCode || ''}${tablePart}${amountPart}`;
-      useNotifications.getState().add({ title: 'Đơn hàng mới', message, type: 'order' });
-      toast.info(message, { skipNotif: true });
+      alertOrderCreated({
+        orderId: p.orderId,
+        orderCode: p.orderCode || '',
+        total: amountVal,
+        tableName: p.tableName,
+        actorName: p.createdByName || 'Nhân viên',
+        skipBroadcast: true,
+      });
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['reports'] });
@@ -142,12 +168,16 @@ export default function Layout() {
       if (isDuplicate('payment.received', p.orderId || p.orderCode)) return;
       const amt = Number(p.amount ?? ('total' in p ? p.total : 0) ?? 0);
       announcePayment(amt, p.speechText);
-      const tablePart = p.tableName ? ` (${p.tableName})` : '';
-      const message =
-        ('message' in p && p.message) ||
-        `Nhận thành công ${money(amt)} — đơn #${p.orderCode || ''}${tablePart}`;
-      useNotifications.getState().add({ title: 'Loa báo tiền', message, type: 'payment' });
-      toast.success(message, { skipNotif: true });
+      alertPaymentReceived({
+        orderId: p.orderId,
+        orderCode: p.orderCode || '',
+        amount: amt,
+        method: p.method,
+        tableName: p.tableName,
+        bankAccountNo: p.bankAccountNo || getLocalDefaultBankAccountNo(),
+        actorName: 'createdByName' in p ? p.createdByName : undefined,
+        skipBroadcast: true,
+      });
       window.dispatchEvent(new CustomEvent('payment.received', { detail: p }));
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['tables'] });
@@ -155,6 +185,34 @@ export default function Layout() {
       qc.invalidateQueries({ queryKey: ['report-summary'] });
       qc.invalidateQueries({ queryKey: ['shift-current'] });
       qc.invalidateQueries({ queryKey: ['einvoices'] });
+    };
+
+    const handleTableCreated = (p: RealtimeEventPayload) => {
+      if (isDuplicate('table.created', p.tableId || p.tableName)) return;
+      alertTableEvent({
+        kind: 'created',
+        tableId: p.tableId,
+        tableName: p.tableName || 'Bàn mới',
+        area: p.area,
+        seats: p.seats,
+        skipBroadcast: true,
+      });
+      qc.invalidateQueries({ queryKey: ['tables'] });
+    };
+
+    const handleTableOpened = (p: RealtimeEventPayload) => {
+      if (isDuplicate('table.opened', `${p.tableId || p.tableName}:${p.orderId || p.orderCode || ''}`)) return;
+      alertTableEvent({
+        kind: 'opened',
+        tableId: p.tableId,
+        tableName: p.tableName || 'Bàn',
+        area: p.area,
+        orderCode: p.orderCode,
+        actorName: p.createdByName,
+        skipBroadcast: true,
+      });
+      qc.invalidateQueries({ queryKey: ['tables'] });
+      qc.invalidateQueries({ queryKey: ['orders'] });
     };
 
     const handleKitchenSent = (p: RealtimeEventPayload) => {
@@ -184,6 +242,8 @@ export default function Layout() {
     const unsubLocal = subscribeLocalEvent((eventName, payload) => {
       if (eventName === 'order.created') handleOrderCreated(payload);
       else if (eventName === 'payment.received') handlePaymentReceived(payload);
+      else if (eventName === 'table.created') handleTableCreated(payload);
+      else if (eventName === 'table.opened') handleTableOpened(payload);
       else if (eventName === 'kitchen.sent') handleKitchenSent(payload);
       else if (eventName === 'table.updated') handleTableUpdated();
       else if (eventName === 'order.updated') handleOrderUpdated();
@@ -200,6 +260,8 @@ export default function Layout() {
     const s = connectSocket(accessToken, storeId);
     s.on('order.created', handleOrderCreated);
     s.on('payment.received', handlePaymentReceived);
+    s.on('table.created', handleTableCreated);
+    s.on('table.opened', handleTableOpened);
     s.on('kitchen.sent', handleKitchenSent);
     s.on('table.updated', handleTableUpdated);
     s.on('inventory.updated', handleInv);
@@ -208,6 +270,8 @@ export default function Layout() {
       unsubLocal();
       s.off('order.created', handleOrderCreated);
       s.off('payment.received', handlePaymentReceived);
+      s.off('table.created', handleTableCreated);
+      s.off('table.opened', handleTableOpened);
       s.off('kitchen.sent', handleKitchenSent);
       s.off('table.updated', handleTableUpdated);
       s.off('inventory.updated', handleInv);
@@ -215,18 +279,125 @@ export default function Layout() {
     };
   }, [accessToken, storeId, standaloneMode, qc]);
 
-  const switchDemoRole = () => {
-    if (standaloneMode) {
-      const nextRole: 'OWNER' | 'CASHIER' = user?.role === 'OWNER' ? 'CASHIER' : 'OWNER';
-      const demo = getLocalDemoSession(nextRole);
-      setSession(demo.accessToken, demo.refreshToken, demo.user);
-      setStores(demo.stores);
-      qc.invalidateQueries();
-      toast.info(`Đã chuyển sang vai trò ${nextRole === 'OWNER' ? '👑 Chủ sở hữu' : '👤 Nhân viên thu ngân'}`);
-      nav('/dashboard');
+  const handleEnableSystemNotifications = async () => {
+    const res = await requestBrowserNotificationPermission();
+    setNotifPerm(res);
+    if (res === 'granted') {
+      pushPhoneAlert({
+        category: 'info',
+        title: 'Đã bật thông báo hệ thống 🔔',
+        body: 'Bạn sẽ nhận thông báo tức thời khi có đơn mới, mở bàn hoặc thanh toán.',
+      });
+    } else if (res === 'denied') {
+      toast.error('Trình duyệt đang chặn thông báo — vui lòng bật lại trong cài đặt trình duyệt.');
+    } else if (res === 'unsupported') {
+      toast.info('Trình duyệt hiện tại chỉ hỗ trợ thông báo nổi trong ứng dụng.');
+    }
+  };
+
+  const handleRoleSwitchClick = () => {
+    if (user?.role === 'OWNER') {
+      if (standaloneMode) {
+        setStaffSwitchPhone('');
+        setStaffSwitchPw('');
+        setStaffSwitchErr('');
+        setStaffSwitchOpen(true);
+        return;
+      }
+      void logout();
       return;
     }
-    void logout();
+    // Cashier / Manager -> Owner ALWAYS requires Owner Private Password!
+    setOwnerSwitchPw('');
+    setOwnerSwitchErr('');
+    setOwnerSwitchOpen(true);
+  };
+
+  const submitSwitchToOwner = async (e: FormEvent) => {
+    e.preventDefault();
+    setOwnerSwitchErr('');
+    if (!ownerSwitchPw.trim()) {
+      setOwnerSwitchErr('Vui lòng nhập mật khẩu Chủ sở hữu');
+      return;
+    }
+    setOwnerSwitchLoading(true);
+    try {
+      const res = standaloneMode
+        ? await handleLocalRequest({
+            method: 'POST',
+            url: '/auth/verify-owner-password',
+            data: { password: ownerSwitchPw },
+          })
+        : await api.post('/auth/verify-owner-password', { password: ownerSwitchPw });
+
+      const data = res.data as {
+        ok?: boolean;
+        valid?: boolean;
+        accessToken?: string;
+        refreshToken?: string;
+        user?: User;
+        stores?: Store[];
+      };
+
+      if (data.accessToken && data.user) {
+        setSession(data.accessToken, data.refreshToken || refreshToken || '', data.user);
+        if (data.stores?.length) setStores(data.stores);
+      } else if (standaloneMode) {
+        const demo = getLocalDemoSession('OWNER');
+        setSession(demo.accessToken, demo.refreshToken, demo.user);
+        setStores(demo.stores);
+      } else {
+        // Backend verified password without returning new token -> guide to owner login or update if user returned
+        if (data.user) {
+          useAuth.getState().setUser(data.user);
+        }
+      }
+
+      setOwnerSwitchOpen(false);
+      setOwnerSwitchPw('');
+      qc.invalidateQueries();
+      toast.success('👑 Xác thực thành công — Đã chuyển sang vai trò Chủ sở hữu');
+      nav('/dashboard');
+    } catch (e2) {
+      setOwnerSwitchErr(errMsg(e2));
+    } finally {
+      setOwnerSwitchLoading(false);
+    }
+  };
+
+  const submitSwitchToStaff = async (e: FormEvent) => {
+    e.preventDefault();
+    setStaffSwitchErr('');
+    if (!staffSwitchPhone.trim() || !staffSwitchPw) {
+      setStaffSwitchErr('Vui lòng nhập SĐT nhân viên và mật khẩu');
+      return;
+    }
+    setStaffSwitchLoading(true);
+    try {
+      const res = await handleLocalRequest({
+        method: 'POST',
+        url: '/auth/login',
+        data: {
+          identifier: staffSwitchPhone.trim(),
+          phone: staffSwitchPhone.trim(),
+          email: staffSwitchPhone.trim(),
+          password: staffSwitchPw,
+        },
+      });
+      const data = res.data as { accessToken: string; refreshToken: string; user: User; stores?: Store[] };
+      setSession(data.accessToken, data.refreshToken, data.user);
+      if (data.stores?.length) setStores(data.stores);
+      setStaffSwitchOpen(false);
+      setStaffSwitchPhone('');
+      setStaffSwitchPw('');
+      qc.invalidateQueries();
+      toast.info(`👤 Đã chuyển sang tài khoản ${data.user.name || data.user.phone}`);
+      nav('/dashboard');
+    } catch (e2) {
+      setStaffSwitchErr(errMsg(e2));
+    } finally {
+      setStaffSwitchLoading(false);
+    }
   };
 
   const logout = async () => {
@@ -248,6 +419,9 @@ export default function Layout() {
     .map((p) => items.find((i) => i.to === p))
     .filter((x): x is (typeof NAV)[number] => Boolean(x));
   const mobileMore = items.filter((i) => !mobilePrimaryPaths.includes(i.to));
+
+  const switchBtnLabel =
+    user?.role === 'OWNER' ? '👤 Chuyển sang Nhân viên' : '👑 Chuyển sang Chủ sở hữu';
 
   return (
     <div className="flex h-screen bg-slate-100">
@@ -388,6 +562,20 @@ export default function Layout() {
                       )}
                     </div>
                   </div>
+
+                  {/* 1-click System Push Notification permission bar */}
+                  {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
+                    <div className="border-b border-amber-200/80 bg-amber-50 px-3 py-2">
+                      <button
+                        type="button"
+                        onClick={handleEnableSystemNotifications}
+                        className="w-full rounded-lg bg-gradient-to-r from-brand-500 to-orange-500 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:from-brand-600 hover:to-orange-600"
+                      >
+                        🔔 Bật thông báo hệ thống trên điện thoại/máy tính
+                      </button>
+                    </div>
+                  )}
+
                   <div className="max-h-96 divide-y divide-slate-100 overflow-y-auto">
                     {notifications.length === 0 ? (
                       <div className="px-4 py-8 text-center text-sm text-slate-400">Chưa có thông báo nào</div>
@@ -430,7 +618,7 @@ export default function Layout() {
 
             <div className="hidden items-center gap-2 lg:flex">
               <span className="max-w-[150px] truncate text-sm font-medium text-slate-700">
-                {user?.name || user?.email}
+                {user?.name || user?.phone || user?.email}
               </span>
               {user?.role && (
                 <span
@@ -445,11 +633,19 @@ export default function Layout() {
 
             <button
               type="button"
-              className="btn-outline hidden px-2.5 py-1.5 text-xs sm:inline-flex"
-              onClick={switchDemoRole}
-              title={standaloneMode ? 'Chuyển nhanh giữa Chủ sở hữu và Nhân viên' : 'Đăng xuất để đổi tài khoản'}
+              className={`hidden px-2.5 py-1.5 text-xs sm:inline-flex ${
+                user?.role === 'OWNER'
+                  ? 'btn-outline'
+                  : 'btn border border-amber-300 bg-amber-50 font-semibold text-amber-900 hover:bg-amber-100'
+              }`}
+              onClick={handleRoleSwitchClick}
+              title={
+                user?.role === 'OWNER'
+                  ? 'Chuyển sang tài khoản nhân viên'
+                  : 'Nhập mật khẩu riêng của Chủ sở hữu để chuyển quyền'
+              }
             >
-              🔄 Đổi vai trò
+              {switchBtnLabel}
             </button>
             <button type="button" className="btn-outline px-2.5 py-1.5 text-xs" onClick={logout}>
               Đăng xuất
@@ -469,7 +665,7 @@ export default function Layout() {
         </main>
       </div>
 
-      {/* Mobile Responsive Bottom Navigation Bar (mSeller-style) */}
+      {/* Mobile Responsive Bottom Navigation Bar */}
       <nav className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-slate-200 bg-white px-1 py-1 shadow-lg md:hidden">
         {mobilePrimary.map((n) => (
           <NavLink
@@ -508,9 +704,13 @@ export default function Layout() {
             <div className="mb-3 flex items-center justify-between border-b pb-2">
               <div>
                 <div className="font-bold text-slate-900">🔥 Quan Thit — Danh mục tính năng</div>
-                <div className="text-xs text-slate-500">{user?.name} ({ROLE_BADGE[user?.role || 'OWNER']?.label})</div>
+                <div className="text-xs text-slate-500">
+                  {user?.name || user?.phone} ({ROLE_BADGE[user?.role || 'OWNER']?.label})
+                </div>
               </div>
-              <button type="button" className="text-xl text-slate-400" onClick={() => setMoreOpen(false)}>×</button>
+              <button type="button" className="text-xl text-slate-400" onClick={() => setMoreOpen(false)}>
+                ×
+              </button>
             </div>
             <div className="grid grid-cols-3 gap-2">
               {mobileMore.map((n) => (
@@ -531,17 +731,113 @@ export default function Layout() {
                 type="button"
                 onClick={() => {
                   setMoreOpen(false);
-                  switchDemoRole();
+                  handleRoleSwitchClick();
                 }}
                 className="flex flex-col items-center rounded-xl border border-amber-200 bg-amber-50 p-3 text-center text-xs font-semibold text-amber-800"
               >
-                <span className="mb-1 text-xl">🔄</span>
-                <span>Đổi vai trò</span>
+                <span className="mb-1 text-xl">{user?.role === 'OWNER' ? '👤' : '👑'}</span>
+                <span>{user?.role === 'OWNER' ? 'Sang NV' : 'Sang Chủ'}</span>
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* Secure Modal: Nhập Mật khẩu Chủ sở hữu để chuyển từ Nhân viên -> Chủ sở hữu */}
+      <Modal
+        open={ownerSwitchOpen}
+        onClose={() => setOwnerSwitchOpen(false)}
+        title="🔐 Nhập Mật khẩu Chủ sở hữu"
+        width="max-w-sm"
+      >
+        <form onSubmit={submitSwitchToOwner} className="space-y-3">
+          <p className="text-xs text-slate-600">
+            Để chuyển sang quyền <b>👑 Chủ sở hữu</b>, vui lòng nhập mật khẩu riêng của Chủ sở hữu.
+          </p>
+          <div>
+            <label className="label">Mật khẩu Chủ sở hữu</label>
+            <input
+              type="password"
+              className="input font-mono"
+              required
+              autoFocus
+              placeholder="Nhập mật khẩu riêng của Chủ sở hữu..."
+              value={ownerSwitchPw}
+              onChange={(e) => setOwnerSwitchPw(e.target.value)}
+            />
+          </div>
+          {ownerSwitchErr && (
+            <div className="rounded-lg bg-red-50 p-2 text-xs font-medium text-red-600">{ownerSwitchErr}</div>
+          )}
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" className="btn-outline" onClick={() => setOwnerSwitchOpen(false)}>
+              Huỷ
+            </button>
+            <button type="submit" className="btn-primary" disabled={ownerSwitchLoading}>
+              {ownerSwitchLoading ? 'Đang xác thực...' : '👑 Xác nhận chuyển quyền'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Chuyển từ Chủ sở hữu -> Đăng nhập Nhân viên (Offline) */}
+      <Modal
+        open={staffSwitchOpen}
+        onClose={() => setStaffSwitchOpen(false)}
+        title="👤 Chuyển sang tài khoản Nhân viên"
+        width="max-w-sm"
+      >
+        <form onSubmit={submitSwitchToStaff} className="space-y-3">
+          <p className="text-xs text-slate-600">
+            Đăng nhập bằng SĐT nhân viên để giao ca bán hàng (nhân viên sẽ không thể quay lại quyền Chủ nếu không có mật khẩu Chủ sở hữu).
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setStaffSwitchPhone('0903333444');
+              setStaffSwitchPw('123456');
+              setStaffSwitchErr('');
+            }}
+            className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-left text-xs font-medium text-emerald-800 hover:bg-emerald-100"
+          >
+            ⚡ Điền nhanh Thu ngân mẫu (<span className="font-mono font-bold">0903333444</span> / <span className="font-mono font-bold">123456</span>)
+          </button>
+          <div>
+            <label className="label">Số điện thoại nhân viên</label>
+            <input
+              className="input font-mono font-semibold"
+              inputMode="tel"
+              required
+              autoFocus
+              placeholder="VD: 0903333444"
+              value={staffSwitchPhone}
+              onChange={(e) => setStaffSwitchPhone(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="label">Mật khẩu nhân viên</label>
+            <input
+              type="password"
+              className="input font-mono"
+              required
+              placeholder="Nhập mật khẩu"
+              value={staffSwitchPw}
+              onChange={(e) => setStaffSwitchPw(e.target.value)}
+            />
+          </div>
+          {staffSwitchErr && (
+            <div className="rounded-lg bg-red-50 p-2 text-xs font-medium text-red-600">{staffSwitchErr}</div>
+          )}
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" className="btn-outline" onClick={() => setStaffSwitchOpen(false)}>
+              Huỷ
+            </button>
+            <button type="submit" className="btn bg-emerald-600 text-white hover:bg-emerald-700" disabled={staffSwitchLoading}>
+              {staffSwitchLoading ? 'Đang chuyển...' : '👤 Chuyển sang Nhân viên'}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

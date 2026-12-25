@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/settings.dart';
+import '../core/system_notification_service.dart';
 import '../core/utils.dart';
 import '../providers/app_providers.dart';
 import '../providers/notification_provider.dart';
@@ -17,6 +18,7 @@ import 'products_screen.dart';
 import 'reports_screen.dart';
 import 'settings_screen.dart';
 import 'shifts_screen.dart';
+import 'staff_screen.dart';
 import 'tables_screen.dart';
 
 class HomeShell extends ConsumerStatefulWidget {
@@ -45,15 +47,20 @@ class _NavItem {
 class _HomeShellState extends ConsumerState<HomeShell> {
   StreamSubscription<Map<String, dynamic>>? _paymentSub;
   StreamSubscription<Map<String, dynamic>>? _orderCreatedSub;
+  StreamSubscription<Map<String, dynamic>>? _tableCreatedSub;
 
   @override
   void initState() {
     super.initState();
     final socket = ref.read(socketServiceProvider);
     _paymentSub = socket.onPaymentReceived.listen((payload) async {
-      final speakerOn = ref.read(settingsProvider).speakerEnabled;
+      final settings = ref.read(settingsProvider);
+      final speakerOn = settings.speakerEnabled;
       final amount = asInt(payload['amount']);
       final code = asStr(payload['orderCode']) ?? '';
+      final tableName = asStr(payload['tableName']);
+      final accountNo = asStr(payload['bankAccountNo']) ?? settings.accountNo;
+      final bankName = asStr(payload['bankName']) ?? settings.bankName;
       if (speakerOn) {
         await ref.read(ttsServiceProvider).speakPayment(payload);
       }
@@ -62,6 +69,13 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             'Nhận thành công ${fmtMoney(amount)}${code.isNotEmpty ? ' — Đơn $code' : ''}',
             type: 'payment',
           );
+      await SystemNotificationService.instance.showPaymentAlert(
+        amount: amount,
+        orderCode: code,
+        tableName: tableName,
+        method: bankName,
+        accountNo: accountNo,
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -93,6 +107,12 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             msg,
             type: 'order',
           );
+      await SystemNotificationService.instance.showOrderAlert(
+        orderCode: code,
+        total: total,
+        tableName: tableName,
+        staffName: staffName,
+      );
 
       final speakerOn = ref.read(settingsProvider).speakerEnabled;
       if (speakerOn) {
@@ -112,12 +132,48 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         );
       }
     });
+
+    _tableCreatedSub = socket.tableCreatedStream.listen((payload) async {
+      final tableName = asStr(payload['tableName']) ??
+          asStr(payload['name']) ??
+          'Bàn mới';
+      final areaName = asStr(payload['areaName']) ??
+          asStr(payload['area']) ??
+          'Tầng 1';
+      final action = asStr(payload['action']) ?? 'Tạo bàn mới';
+      final staffName = asStr(payload['staffName']) ??
+          asStr(payload['createdByName']);
+      final msg =
+          '$action $tableName • Khu vực $areaName${staffName != null ? ' • NV $staffName' : ''}';
+
+      await ref.read(notificationProvider.notifier).notify(
+            'Cập nhật sơ đồ bàn',
+            msg,
+            type: 'order',
+          );
+      await SystemNotificationService.instance.showTableAlert(
+        tableName: tableName,
+        areaName: areaName,
+        action: action,
+        staffName: staffName,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.indigo.shade700,
+            duration: const Duration(seconds: 4),
+            content: Text(msg),
+          ),
+        );
+      }
+    });
   }
 
   @override
   void dispose() {
     _paymentSub?.cancel();
     _orderCreatedSub?.cancel();
+    _tableCreatedSub?.cancel();
     super.dispose();
   }
 
@@ -375,6 +431,13 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                 title: const Text('Tồn kho & Kiểm kho'),
                 onTap: () => _openExtraScreen(const InventoryScreen()),
               ),
+            if (isManagerOrOwner)
+              ListTile(
+                leading: const Icon(Icons.manage_accounts_outlined),
+                title: const Text('Nhân viên'),
+                subtitle: const Text('Tạo & quản lý tài khoản bằng SĐT'),
+                onTap: () => _openExtraScreen(const StaffScreen()),
+              ),
             ListTile(
               leading: const Icon(Icons.people_outline),
               title: const Text('Khách hàng & Công nợ'),
@@ -588,6 +651,14 @@ class _MoreMenuTab extends ConsumerWidget {
                   subtitle: const Text('Nhập kho, xuất kho, điều chỉnh tồn'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _push(context, const InventoryScreen()),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(Icons.manage_accounts_outlined, color: Colors.deepOrange.shade700),
+                  title: const Text('Quản lý nhân viên (SĐT)'),
+                  subtitle: const Text('Tạo nhân viên bằng SĐT, đổi mật khẩu, phân quyền'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _push(context, const StaffScreen()),
                 ),
                 const Divider(height: 1),
               ],

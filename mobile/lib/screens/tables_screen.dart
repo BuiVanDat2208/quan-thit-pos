@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../core/settings.dart';
+import '../core/system_notification_service.dart';
 import '../core/utils.dart';
 import '../core/vietqr_local.dart';
 import '../models/models.dart';
@@ -115,6 +116,12 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
                   Navigator.of(ctx).pop();
                   ref.read(posCartProvider.notifier).loadFromTable(table);
                   ref.read(homeTabIndexProvider.notifier).state = 2; // POS
+                  SystemNotificationService.instance.showTableAlert(
+                    tableName: table.name,
+                    areaName: table.area,
+                    action: 'Mở bàn',
+                    staffName: ref.read(authProvider).user?.name,
+                  );
                 },
                 icon: const Icon(Icons.restaurant_menu),
                 label: const Text('Mở bàn & Gọi món ngay'),
@@ -148,6 +155,147 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
     );
   }
 
+  Future<void> _showCreateTableDialog() async {
+    final nameCtrl = TextEditingController();
+    final rateCtrl = TextEditingController(text: '150000');
+    final areas = tableAreas.where((a) => a != 'Tất cả').toList();
+    String selectedArea = areas.first;
+    bool isTimedRoom = false;
+    int rounding = 15;
+    String? errText;
+
+    final created = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.add_business_outlined),
+              SizedBox(width: 8),
+              Text(
+                'Tạo bàn / phòng mới',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Tên bàn / phòng (VD: Bàn 17, VIP 04)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: selectedArea,
+                  decoration: const InputDecoration(
+                    labelText: 'Khu vực',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: areas
+                      .map(
+                        (a) => DropdownMenuItem<String>(
+                          value: a,
+                          child: Text(a),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (v) {
+                    if (v == null) return;
+                    setDlg(() {
+                      selectedArea = v;
+                      if (v == 'Phòng VIP') isTimedRoom = true;
+                    });
+                  },
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Phòng tính giờ (VIP / Karaoke / Bi-a)'),
+                  value: isTimedRoom,
+                  onChanged: (v) => setDlg(() => isTimedRoom = v),
+                ),
+                if (isTimedRoom) ...[
+                  TextField(
+                    controller: rateCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Đơn giá theo giờ (VND)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    children: [15, 30, 60].map((m) {
+                      return ChoiceChip(
+                        label: Text('Làm tròn ${m}p'),
+                        selected: rounding == m,
+                        onSelected: (_) => setDlg(() => rounding = m),
+                      );
+                    }).toList(),
+                  ),
+                ],
+                if (errText != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    errText!,
+                    style: TextStyle(
+                      color: Theme.of(ctx).colorScheme.error,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final name = nameCtrl.text.trim();
+                if (name.isEmpty) {
+                  setDlg(() => errText = 'Vui lòng nhập tên bàn hoặc phòng');
+                  return;
+                }
+                await ref.read(tablesProvider.notifier).createTable(
+                      name: name,
+                      area: selectedArea,
+                      isTimedRoom: isTimedRoom,
+                      hourlyRate: parseMoneyInput(rateCtrl.text),
+                      roundingMinutes: rounding,
+                    );
+                if (ctx.mounted) Navigator.of(ctx).pop(true);
+              },
+              child: const Text('Tạo bàn'),
+            ),
+          ],
+        ),
+      ),
+    );
+    nameCtrl.dispose();
+    rateCtrl.dispose();
+
+    if (created == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: Colors.green,
+          content: Text('Đã tạo bàn mới thành công!'),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(tablesProvider);
@@ -156,7 +304,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
 
     return Column(
       children: [
-        // Thanh tóm tắt trạng thái bàn
+        // Thanh tóm tắt trạng thái bàn + Tạo bàn mới
         Container(
           width: double.infinity,
           padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
@@ -166,7 +314,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
                 color: cs.primary,
                 text: 'Đang ngồi: ${state.occupiedCount}',
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               _statusPill(
                 color: Colors.grey.shade600,
                 text:
@@ -178,7 +326,15 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
                   color: cs.primary,
+                  fontSize: 13,
                 ),
+              ),
+              const SizedBox(width: 6),
+              IconButton.filledTonal(
+                tooltip: 'Tạo bàn mới',
+                visualDensity: VisualDensity.compact,
+                onPressed: _showCreateTableDialog,
+                icon: const Icon(Icons.add, size: 18),
               ),
             ],
           ),
@@ -450,6 +606,14 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
     setState(() => _busy = true);
     final sentItems =
         await ref.read(tablesProvider.notifier).sendToKitchen(table.id);
+    if (sentItems.isNotEmpty) {
+      await SystemNotificationService.instance.showOrderAlert(
+        orderCode: table.name,
+        total: table.provisionalTotal,
+        tableName: table.name,
+        staffName: ref.read(authProvider).user?.name,
+      );
+    }
     final settings = ref.read(settingsProvider);
     bool printed = false;
     if (settings.printerMac != null && sentItems.isNotEmpty) {
@@ -1080,11 +1244,18 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
       );
       if (paidOk != true) return;
     } else {
+      final methodLabel = method == 'CARD' ? 'Thẻ' : 'Tiền mặt';
       await ref.read(notificationProvider.notifier).notify(
             'Thanh toán thành công #${createdOrder.code}',
-            '${table.name} • ${fmtMoney(total)} • ${method == 'CARD' ? 'Thẻ' : 'Tiền mặt'}',
+            '${table.name} • ${fmtMoney(total)} • $methodLabel',
             type: 'payment',
           );
+      await SystemNotificationService.instance.showPaymentAlert(
+        amount: total,
+        orderCode: createdOrder.code,
+        tableName: table.name,
+        method: methodLabel,
+      );
       if (settings.autoPrint && settings.printerMac != null) {
         await ref.read(printerServiceProvider).printReceipt(
               order: createdOrder,

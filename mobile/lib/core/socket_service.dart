@@ -11,6 +11,7 @@ class SocketService {
   final _paymentCtrl = StreamController<Map<String, dynamic>>.broadcast();
   final _orderCtrl = StreamController<Map<String, dynamic>>.broadcast();
   final _orderCreatedCtrl = StreamController<Map<String, dynamic>>.broadcast();
+  final _tableCreatedCtrl = StreamController<Map<String, dynamic>>.broadcast();
   final _inventoryCtrl = StreamController<Map<String, dynamic>>.broadcast();
   final _connCtrl = StreamController<bool>.broadcast();
 
@@ -18,6 +19,8 @@ class SocketService {
   Stream<Map<String, dynamic>> get onOrderUpdated => _orderCtrl.stream;
   Stream<Map<String, dynamic>> get orderCreatedStream =>
       _orderCreatedCtrl.stream;
+  Stream<Map<String, dynamic>> get tableCreatedStream =>
+      _tableCreatedCtrl.stream;
   Stream<Map<String, dynamic>> get onInventoryUpdated => _inventoryCtrl.stream;
   Stream<bool> get onConnectionChanged => _connCtrl.stream;
   bool get isConnected => _connected;
@@ -78,6 +81,11 @@ class SocketService {
       if (map.isNotEmpty) _orderCreatedCtrl.add(map);
     });
 
+    _socket!.on('table.created', (data) {
+      final map = asMap(data);
+      if (map.isNotEmpty) _tableCreatedCtrl.add(map);
+    });
+
     _socket!.on('inventory.updated', (data) {
       final map = asMap(data);
       if (map.isNotEmpty) _inventoryCtrl.add(map);
@@ -108,6 +116,7 @@ class SocketService {
     _paymentCtrl.close();
     _orderCtrl.close();
     _orderCreatedCtrl.close();
+    _tableCreatedCtrl.close();
     _inventoryCtrl.close();
     _connCtrl.close();
   }

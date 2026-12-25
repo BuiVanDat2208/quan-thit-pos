@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../core/settings.dart';
+import '../core/system_notification_service.dart';
 import '../core/utils.dart';
 import '../core/vietqr_local.dart';
 import '../models/models.dart';
@@ -78,6 +79,13 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog> {
             'Nhận thành công ${fmtMoney(widget.dynamicQr.amount)} (${_useStaticQr ? 'QR Tĩnh' : 'QR Động'})',
             type: 'payment',
           );
+      await SystemNotificationService.instance.showPaymentAlert(
+        amount: widget.dynamicQr.amount,
+        orderCode: widget.order.code,
+        tableName: widget.order.tableName,
+        method: settings.bankName,
+        accountNo: settings.accountNo,
+      );
     }
     if (settings.autoPrint && settings.printerMac != null) {
       await ref.read(printerServiceProvider).printReceipt(

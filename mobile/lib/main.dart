@@ -7,7 +7,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app.dart';
 import 'core/api_client.dart';
 import 'core/settings.dart';
+import 'core/system_notification_service.dart';
 import 'core/tts_service.dart';
+import 'core/utils.dart';
 import 'providers/app_providers.dart';
 
 /// Handler nhận thông báo FCM khi ứng dụng đang chạy nền hoặc đã đóng.
@@ -34,6 +36,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeDateFormatting('vi');
+  await SystemNotificationService.instance.init();
 
   final prefs = await SharedPreferences.getInstance();
   final tokenStore = TokenStore();
@@ -44,13 +47,27 @@ Future<void> main() async {
     await Firebase.initializeApp();
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
     FirebaseMessaging.onMessage.listen((RemoteMessage message) async {
-      final speakerEnabled = prefs.getBool('speakerEnabled') ?? true;
-      if (!speakerEnabled) return;
       final data = message.data;
       if (data['type'] == 'payment.received' ||
           data.containsKey('speechText') ||
           data.containsKey('amount')) {
-        await TtsService().speakPayment(data);
+        final amount = asInt(data['amount']);
+        final orderCode = asStr(data['orderCode']) ?? '';
+        final tableName = asStr(data['tableName']);
+        final bankAccountNo = asStr(data['bankAccountNo']);
+        if (amount > 0) {
+          await SystemNotificationService.instance.showPaymentAlert(
+            amount: amount,
+            orderCode: orderCode,
+            tableName: tableName,
+            accountNo: bankAccountNo,
+            method: asStr(data['bankName']) ?? 'VietQR',
+          );
+        }
+        final speakerEnabled = prefs.getBool('speakerEnabled') ?? true;
+        if (speakerEnabled) {
+          await TtsService().speakPayment(data);
+        }
       }
     });
   } catch (_) {

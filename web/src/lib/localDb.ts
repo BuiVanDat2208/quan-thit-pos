@@ -72,10 +72,40 @@ export interface LocalUser {
   name: string;
   email: string;
   phone?: string;
+  password?: string;
   role: 'OWNER' | 'MANAGER' | 'CASHIER';
   storeIds: string[];
   tenantId: string;
   active: boolean;
+}
+
+function normalizePhone(v?: string): string {
+  return String(v || '')
+    .trim()
+    .replace(/[\s.-]+/g, '');
+}
+
+function sanitizeUser(u: LocalUser): Omit<LocalUser, 'password'> {
+  const { password: _pw, ...rest } = u;
+  return rest;
+}
+
+function makeLocalError(message: string, status: number, config: AxiosRequestConfig): never {
+  const err = new Error(message) as Error & {
+    isAxiosError: boolean;
+    config: AxiosRequestConfig;
+    response: { status: number; statusText: string; data: { message: string }; headers: Record<string, string>; config: AxiosRequestConfig };
+  };
+  err.isAxiosError = true;
+  err.config = config;
+  err.response = {
+    status,
+    statusText: 'Error',
+    data: { message },
+    headers: {},
+    config,
+  };
+  throw err;
 }
 
 export interface LocalCategory {
@@ -381,7 +411,8 @@ function createSeedDb(): LocalDbSchema {
     id: 'user-owner',
     name: 'Bùi Văn Đạt (Chủ sở hữu)',
     email: 'admin@demo.vn',
-    phone: '0965220803',
+    phone: '0901234567',
+    password: '123456',
     role: 'OWNER',
     storeIds: ['store-1', 'store-2'],
     tenantId: 'tenant-quanthit',
@@ -392,7 +423,8 @@ function createSeedDb(): LocalDbSchema {
     id: 'user-cashier',
     name: 'Lê Thu Ngân (Nhân viên)',
     email: 'cashier@demo.vn',
-    phone: '0912345678',
+    phone: '0903333444',
+    password: '123456',
     role: 'CASHIER',
     storeIds: ['store-1', 'store-2'],
     tenantId: 'tenant-quanthit',
@@ -1070,6 +1102,26 @@ function loadDb(): LocalDbSchema {
         if (!Array.isArray(parsed.einvoices)) {
           parsed.einvoices = [];
         }
+        if (!Array.isArray(parsed.users) || parsed.users.length === 0) {
+          parsed.users = createSeedDb().users;
+        } else {
+          let migrated = false;
+          parsed.users.forEach((u) => {
+            if (!u.password) {
+              u.password = '123456';
+              migrated = true;
+            }
+            if (u.id === 'user-owner' && (!u.phone || u.phone === '0965220803')) {
+              u.phone = '0901234567';
+              migrated = true;
+            }
+            if (u.id === 'user-cashier' && (!u.phone || u.phone === '0912345678')) {
+              u.phone = '0903333444';
+              migrated = true;
+            }
+          });
+          if (migrated) saveDb(parsed);
+        }
         return parsed;
       }
     }
@@ -1089,16 +1141,27 @@ function saveDb(db: LocalDbSchema): void {
   }
 }
 
+export function getLocalDefaultBankAccountNo(): string {
+  const db = loadDb();
+  const bank = db.bankAccounts.find((b) => b.isDefault) || db.bankAccounts[0] || DEFAULT_BANK_ACCOUNT;
+  return bank.accountNo || DEFAULT_BANK_ACCOUNT.accountNo;
+}
+
 export function getLocalDemoSession(role: 'OWNER' | 'CASHIER' = 'OWNER') {
   const db = loadDb();
   const storeIds = db.stores.map((s) => s.id);
-  const user: LocalUser =
+  const found =
     role === 'CASHIER'
+      ? db.users.find((u) => u.id === 'user-cashier') || db.users.find((u) => u.role === 'CASHIER')
+      : db.users.find((u) => u.id === 'user-owner') || db.users.find((u) => u.role === 'OWNER');
+  const user: Omit<LocalUser, 'password'> = found
+    ? sanitizeUser(found)
+    : role === 'CASHIER'
       ? {
           id: 'user-cashier',
           name: 'Lê Thu Ngân (Nhân viên)',
           email: 'cashier@demo.vn',
-          phone: '0912345678',
+          phone: '0903333444',
           role: 'CASHIER',
           storeIds,
           tenantId: 'tenant-quanthit',
@@ -1108,7 +1171,7 @@ export function getLocalDemoSession(role: 'OWNER' | 'CASHIER' = 'OWNER') {
           id: 'user-owner',
           name: 'Bùi Văn Đạt (Chủ sở hữu)',
           email: 'admin@demo.vn',
-          phone: '0965220803',
+          phone: '0901234567',
           role: 'OWNER',
           storeIds,
           tenantId: 'tenant-quanthit',
@@ -1128,12 +1191,10 @@ function resolveCurrentUser(db: LocalDbSchema, config: AxiosRequestConfig): Loca
   const match = authHeader.match(/local-standalone-token:([^\s]+)/);
   if (match) {
     const uid = match[1];
-    if (uid === 'user-cashier') return getLocalDemoSession('CASHIER').user;
-    if (uid === 'user-owner') return getLocalDemoSession('OWNER').user;
     const found = db.users.find((u) => u.id === uid);
     if (found) return found;
   }
-  return db.users[0] || getLocalDemoSession('OWNER').user;
+  return db.users.find((u) => u.role === 'OWNER') || db.users[0] || (getLocalDemoSession('OWNER').user as LocalUser);
 }
 
 function paginate<T>(arr: T[], page = 1, limit = 50) {
@@ -1311,28 +1372,113 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
 
   // ---------------- AUTH ----------------
   if (path === '/auth/login' && method === 'POST') {
-    const email = String(body.email || '').trim().toLowerCase();
-    const user =
-      email === 'cashier@demo.vn' || email === 'thungan@quanthit.vn'
-        ? getLocalDemoSession('CASHIER').user
-        : email === 'admin@demo.vn' || email === 'dat@quanthit.vn'
-          ? getLocalDemoSession('OWNER').user
-          : db.users.find((u) => u.email.toLowerCase() === email || u.phone === email) || getLocalDemoSession('OWNER').user;
+    const rawIdentifier = String(body.identifier || body.phone || body.email || '').trim();
+    const lowerId = rawIdentifier.toLowerCase();
+    const phoneId = normalizePhone(rawIdentifier);
+    const password = String(body.password || '');
+
+    if (!rawIdentifier || !password) {
+      makeLocalError('Vui lòng nhập đầy đủ SĐT / Email và mật khẩu', 400, config);
+    }
+
+    const user = db.users.find(
+      (u) =>
+        (u.email && u.email.toLowerCase() === lowerId) ||
+        (u.phone && normalizePhone(u.phone) === phoneId),
+    );
+
+    if (!user) {
+      makeLocalError('Không tìm thấy tài khoản với SĐT hoặc Email này', 401, config);
+    }
+    if (user.active === false) {
+      makeLocalError('Tài khoản đã bị khóa. Vui lòng liên hệ Chủ sở hữu.', 403, config);
+    }
+    const storedPassword = user.password ?? '123456';
+    if (password !== storedPassword) {
+      makeLocalError('Mật khẩu không chính xác. Vui lòng thử lại.', 401, config);
+    }
+
     return makeResponse(
       {
         accessToken: `local-standalone-token:${user.id}`,
         refreshToken: `local-standalone-refresh:${user.id}`,
-        user,
+        user: sanitizeUser(user),
+        stores: db.stores,
       },
       config,
     );
   }
+
+  if (path === '/auth/verify-owner-password' && method === 'POST') {
+    const password = String(body.password || '');
+    if (!password) {
+      makeLocalError('Vui lòng nhập mật khẩu Chủ sở hữu', 400, config);
+    }
+    const owner = db.users.find((u) => u.role === 'OWNER' && u.active !== false);
+    if (!owner) {
+      makeLocalError('Không tìm thấy tài khoản Chủ sở hữu', 404, config);
+    }
+    const storedPassword = owner.password ?? '123456';
+    if (password !== storedPassword) {
+      makeLocalError('Mật khẩu Chủ sở hữu không đúng!', 401, config);
+    }
+    return makeResponse(
+      {
+        ok: true,
+        valid: true,
+        accessToken: `local-standalone-token:${owner.id}`,
+        refreshToken: `local-standalone-refresh:${owner.id}`,
+        user: sanitizeUser(owner),
+        stores: db.stores,
+      },
+      config,
+    );
+  }
+
+  if (path === '/auth/change-password' && method === 'POST') {
+    const actor = resolveCurrentUser(db, config);
+    const currentPassword = String(body.currentPassword || '');
+    const newPassword = String(body.newPassword || '').trim();
+    const targetUserId = body.userId ? String(body.userId) : actor.id;
+
+    if (newPassword.length < 4) {
+      makeLocalError('Mật khẩu mới phải có ít nhất 4 ký tự', 400, config);
+    }
+
+    const target = db.users.find((u) => u.id === targetUserId);
+    if (!target) {
+      makeLocalError('Không tìm thấy tài khoản cần đổi mật khẩu', 404, config);
+    }
+
+    const isSelf = target.id === actor.id;
+    if (isSelf) {
+      const storedPassword = target.password ?? '123456';
+      if (!currentPassword || currentPassword !== storedPassword) {
+        makeLocalError('Mật khẩu hiện tại không đúng', 400, config);
+      }
+    } else if (actor.role !== 'OWNER' && !(actor.role === 'MANAGER' && target.role === 'CASHIER')) {
+      makeLocalError('Bạn không có quyền đổi mật khẩu tài khoản này', 403, config);
+    }
+
+    target.password = newPassword;
+    saveDb(db);
+    return makeResponse({ ok: true, message: 'Đổi mật khẩu thành công' }, config);
+  }
+
   if (path === '/auth/register' && method === 'POST') {
+    const phone = normalizePhone(String(body.phone || ''));
+    const rawEmail = String(body.email || '').trim().toLowerCase();
+    const email = rawEmail || (phone ? `${phone}@owner.quanthit.vn` : 'admin@demo.vn');
+    const password = String(body.password || '123456').trim();
+    if (password.length < 4) {
+      makeLocalError('Mật khẩu cần tối thiểu 4 ký tự', 400, config);
+    }
     const newUser: LocalUser = {
       id: genId('user'),
-      name: String(body.name || 'Bùi Văn Đạt (Chủ sở hữu)'),
-      email: String(body.email || 'admin@demo.vn'),
-      phone: body.phone ? String(body.phone) : undefined,
+      name: String(body.name || body.fullName || 'Bùi Văn Đạt (Chủ sở hữu)'),
+      email,
+      phone: phone || undefined,
+      password,
       role: 'OWNER',
       storeIds: db.stores.map((s) => s.id),
       tenantId: 'tenant-quanthit',
@@ -1344,13 +1490,14 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
       {
         accessToken: `local-standalone-token:${newUser.id}`,
         refreshToken: `local-standalone-refresh:${newUser.id}`,
-        user: newUser,
+        user: sanitizeUser(newUser),
+        stores: db.stores,
       },
       config,
     );
   }
   if (path === '/auth/me' && method === 'GET') {
-    return makeResponse({ user: resolveCurrentUser(db, config) }, config);
+    return makeResponse({ user: sanitizeUser(resolveCurrentUser(db, config)) }, config);
   }
   if (path === '/auth/refresh' && method === 'POST') {
     return makeResponse({ accessToken: 'local-standalone-token', refreshToken: 'local-standalone-refresh' }, config);
@@ -1383,6 +1530,15 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
       };
       db.tables.push(item);
       saveDb(db);
+      broadcastLocalEvent('table.created', {
+        storeId: item.storeId,
+        tableId: item.id,
+        tableName: item.name,
+        area: item.area,
+        seats: item.seats,
+        message: `Đã tạo bàn mới ${item.name} (${item.area} • ${item.seats} ghế)`,
+        at: new Date().toISOString(),
+      });
       broadcastLocalEvent('table.updated', { storeId: item.storeId, tableId: item.id, tableName: item.name });
       return makeResponse(enrichTable(db, item), config, 201);
     }
@@ -1683,23 +1839,46 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
   // ---------------- USERS ----------------
   if (path === '/users') {
     if (method === 'GET') {
-      const list = filterSearch(db.users as unknown as Record<string, unknown>[], q, ['name', 'email', 'phone']);
+      const safeUsers = db.users.map((u) => sanitizeUser(u));
+      const list = filterSearch(safeUsers as unknown as Record<string, unknown>[], q, ['name', 'email', 'phone']);
       return makeResponse(paginate(list, page, limit), config);
     }
     if (method === 'POST') {
+      const name = String(body.name || body.fullName || '').trim();
+      const cleanPhone = normalizePhone(String(body.phone || ''));
+      const rawEmail = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '').trim();
+
+      if (!name) makeLocalError('Vui lòng nhập họ tên nhân viên', 400, config);
+      if (!cleanPhone) makeLocalError('Vui lòng nhập số điện thoại nhân viên', 400, config);
+      if (password.length < 4) makeLocalError('Mật khẩu đăng nhập cần tối thiểu 4 ký tự', 400, config);
+
+      if (db.users.some((u) => u.phone && normalizePhone(u.phone) === cleanPhone)) {
+        makeLocalError(`Số điện thoại ${cleanPhone} đã tồn tại trong hệ thống`, 409, config);
+      }
+
+      const email = rawEmail || `${cleanPhone}@staff.quanthit.vn`;
+      if (db.users.some((u) => u.email.toLowerCase() === email)) {
+        makeLocalError(`Email ${email} đã được sử dụng`, 409, config);
+      }
+
       const item: LocalUser = {
         id: genId('user'),
-        name: String(body.name || 'Nhân viên'),
-        email: String(body.email || ''),
-        phone: body.phone ? String(body.phone) : undefined,
+        name,
+        email,
+        phone: cleanPhone,
+        password,
         role: (body.role as LocalUser['role']) || 'CASHIER',
-        storeIds: Array.isArray(body.storeIds) ? (body.storeIds as string[]) : [],
+        storeIds:
+          Array.isArray(body.storeIds) && body.storeIds.length > 0
+            ? (body.storeIds as string[])
+            : db.stores.map((s) => s.id),
         tenantId: 'tenant-quanthit',
         active: true,
       };
       db.users.push(item);
       saveDb(db);
-      return makeResponse(item, config, 201);
+      return makeResponse(sanitizeUser(item), config, 201);
     }
   }
   const userMatch = path.match(/^\/users\/([^/]+)$/);
@@ -1707,13 +1886,57 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
     const id = userMatch[1];
     if (method === 'PATCH' || method === 'PUT') {
       const idx = db.users.findIndex((u) => u.id === id);
-      if (idx >= 0) {
-        db.users[idx] = { ...db.users[idx], ...body, id } as LocalUser;
-        saveDb(db);
-        return makeResponse(db.users[idx], config);
+      if (idx < 0) makeLocalError('Không tìm thấy nhân viên', 404, config);
+      const current = db.users[idx];
+
+      if (body.phone !== undefined) {
+        const cleanPhone = normalizePhone(String(body.phone || ''));
+        if (!cleanPhone) makeLocalError('Số điện thoại không được để trống', 400, config);
+        if (db.users.some((u) => u.id !== id && u.phone && normalizePhone(u.phone) === cleanPhone)) {
+          makeLocalError(`Số điện thoại ${cleanPhone} đã thuộc về tài khoản khác`, 409, config);
+        }
+        current.phone = cleanPhone;
       }
+
+      if (body.name !== undefined || body.fullName !== undefined) {
+        current.name = String(body.name ?? body.fullName ?? current.name).trim() || current.name;
+      }
+      if (body.email !== undefined) {
+        const nextEmail = String(body.email || '').trim().toLowerCase();
+        if (nextEmail) {
+          if (db.users.some((u) => u.id !== id && u.email.toLowerCase() === nextEmail)) {
+            makeLocalError(`Email ${nextEmail} đã thuộc về tài khoản khác`, 409, config);
+          }
+          current.email = nextEmail;
+        }
+      }
+      if (body.role !== undefined && current.id !== 'user-owner') {
+        current.role = body.role as LocalUser['role'];
+      }
+      if (Array.isArray(body.storeIds)) {
+        current.storeIds = body.storeIds as string[];
+      }
+      if (body.active !== undefined || body.isActive !== undefined) {
+        const nextActive = Boolean(body.active ?? body.isActive);
+        if (current.role === 'OWNER' && !nextActive) {
+          makeLocalError('Không thể khóa tài khoản Chủ sở hữu', 400, config);
+        }
+        current.active = nextActive;
+      }
+      if (body.password !== undefined && String(body.password).trim()) {
+        const nextPw = String(body.password).trim();
+        if (nextPw.length < 4) makeLocalError('Mật khẩu mới cần tối thiểu 4 ký tự', 400, config);
+        current.password = nextPw;
+      }
+
+      saveDb(db);
+      return makeResponse(sanitizeUser(current), config);
     }
     if (method === 'DELETE') {
+      const target = db.users.find((u) => u.id === id);
+      if (target?.role === 'OWNER') {
+        makeLocalError('Không thể xóa tài khoản Chủ sở hữu', 400, config);
+      }
       db.users = db.users.filter((u) => u.id !== id);
       saveDb(db);
       return makeResponse({ ok: true }, config);
@@ -2162,12 +2385,26 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
       items.forEach((it) => adjustStock(db, orderStoreId, it.productId, -it.qty));
       db.orders.unshift(order);
 
+      const wasTableEmpty = Boolean(targetTable && !targetTable.activeOrderId);
       if (targetTable) {
         targetTable.activeOrderId = order.id;
         targetTable.occupiedSince = order.createdAt;
       }
 
       saveDb(db);
+      if (targetTable && wasTableEmpty) {
+        broadcastLocalEvent('table.opened', {
+          storeId: order.storeId,
+          tableId: targetTable.id,
+          tableName: targetTable.name,
+          area: targetTable.area,
+          orderId: order.id,
+          orderCode: order.code,
+          createdByName: order.createdByName,
+          message: `${order.createdByName || actor.name} vừa mở ${targetTable.name} (#${order.code})`,
+          at: order.createdAt,
+        });
+      }
       broadcastLocalEvent('order.created', {
         orderId: order.id,
         orderCode: order.code,
@@ -2364,6 +2601,7 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
       }
       saveDb(db);
       const actor = resolveCurrentUser(db, config);
+      const defaultBank = db.bankAccounts.find((b) => b.isDefault) || db.bankAccounts[0] || DEFAULT_BANK_ACCOUNT;
       broadcastLocalEvent('payment.received', {
         orderId: order.id,
         orderCode: order.code,
@@ -2373,6 +2611,7 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
         amount,
         method: payMethod,
         total: order.total,
+        bankAccountNo: defaultBank.accountNo,
         createdByName: actor.name,
         createdByRole: actor.role,
         message: `Đã nhận ${money(amount)} (${payMethod}) — đơn #${order.code}${order.tableName ? ` (${order.tableName})` : ''}`,

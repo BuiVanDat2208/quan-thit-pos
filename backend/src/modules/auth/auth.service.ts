@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   UnauthorizedException,
@@ -8,7 +9,11 @@ import { JwtService } from '@nestjs/jwt';
 import { UserRole } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../../prisma/prisma.service';
-import { LoginDto, RefreshTokenDto, RegisterDto } from './auth.dto';
+import { ChangePasswordDto, LoginDto, RefreshTokenDto, RegisterDto } from './auth.dto';
+
+function normalizePhone(value?: string): string {
+  return String(value || '').replace(/[\s\-().]/g, '').trim();
+}
 
 @Injectable()
 export class AuthService {
@@ -72,17 +77,32 @@ export class AuthService {
   }
 
   async login(dto: LoginDto) {
-    const user = await this.prisma.user.findUnique({
-      where: { email: dto.email.toLowerCase() },
+    const rawIdentifier = String(dto.identifier || dto.phone || dto.email || '').trim();
+    if (!rawIdentifier || !dto.password) {
+      throw new UnauthorizedException('Sai số điện thoại/email hoặc mật khẩu');
+    }
+
+    const emailLower = rawIdentifier.toLowerCase();
+    const normalizedPhone = normalizePhone(rawIdentifier);
+    const orConditions: any[] = [{ email: emailLower }];
+    if (normalizedPhone) {
+      orConditions.push({ phone: normalizedPhone });
+      if (normalizedPhone !== rawIdentifier) {
+        orConditions.push({ phone: rawIdentifier });
+      }
+    }
+
+    const user = await this.prisma.user.findFirst({
+      where: { OR: orConditions },
       include: { tenant: true },
     });
     if (!user || !user.isActive) {
-      throw new UnauthorizedException('Invalid email or password');
+      throw new UnauthorizedException('Sai số điện thoại/email hoặc mật khẩu');
     }
 
     const valid = await bcrypt.compare(dto.password, user.passwordHash);
     if (!valid) {
-      throw new UnauthorizedException('Invalid email or password');
+      throw new UnauthorizedException('Sai số điện thoại/email hoặc mật khẩu');
     }
 
     const stores = await this.prisma.store.findMany({
@@ -103,6 +123,61 @@ export class AuthService {
       tenant: user.tenant,
       stores,
     };
+  }
+
+  async changePassword(userId: string, dto: ChangePasswordDto) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+    });
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException('User not found');
+    }
+
+    const valid = await bcrypt.compare(dto.currentPassword, user.passwordHash);
+    if (!valid) {
+      throw new UnauthorizedException('Mật khẩu hiện tại không đúng');
+    }
+
+    const nextPassword = String(dto.newPassword || '').trim();
+    if (nextPassword.length < 4) {
+      throw new BadRequestException('Mật khẩu mới phải có ít nhất 4 ký tự');
+    }
+
+    const passwordHash = await bcrypt.hash(nextPassword, 10);
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: { passwordHash },
+    });
+
+    return { ok: true, message: 'Đã đổi mật khẩu thành công' };
+  }
+
+  async changeOwnerPassword(tenantId: string, dto: ChangePasswordDto) {
+    const owner = await this.prisma.user.findFirst({
+      where: { tenantId, role: UserRole.OWNER, isActive: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (!owner) {
+      throw new UnauthorizedException('Không tìm thấy tài khoản chủ quán');
+    }
+    return this.changePassword(owner.id, dto);
+  }
+
+  async verifyOwnerPassword(tenantId: string, password: string) {
+    const owner = await this.prisma.user.findFirst({
+      where: { tenantId, role: UserRole.OWNER, isActive: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (!owner || !password) {
+      throw new UnauthorizedException('Mật khẩu chủ quán không đúng');
+    }
+
+    const valid = await bcrypt.compare(password, owner.passwordHash);
+    if (!valid) {
+      throw new UnauthorizedException('Mật khẩu chủ quán không đúng');
+    }
+
+    return { valid: true };
   }
 
   async refresh(dto: RefreshTokenDto) {

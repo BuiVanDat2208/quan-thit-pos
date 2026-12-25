@@ -15,7 +15,7 @@ class LocalDb {
     final fullPath = p.join(dbPath, 'quan_thit_offline.db');
     _db = await openDatabase(
       fullPath,
-      version: 3,
+      version: 4,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE products (
@@ -91,6 +91,7 @@ class LocalDb {
         );
 
         await _createV3Tables(db);
+        await _createV4Tables(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -110,6 +111,9 @@ class LocalDb {
         }
         if (oldVersion < 3) {
           await _createV3Tables(db);
+        }
+        if (oldVersion < 4) {
+          await _createV4Tables(db);
         }
       },
     );
@@ -159,6 +163,243 @@ class LocalDb {
     ''');
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_einvoices_issued ON einvoices(issuedAt)',
+    );
+  }
+
+  Future<void> _createV4Tables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS local_users (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        phone TEXT UNIQUE,
+        email TEXT,
+        password TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'CASHIER',
+        active INTEGER NOT NULL DEFAULT 1,
+        createdAt TEXT NOT NULL
+      )
+    ''');
+    await _seedLocalUsersInDb(db);
+  }
+
+  Future<void> _seedLocalUsersInDb(Database db) async {
+    final count = Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) FROM local_users'),
+        ) ??
+        0;
+    if (count > 0) return;
+
+    final nowIso = DateTime.now().toIso8601String();
+    await db.insert(
+      'local_users',
+      {
+        'id': 'local-owner',
+        'name': 'Bùi Văn Đạt (Chủ quán)',
+        'phone': '0901234567',
+        'email': 'admin@demo.vn',
+        'password': '123456',
+        'role': 'OWNER',
+        'active': 1,
+        'createdAt': nowIso,
+      },
+      conflictAlgorithm: ConflictAlgorithm.ignore,
+    );
+    await db.insert(
+      'local_users',
+      {
+        'id': 'local-cashier-1',
+        'name': 'Lê Thu Ngân',
+        'phone': '0903333444',
+        'email': 'cashier@demo.vn',
+        'password': '123456',
+        'role': 'CASHIER',
+        'active': 1,
+        'createdAt': nowIso,
+      },
+      conflictAlgorithm: ConflictAlgorithm.ignore,
+    );
+  }
+
+  String _normalizePhone(String phone) =>
+      phone.replaceAll(RegExp(r'[\s\-\.\(\)]'), '').trim();
+
+  // ---------------- Local Users (Owner & Staff by SĐT) ----------------
+  Future<void> seedLocalUsersIfEmpty() async {
+    final db = await database;
+    await _seedLocalUsersInDb(db);
+  }
+
+  Future<List<Map<String, dynamic>>> getLocalUsers() async {
+    final db = await database;
+    await _seedLocalUsersInDb(db);
+    final rows = await db.query(
+      'local_users',
+      orderBy: "CASE WHEN role = 'OWNER' THEN 0 ELSE 1 END, createdAt ASC",
+    );
+    return rows.map((r) => Map<String, dynamic>.from(r)).toList();
+  }
+
+  Future<Map<String, dynamic>?> getLocalUserById(String userId) async {
+    final db = await database;
+    await _seedLocalUsersInDb(db);
+    final rows = await db.query(
+      'local_users',
+      where: 'id = ?',
+      whereArgs: [userId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return Map<String, dynamic>.from(rows.first);
+  }
+
+  Future<Map<String, dynamic>?> getLocalOwner() async {
+    final db = await database;
+    await _seedLocalUsersInDb(db);
+    final rows = await db.query(
+      'local_users',
+      where: 'role = ?',
+      whereArgs: ['OWNER'],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return Map<String, dynamic>.from(rows.first);
+  }
+
+  Future<Map<String, dynamic>?> findLocalUserByPhoneOrEmail(
+    String identifier,
+  ) async {
+    final db = await database;
+    await _seedLocalUsersInDb(db);
+    final trimmed = identifier.trim();
+    if (trimmed.isEmpty) return null;
+    final cleanPhone = _normalizePhone(trimmed);
+    final lowerEmail = trimmed.toLowerCase();
+    final rows = await db.query(
+      'local_users',
+      where:
+          "LOWER(email) = ? OR phone = ? OR REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '.', '') = ?",
+      whereArgs: [lowerEmail, trimmed, cleanPhone],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return Map<String, dynamic>.from(rows.first);
+  }
+
+  Future<Map<String, dynamic>> createLocalStaff({
+    required String name,
+    required String phone,
+    required String password,
+    String role = 'CASHIER',
+  }) async {
+    final db = await database;
+    await _seedLocalUsersInDb(db);
+    final cleanName = name.trim();
+    final cleanPhone = _normalizePhone(phone);
+    if (cleanName.isEmpty) {
+      throw Exception('Vui lòng nhập họ tên nhân viên');
+    }
+    if (cleanPhone.length < 9) {
+      throw Exception('Số điện thoại không hợp lệ (cần ít nhất 9 số)');
+    }
+    if (password.length < 6) {
+      throw Exception('Mật khẩu cần ít nhất 6 ký tự');
+    }
+
+    final existing = await findLocalUserByPhoneOrEmail(cleanPhone);
+    if (existing != null) {
+      throw Exception('Số điện thoại $cleanPhone đã được sử dụng');
+    }
+
+    final normalizedRole =
+        role.toUpperCase() == 'MANAGER' ? 'MANAGER' : 'CASHIER';
+    final record = <String, dynamic>{
+      'id': 'local-staff-${DateTime.now().millisecondsSinceEpoch}',
+      'name': cleanName,
+      'phone': cleanPhone,
+      'email': '$cleanPhone@quanthit.vn',
+      'password': password,
+      'role': normalizedRole,
+      'active': 1,
+      'createdAt': DateTime.now().toIso8601String(),
+    };
+
+    await db.insert(
+      'local_users',
+      record,
+      conflictAlgorithm: ConflictAlgorithm.abort,
+    );
+    return record;
+  }
+
+  Future<void> updateLocalUserPassword(
+    String userId,
+    String newPassword,
+  ) async {
+    if (newPassword.length < 6) {
+      throw Exception('Mật khẩu mới cần ít nhất 6 ký tự');
+    }
+    final db = await database;
+    await db.update(
+      'local_users',
+      {'password': newPassword},
+      where: 'id = ?',
+      whereArgs: [userId],
+    );
+  }
+
+  Future<void> toggleLocalUserActive(String userId, bool active) async {
+    if (userId == 'local-owner' && !active) {
+      throw Exception('Không thể khóa tài khoản Chủ sở hữu');
+    }
+    final db = await database;
+    await db.update(
+      'local_users',
+      {'active': active ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: [userId],
+    );
+  }
+
+  Future<void> deleteLocalUser(String userId) async {
+    if (userId == 'local-owner') {
+      throw Exception('Không thể xóa tài khoản Chủ sở hữu');
+    }
+    final db = await database;
+    await db.delete(
+      'local_users',
+      where: 'id = ?',
+      whereArgs: [userId],
+    );
+  }
+
+  Future<bool> verifyOwnerPassword(String password) async {
+    final db = await database;
+    await _seedLocalUsersInDb(db);
+    final rows = await db.query(
+      'local_users',
+      where: 'role = ? AND active = 1',
+      whereArgs: ['OWNER'],
+    );
+    return rows.any((r) => (r['password'] as String?) == password);
+  }
+
+  Future<void> changeOwnerPassword(
+    String currentPassword,
+    String newPassword,
+  ) async {
+    if (newPassword.length < 6) {
+      throw Exception('Mật khẩu mới cần ít nhất 6 ký tự');
+    }
+    final valid = await verifyOwnerPassword(currentPassword);
+    if (!valid) {
+      throw Exception('Mật khẩu hiện tại không đúng');
+    }
+    final db = await database;
+    await db.update(
+      'local_users',
+      {'password': newPassword},
+      where: 'role = ?',
+      whereArgs: ['OWNER'],
     );
   }
 
@@ -904,6 +1145,7 @@ class LocalDb {
     }
 
     await seedTablesIfEmpty();
+    await seedLocalUsersIfEmpty();
 
     final einvCount = Sqflite.firstIntValue(
           await db.rawQuery('SELECT COUNT(*) FROM einvoices'),

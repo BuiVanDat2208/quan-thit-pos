@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../core/settings.dart';
+import '../core/system_notification_service.dart';
 import '../core/utils.dart';
 import '../core/vietqr_local.dart';
 import '../models/einvoice.dart';
@@ -277,6 +278,190 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     accNameCtrl.dispose();
   }
 
+  Future<void> _testPhoneNotification() async {
+    final s = ref.read(settingsProvider);
+    await SystemNotificationService.instance.showPaymentAlert(
+      amount: 150000,
+      orderCode: 'QT1005',
+      tableName: 'Bàn 03',
+      method: s.bankName,
+      accountNo: s.accountNo,
+    );
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: Colors.green,
+          content: Text(
+            'Đã gửi thông báo nổi lên thanh trạng thái điện thoại!',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _showChangeOwnerPasswordDialog() async {
+    final currentCtrl = TextEditingController();
+    final newCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    bool obscureCur = true;
+    bool obscureNew = true;
+    bool busy = false;
+    String? errText;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.lock_person_rounded),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Đổi mật khẩu riêng Chủ sở hữu',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: currentCtrl,
+                  obscureText: obscureCur,
+                  decoration: InputDecoration(
+                    labelText: 'Mật khẩu hiện tại',
+                    hintText: 'Mặc định: 123456',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        obscureCur ? Icons.visibility : Icons.visibility_off,
+                      ),
+                      onPressed: () => setDlg(() => obscureCur = !obscureCur),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: newCtrl,
+                  obscureText: obscureNew,
+                  decoration: InputDecoration(
+                    labelText: 'Mật khẩu mới (tối thiểu 6 ký tự)',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        obscureNew ? Icons.visibility : Icons.visibility_off,
+                      ),
+                      onPressed: () => setDlg(() => obscureNew = !obscureNew),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: confirmCtrl,
+                  obscureText: obscureNew,
+                  decoration: const InputDecoration(
+                    labelText: 'Xác nhận mật khẩu mới',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                if (errText != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    errText!,
+                    style: TextStyle(
+                      color: Theme.of(ctx).colorScheme.error,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => Navigator.of(ctx).pop(false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      final curPass = currentCtrl.text;
+                      final newPass = newCtrl.text;
+                      final confirmPass = confirmCtrl.text;
+                      if (curPass.isEmpty) {
+                        setDlg(() => errText = 'Vui lòng nhập mật khẩu hiện tại');
+                        return;
+                      }
+                      if (newPass.length < 6) {
+                        setDlg(() => errText = 'Mật khẩu mới cần ít nhất 6 ký tự');
+                        return;
+                      }
+                      if (newPass != confirmPass) {
+                        setDlg(() => errText = 'Xác nhận mật khẩu mới không khớp');
+                        return;
+                      }
+                      setDlg(() {
+                        busy = true;
+                        errText = null;
+                      });
+                      try {
+                        await ref
+                            .read(authProvider.notifier)
+                            .changeOwnerPassword(curPass, newPass);
+                        if (ctx.mounted) Navigator.of(ctx).pop(true);
+                      } catch (e) {
+                        setDlg(() {
+                          busy = false;
+                          errText = e
+                              .toString()
+                              .replaceFirst(RegExp(r'^Exception:\s*'), '');
+                        });
+                      }
+                    },
+              child: busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Lưu mật khẩu'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    currentCtrl.dispose();
+    newCtrl.dispose();
+    confirmCtrl.dispose();
+
+    if (ok == true) {
+      await ref.read(notificationProvider.notifier).notify(
+            'Đã đổi mật khẩu riêng Chủ sở hữu',
+            'Mật khẩu quản trị của Chủ quán vừa được cập nhật thành công.',
+            type: 'info',
+          );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: Colors.green,
+            content: Text('Đã đổi mật khẩu riêng Chủ sở hữu thành công!'),
+          ),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
@@ -374,6 +559,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         );
                       }).toList(),
                     ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.tonalIcon(
+                        onPressed: _testPhoneNotification,
+                        icon: const Icon(Icons.notifications_active_outlined),
+                        label: const Text('🔔 Thử thông báo trên điện thoại'),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -381,6 +575,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
         ),
         const SizedBox(height: 10),
+
+        // 1b. Mật khẩu riêng Chủ sở hữu (chỉ hiển thị cho OWNER)
+        if (auth.user?.isOwner == true) ...[
+          Card(
+            child: ListTile(
+              leading: CircleAvatar(
+                backgroundColor: cs.primary.withOpacity(0.14),
+                child: Icon(Icons.lock_person_rounded, color: cs.primary),
+              ),
+              title: const Text(
+                '🔐 Mật khẩu riêng Chủ sở hữu',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              subtitle: const Text(
+                'Bảo vệ đăng nhập Chủ quán & quyền quản trị trên thiết bị',
+              ),
+              trailing: FilledButton.tonal(
+                onPressed: _showChangeOwnerPasswordDialog,
+                child: const Text('Đổi mật khẩu'),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
 
         // 2. Tài khoản VietQR nhận tiền (MB Bank mặc định)
         Card(

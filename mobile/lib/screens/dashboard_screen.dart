@@ -11,6 +11,7 @@ import '../widgets/barcode_scanner_dialog.dart';
 import 'einvoice_screen.dart';
 import 'reports_screen.dart';
 import 'shifts_screen.dart';
+import 'staff_screen.dart';
 
 /// Trang chủ Tổng quan Quan Thit POS:
 /// Doanh thu hôm nay, số đơn, bàn đang phục vụ, Tiền mặt vs VietQR,
@@ -444,6 +445,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   );
                 },
               ),
+              if (auth.user?.isOwner == true || isManagerOrOwner)
+                _quickTile(
+                  context,
+                  icon: Icons.manage_accounts_rounded,
+                  label: 'Nhân viên',
+                  color: Colors.brown.shade700,
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const StaffScreen()),
+                    );
+                  },
+                ),
             ],
           ),
 

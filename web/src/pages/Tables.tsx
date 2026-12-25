@@ -3,7 +3,9 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
 import { fmt, money } from '../lib/format';
-import { LocalDiningTable, LocalOrder, roundTimedHours } from '../lib/localDb';
+import { getLocalDefaultBankAccountNo, LocalDiningTable, LocalOrder, roundTimedHours } from '../lib/localDb';
+import { alertPaymentReceived, alertTableEvent } from '../lib/notify';
+import { broadcastLocalEvent } from '../lib/realtimeBus';
 import { announcePayment } from '../lib/speech';
 import { useAuth, useSettings } from '../store/auth';
 import Modal from '../components/Modal';
@@ -134,8 +136,26 @@ export default function Tables() {
         })
       ).data;
     },
-    onSuccess: () => {
-      toast.success(`Đã thêm ${newTable.name}`);
+    onSuccess: (created: EnrichedTable) => {
+      const createdName = created?.name || newTable.name.trim();
+      const createdArea = created?.area || newTable.customArea.trim() || newTable.area;
+      const createdSeats = created?.seats || Number(newTable.seats || 4);
+      alertTableEvent({
+        kind: 'created',
+        tableId: created?.id,
+        tableName: createdName,
+        area: createdArea,
+        seats: createdSeats,
+      });
+      broadcastLocalEvent('table.created', {
+        storeId: storeId || undefined,
+        tableId: created?.id,
+        tableName: createdName,
+        area: createdArea,
+        seats: createdSeats,
+        at: new Date().toISOString(),
+      });
+      toast.success(`Đã thêm ${createdName}`, { skipNotif: true });
       setAddOpen(false);
       setNewTable({ name: '', area: 'Tầng 1', customArea: '', seats: 4, isTimedRoom: false, hourlyRate: 150000, roundMinutes: 15 });
       qc.invalidateQueries({ queryKey: ['tables'] });
@@ -284,6 +304,15 @@ export default function Tables() {
     try {
       await api.post(`/orders/${ord.id}/pay`, { method: m, amount: remain });
       announcePayment(remain);
+      alertPaymentReceived({
+        orderId: ord.id,
+        orderCode: ord.code,
+        amount: remain,
+        method: m,
+        tableName: tbl.name,
+        bankAccountNo: qrInfo?.bankAccount?.accountNo || getLocalDefaultBankAccountNo(),
+        actorName: user?.name || user?.phone,
+      });
       if (autoPrint) {
         printReceipt({
           code: ord.code,
@@ -307,7 +336,7 @@ export default function Tables() {
           method: m,
         });
       }
-      toast.success(`✅ Thanh toán xong ${tbl.name} (${money(remain)}) — Đã giải phóng bàn!`);
+      toast.success(`✅ Thanh toán xong ${tbl.name} (${money(remain)}) — Đã giải phóng bàn!`, { skipNotif: true });
       setPayOpen(false);
       setQrInfo(null);
       closePanel();

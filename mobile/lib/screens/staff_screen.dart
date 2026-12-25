@@ -1,0 +1,808 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../core/settings.dart';
+import '../core/system_notification_service.dart';
+import '../core/utils.dart';
+import '../providers/app_providers.dart';
+import '../providers/notification_provider.dart';
+
+class _StaffItem {
+  final String id;
+  final String name;
+  final String phone;
+  final String email;
+  final String role;
+  final bool isActive;
+  final String? createdAt;
+
+  const _StaffItem({
+    required this.id,
+    required this.name,
+    required this.phone,
+    required this.email,
+    required this.role,
+    required this.isActive,
+    this.createdAt,
+  });
+
+  bool get isOwner => role.toUpperCase() == 'OWNER';
+
+  String get roleLabel {
+    switch (role.toUpperCase()) {
+      case 'OWNER':
+        return 'Chủ sở hữu';
+      case 'MANAGER':
+        return 'Quản lý';
+      default:
+        return 'Thu ngân';
+    }
+  }
+
+  factory _StaffItem.fromApi(Map<String, dynamic> j) => _StaffItem(
+        id: asStr(j['id']) ?? '',
+        name: asStr(j['fullName']) ?? asStr(j['name']) ?? 'Nhân viên',
+        phone: asStr(j['phone']) ?? '',
+        email: asStr(j['email']) ?? '',
+        role: (asStr(j['role']) ?? 'CASHIER').toUpperCase(),
+        isActive: j.containsKey('isActive')
+            ? j['isActive'] != false
+            : asInt(j['active'] ?? 1) != 0,
+        createdAt: asStr(j['createdAt']),
+      );
+
+  factory _StaffItem.fromLocal(Map<String, dynamic> m) => _StaffItem(
+        id: asStr(m['id']) ?? '',
+        name: asStr(m['name']) ?? 'Nhân viên',
+        phone: asStr(m['phone']) ?? '',
+        email: asStr(m['email']) ?? '',
+        role: (asStr(m['role']) ?? 'CASHIER').toUpperCase(),
+        isActive: asInt(m['active'] ?? 1) != 0,
+        createdAt: asStr(m['createdAt']),
+      );
+}
+
+/// Màn hình Quản lý nhân viên (tạo tài khoản bằng SĐT, đổi mật khẩu, khóa/mở, xóa).
+/// Dành cho Chủ sở hữu (OWNER) và Quản lý (MANAGER).
+class StaffScreen extends ConsumerStatefulWidget {
+  const StaffScreen({super.key});
+
+  @override
+  ConsumerState<StaffScreen> createState() => _StaffScreenState();
+}
+
+class _StaffScreenState extends ConsumerState<StaffScreen> {
+  final _searchCtrl = TextEditingController();
+  bool _loading = true;
+  bool _offlineMode = false;
+  List<_StaffItem> _staff = [];
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(_loadStaff);
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  String _cleanError(Object e) {
+    final msg = apiErrorMessage(e);
+    return msg.replaceFirst(RegExp(r'^Exception:\s*'), '');
+  }
+
+  Future<void> _loadStaff() async {
+    setState(() => _loading = true);
+    final settings = ref.read(settingsProvider);
+
+    if (!settings.standaloneMode) {
+      try {
+        final res = await ref.read(apiClientProvider).get('/users', query: {
+          'page': 1,
+          'limit': 100,
+        });
+        final list = unwrapList(res.data)
+            .map((e) => _StaffItem.fromApi(asMap(e)))
+            .toList();
+        if (mounted) {
+          setState(() {
+            _staff = list;
+            _offlineMode = false;
+            _loading = false;
+          });
+        }
+        return;
+      } catch (_) {
+        // Rơi về SQLite cục bộ khi không kết nối được máy chủ
+      }
+    }
+
+    final rows = await ref.read(localDbProvider).getLocalUsers();
+    final list = rows.map(_StaffItem.fromLocal).toList();
+    if (mounted) {
+      setState(() {
+        _staff = list;
+        _offlineMode = true;
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _showCreateStaffDialog() async {
+    final formKey = GlobalKey<FormState>();
+    final nameCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    String role = 'CASHIER';
+    bool obscure = true;
+    bool saving = false;
+    String? errText;
+
+    final created = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.person_add_alt_1_rounded),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Tạo nhân viên bằng SĐT',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextFormField(
+                    controller: nameCtrl,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: const InputDecoration(
+                      labelText: 'Họ tên nhân viên *',
+                      prefixIcon: Icon(Icons.badge_outlined),
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (v) => (v == null || v.trim().isEmpty)
+                        ? 'Nhập họ tên nhân viên'
+                        : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: phoneCtrl,
+                    keyboardType: TextInputType.phone,
+                    decoration: const InputDecoration(
+                      labelText: 'Số điện thoại đăng nhập *',
+                      hintText: 'VD: 0912345678',
+                      prefixIcon: Icon(Icons.phone_android_outlined),
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (v) {
+                      final digits =
+                          (v ?? '').replaceAll(RegExp(r'[^0-9]'), '');
+                      if (digits.length < 9) {
+                        return 'Nhập số điện thoại hợp lệ (tối thiểu 9 số)';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: passCtrl,
+                    obscureText: obscure,
+                    decoration: InputDecoration(
+                      labelText: 'Mật khẩu *',
+                      hintText: 'Tối thiểu 6 ký tự',
+                      prefixIcon: const Icon(Icons.lock_outline),
+                      border: const OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          obscure ? Icons.visibility : Icons.visibility_off,
+                        ),
+                        onPressed: () => setDlg(() => obscure = !obscure),
+                      ),
+                    ),
+                    validator: (v) => (v == null || v.length < 6)
+                        ? 'Mật khẩu tối thiểu 6 ký tự'
+                        : null,
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Vai trò:',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('Thu ngân'),
+                        selected: role == 'CASHIER',
+                        onSelected: (_) => setDlg(() => role = 'CASHIER'),
+                      ),
+                      ChoiceChip(
+                        label: const Text('Quản lý'),
+                        selected: role == 'MANAGER',
+                        onSelected: (_) => setDlg(() => role = 'MANAGER'),
+                      ),
+                    ],
+                  ),
+                  if (errText != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      errText!,
+                      style: TextStyle(
+                        color: Theme.of(ctx).colorScheme.error,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      if (!formKey.currentState!.validate()) return;
+                      setDlg(() {
+                        saving = true;
+                        errText = null;
+                      });
+                      final cleanName = nameCtrl.text.trim();
+                      final cleanPhone = phoneCtrl.text
+                          .replaceAll(RegExp(r'[\s\-\.\(\)]'), '')
+                          .trim();
+                      final pwd = passCtrl.text;
+                      final settings = ref.read(settingsProvider);
+                      final storeId = ref.read(selectedStoreIdProvider);
+
+                      try {
+                        bool savedOnline = false;
+                        if (!settings.standaloneMode) {
+                          try {
+                            await ref.read(apiClientProvider).post('/users', {
+                              'fullName': cleanName,
+                              'phone': cleanPhone,
+                              'email': '$cleanPhone@quanthit.vn',
+                              'password': pwd,
+                              'role': role,
+                              if (storeId != null) 'storeIds': [storeId],
+                            });
+                            savedOnline = true;
+                          } catch (e) {
+                            if (!isNetworkError(e)) {
+                              rethrow;
+                            }
+                          }
+                        }
+
+                        // Lưu thêm/fallback vào SQLite cục bộ để nhân viên đăng nhập Offline bằng SĐT
+                        try {
+                          await ref.read(localDbProvider).createLocalStaff(
+                                name: cleanName,
+                                phone: cleanPhone,
+                                password: pwd,
+                                role: role,
+                              );
+                        } catch (localErr) {
+                          if (!savedOnline) rethrow;
+                        }
+
+                        final roleTxt =
+                            role == 'MANAGER' ? 'Quản lý' : 'Thu ngân';
+                        await ref.read(notificationProvider.notifier).notify(
+                              'Tạo nhân viên mới: $cleanName',
+                              'SĐT: $cleanPhone • Vai trò: $roleTxt',
+                              type: 'info',
+                            );
+                        await SystemNotificationService.instance
+                            .showNotification(
+                          title: 'Quan Thit • Tạo nhân viên mới',
+                          body: '$cleanName • SĐT: $cleanPhone • $roleTxt',
+                        );
+
+                        if (ctx.mounted) Navigator.of(ctx).pop(true);
+                      } catch (e) {
+                        setDlg(() {
+                          saving = false;
+                          errText = _cleanError(e);
+                        });
+                      }
+                    },
+              child: saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Tạo nhân viên'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    nameCtrl.dispose();
+    phoneCtrl.dispose();
+    passCtrl.dispose();
+
+    if (created == true) {
+      await _loadStaff();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: Colors.green,
+            content: Text('Đã tạo tài khoản nhân viên thành công!'),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _changeStaffPassword(_StaffItem item) async {
+    final passCtrl = TextEditingController();
+    bool obscure = true;
+    String? errText;
+    bool saving = false;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text('Đổi mật khẩu • ${item.name}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (item.phone.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Text(
+                    'SĐT: ${item.phone}',
+                    style: const TextStyle(fontSize: 13, color: Colors.black54),
+                  ),
+                ),
+              TextField(
+                controller: passCtrl,
+                obscureText: obscure,
+                decoration: InputDecoration(
+                  labelText: 'Mật khẩu mới (tối thiểu 6 ký tự)',
+                  border: const OutlineInputBorder(),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      obscure ? Icons.visibility : Icons.visibility_off,
+                    ),
+                    onPressed: () => setDlg(() => obscure = !obscure),
+                  ),
+                ),
+              ),
+              if (errText != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  errText!,
+                  style: TextStyle(
+                    color: Theme.of(ctx).colorScheme.error,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final newPass = passCtrl.text;
+                      if (newPass.length < 6) {
+                        setDlg(() => errText = 'Mật khẩu mới tối thiểu 6 ký tự');
+                        return;
+                      }
+                      setDlg(() {
+                        saving = true;
+                        errText = null;
+                      });
+                      try {
+                        if (!_offlineMode &&
+                            !ref.read(settingsProvider).standaloneMode) {
+                          try {
+                            await ref
+                                .read(apiClientProvider)
+                                .patch('/users/${item.id}', {
+                              'password': newPass,
+                            });
+                          } catch (e) {
+                            if (!isNetworkError(e)) rethrow;
+                          }
+                        }
+                        await ref
+                            .read(localDbProvider)
+                            .updateLocalUserPassword(item.id, newPass);
+                        if (ctx.mounted) Navigator.of(ctx).pop(true);
+                      } catch (e) {
+                        setDlg(() {
+                          saving = false;
+                          errText = _cleanError(e);
+                        });
+                      }
+                    },
+              child: const Text('Lưu mật khẩu'),
+            ),
+          ],
+        ),
+      ),
+    );
+    passCtrl.dispose();
+
+    if (ok == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Đã đổi mật khẩu cho ${item.name}')),
+      );
+    }
+  }
+
+  Future<void> _toggleStaffActive(_StaffItem item) async {
+    final nextActive = !item.isActive;
+    try {
+      if (!_offlineMode && !ref.read(settingsProvider).standaloneMode) {
+        try {
+          await ref.read(apiClientProvider).patch('/users/${item.id}', {
+            'isActive': nextActive,
+          });
+        } catch (e) {
+          if (!isNetworkError(e)) rethrow;
+        }
+      }
+      await ref
+          .read(localDbProvider)
+          .toggleLocalUserActive(item.id, nextActive);
+      await _loadStaff();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              nextActive
+                  ? 'Đã mở khóa tài khoản ${item.name}'
+                  : 'Đã khóa tài khoản ${item.name}',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(_cleanError(e))),
+        );
+      }
+    }
+  }
+
+  Future<void> _deleteStaff(_StaffItem item) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Xóa nhân viên'),
+        content: Text(
+          'Bạn có chắc muốn xóa tài khoản "${item.name}" (${item.phone})?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Xóa'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    try {
+      if (!_offlineMode && !ref.read(settingsProvider).standaloneMode) {
+        try {
+          await ref.read(apiClientProvider).delete('/users/${item.id}');
+        } catch (e) {
+          if (!isNetworkError(e)) rethrow;
+        }
+      }
+      await ref.read(localDbProvider).deleteLocalUser(item.id);
+      await _loadStaff();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Đã xóa nhân viên ${item.name}')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(_cleanError(e))),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final auth = ref.watch(authProvider);
+    final user = auth.user;
+    final canManage = user?.isManagerOrOwner ?? false;
+    final cs = Theme.of(context).colorScheme;
+
+    if (!canManage) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Quản lý nhân viên')),
+        body: const Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Text(
+              'Chỉ Chủ sở hữu / Quản lý mới có quyền quản lý tài khoản nhân viên.',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      );
+    }
+
+    final q = searchKey(_searchCtrl.text);
+    final filtered = q.isEmpty
+        ? _staff
+        : _staff.where((s) {
+            final key = searchKey('${s.name} ${s.phone} ${s.email} ${s.roleLabel}');
+            return key.contains(q);
+          }).toList();
+
+    final activeCount = _staff.where((s) => s.isActive).length;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Quản lý nhân viên'),
+        actions: [
+          IconButton(
+            tooltip: 'Tải lại danh sách',
+            onPressed: _loadStaff,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _showCreateStaffDialog,
+        icon: const Icon(Icons.person_add_alt_1_rounded),
+        label: const Text('Tạo nhân viên bằng SĐT'),
+      ),
+      body: Column(
+        children: [
+          if (_offlineMode)
+            Container(
+              width: double.infinity,
+              color: Colors.amber.shade50,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: const Text(
+                'Đang quản lý nhân viên cục bộ (Offline SQLite) — Nhân viên đăng nhập bằng SĐT & mật khẩu ngay trên máy.',
+                style: TextStyle(fontSize: 12),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _searchCtrl,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      hintText: 'Tìm theo tên hoặc số điện thoại...',
+                      prefixIcon: const Icon(Icons.search),
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            child: Row(
+              children: [
+                Text(
+                  'Tổng: ${_staff.length} tài khoản • Hoạt động: $activeCount',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: _loadStaff,
+              child: _loading && _staff.isEmpty
+                  ? const Center(child: CircularProgressIndicator())
+                  : filtered.isEmpty
+                      ? const Center(
+                          child: Text('Chưa có nhân viên nào phù hợp'),
+                        )
+                      : ListView.builder(
+                          padding: const EdgeInsets.fromLTRB(12, 4, 12, 88),
+                          itemCount: filtered.length,
+                          itemBuilder: (_, i) {
+                            final item = filtered[i];
+                            final badgeColor = item.isOwner
+                                ? cs.primary
+                                : (item.role == 'MANAGER'
+                                    ? Colors.indigo.shade700
+                                    : Colors.teal.shade700);
+                            return Card(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              child: ListTile(
+                                leading: CircleAvatar(
+                                  backgroundColor: item.isActive
+                                      ? badgeColor.withOpacity(0.14)
+                                      : Colors.grey.shade200,
+                                  child: Icon(
+                                    item.isOwner
+                                        ? Icons.workspace_premium_rounded
+                                        : Icons.person_rounded,
+                                    color: item.isActive
+                                        ? badgeColor
+                                        : Colors.grey,
+                                  ),
+                                ),
+                                title: Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        item.name,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          decoration: item.isActive
+                                              ? null
+                                              : TextDecoration.lineThrough,
+                                          color: item.isActive
+                                              ? null
+                                              : Colors.grey,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: badgeColor.withOpacity(0.12),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        item.roleLabel,
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w700,
+                                          color: badgeColor,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                subtitle: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      item.phone.isNotEmpty
+                                          ? 'SĐT: ${item.phone}${item.email.isNotEmpty ? ' • ${item.email}' : ''}'
+                                          : item.email,
+                                      style: const TextStyle(fontSize: 12.5),
+                                    ),
+                                    if (!item.isActive)
+                                      const Text(
+                                        'Đang bị khóa',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: Colors.red,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                trailing: PopupMenuButton<String>(
+                                  onSelected: (action) {
+                                    if (action == 'password') {
+                                      _changeStaffPassword(item);
+                                    } else if (action == 'toggle') {
+                                      _toggleStaffActive(item);
+                                    } else if (action == 'delete') {
+                                      _deleteStaff(item);
+                                    }
+                                  },
+                                  itemBuilder: (_) => [
+                                    const PopupMenuItem(
+                                      value: 'password',
+                                      child: ListTile(
+                                        dense: true,
+                                        contentPadding: EdgeInsets.zero,
+                                        leading: Icon(Icons.lock_reset),
+                                        title: Text('Đổi mật khẩu'),
+                                      ),
+                                    ),
+                                    if (!item.isOwner)
+                                      PopupMenuItem(
+                                        value: 'toggle',
+                                        child: ListTile(
+                                          dense: true,
+                                          contentPadding: EdgeInsets.zero,
+                                          leading: Icon(
+                                            item.isActive
+                                                ? Icons.lock_outline
+                                                : Icons.lock_open_outlined,
+                                          ),
+                                          title: Text(
+                                            item.isActive
+                                                ? 'Khóa tài khoản'
+                                                : 'Mở khóa tài khoản',
+                                          ),
+                                        ),
+                                      ),
+                                    if (!item.isOwner)
+                                      const PopupMenuItem(
+                                        value: 'delete',
+                                        child: ListTile(
+                                          dense: true,
+                                          contentPadding: EdgeInsets.zero,
+                                          leading: Icon(
+                                            Icons.delete_outline,
+                                            color: Colors.red,
+                                          ),
+                                          title: Text(
+                                            'Xóa nhân viên',
+                                            style: TextStyle(color: Colors.red),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

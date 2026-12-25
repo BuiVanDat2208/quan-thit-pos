@@ -7,12 +7,14 @@ import { cacheGet, cacheSet, queueOrder } from '../lib/offline';
 import { PaymentReceived } from '../lib/socket';
 import { announcePayment } from '../lib/speech';
 import {
+  getLocalDefaultBankAccountNo,
   LocalDiningTable,
   LocalOrder,
   ProductModifier,
   roundTimedHours,
   SelectedModifier,
 } from '../lib/localDb';
+import { alertOrderCreated, alertPaymentReceived, alertTableEvent } from '../lib/notify';
 import { useAuth, useSettings } from '../store/auth';
 import Modal from '../components/Modal';
 import { printKitchenTicket, printReceipt, ReceiptData } from '../components/Receipt';
@@ -503,7 +505,11 @@ export default function Pos() {
     if (!cart.length) return toast.info('Giỏ hàng đang trống');
     setSubmitting(true);
     try {
+      let orderId = '';
       let orderCode = '';
+      const wasExisting = Boolean(existingTableOrder);
+      const addedCount = cart.reduce((s, i) => s + i.qty, 0);
+
       if (existingTableOrder) {
         const updated = (
           await api.post(`/orders/${existingTableOrder.id}/items`, {
@@ -512,6 +518,7 @@ export default function Pos() {
             sendToKitchen: true,
           })
         ).data as LocalOrder;
+        orderId = updated.id;
         orderCode = updated.code;
       } else {
         const created = (
@@ -528,8 +535,29 @@ export default function Pos() {
             items: mapCartItemsPayload(),
           })
         ).data as LocalOrder;
+        orderId = created.id;
         orderCode = created.code;
       }
+
+      if (!wasExisting && selectedTable) {
+        alertTableEvent({
+          kind: 'opened',
+          tableId: selectedTable.id,
+          tableName: selectedTable.name,
+          area: selectedTable.area,
+          orderCode,
+          actorName: user?.name || user?.phone,
+        });
+      }
+      alertOrderCreated({
+        orderId,
+        orderCode,
+        total: grandTotalWithExisting,
+        tableName,
+        actorName: user?.name || user?.phone,
+        itemCount: addedCount,
+        isAddItems: wasExisting,
+      });
 
       printKitchenTicket({
         code: orderCode,
@@ -545,7 +573,7 @@ export default function Pos() {
         })),
       });
 
-      toast.success(`🍳 Đã lưu & gửi bếp ${tableName} (#${orderCode})`);
+      toast.success(`🍳 Đã lưu & gửi bếp ${tableName} (#${orderCode})`, { skipNotif: true });
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['inventory'] });
@@ -642,6 +670,25 @@ export default function Pos() {
         const created = (await api.post('/orders', orderPayload)).data as { id: string; code: string };
         targetOrderId = created.id;
         targetOrderCode = created.code;
+
+        if (selectedTable) {
+          alertTableEvent({
+            kind: 'opened',
+            tableId: selectedTable.id,
+            tableName: selectedTable.name,
+            area: selectedTable.area,
+            orderCode: targetOrderCode,
+            actorName: user?.name || user?.phone,
+          });
+        }
+        alertOrderCreated({
+          orderId: targetOrderId,
+          orderCode: targetOrderCode,
+          total: payTargetTotal,
+          tableName,
+          actorName: user?.name || user?.phone,
+          itemCount: cart.reduce((s, i) => s + i.qty, 0),
+        });
       }
 
       if (method === 'VIETQR') {
@@ -661,7 +708,16 @@ export default function Pos() {
       setLastReceipt(rec);
       if (autoPrint) printReceipt(rec);
       announcePayment(payTargetTotal);
-      toast.success(`Thanh toán thành công đơn ${targetOrderCode}`);
+      alertPaymentReceived({
+        orderId: targetOrderId,
+        orderCode: targetOrderCode,
+        amount: payTargetTotal,
+        method,
+        tableName,
+        bankAccountNo: getLocalDefaultBankAccountNo(),
+        actorName: user?.name || user?.phone,
+      });
+      toast.success(`Thanh toán thành công đơn ${targetOrderCode}`, { skipNotif: true });
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['inventory'] });
@@ -690,7 +746,16 @@ export default function Pos() {
       setLastReceipt(rec);
       if (autoPrint) printReceipt(rec);
       announcePayment(payAmt);
-      toast.success(`Đã nhận ${money(payAmt)} chuyển khoản VietQR — đơn ${qrOrder.code}`);
+      alertPaymentReceived({
+        orderId: qrOrder.id,
+        orderCode: qrOrder.code,
+        amount: payAmt,
+        method: 'VIETQR',
+        tableName,
+        bankAccountNo: qrOrder.qr.bankAccount?.accountNo || getLocalDefaultBankAccountNo(),
+        actorName: user?.name || user?.phone,
+      });
+      toast.success(`Đã nhận ${money(payAmt)} chuyển khoản VietQR — đơn ${qrOrder.code}`, { skipNotif: true });
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['inventory'] });

@@ -31,10 +31,38 @@ export class RegisterDto {
 }
 
 export class LoginDto {
-  @ApiProperty({ example: 'admin@demo.vn' })
-  @IsEmail()
-  email: string;
+  @ApiPropertyOptional({ example: 'admin@demo.vn' })
+  @IsOptional()
+  @IsString()
+  email?: string;
 
+  @ApiPropertyOptional({ example: '0901234567' })
+  @IsOptional()
+  @IsString()
+  phone?: string;
+
+  @ApiPropertyOptional({ example: '0901234567' })
+  @IsOptional()
+  @IsString()
+  identifier?: string;
+
+  @ApiProperty({ example: '123456' })
+  @IsString()
+  password: string;
+}
+
+export class ChangePasswordDto {
+  @ApiProperty({ example: '123456' })
+  @IsString()
+  currentPassword: string;
+
+  @ApiProperty({ example: '654321', minLength: 4 })
+  @IsString()
+  @MinLength(4)
+  newPassword: string;
+}
+
+export class VerifyOwnerPasswordDto {
   @ApiProperty({ example: '123456' })
   @IsString()
   password: string;

@@ -64,9 +64,9 @@ const db = {
     { id: 'store-2', code: 'QT02', name: 'Quan Thit - Cơ sở 2', address: '456 Võ Văn Tần, Q.3, TP.HCM', phone: '0907654321', createdAt: nowIso() },
   ],
   users: [
-    { id: 'user-1', email: 'admin@demo.vn', name: 'Bùi Văn Đạt (Chủ Quán Thịt)', phone: '0901234567', role: 'OWNER', storeIds: ['store-1', 'store-2'], active: true },
-    { id: 'user-2', email: 'manager@demo.vn', name: 'Trần Văn Quản Lý', phone: '0902222333', role: 'MANAGER', storeIds: ['store-1', 'store-2'], active: true },
-    { id: 'user-3', email: 'cashier@demo.vn', name: 'Lê Thị Thu Ngân', phone: '0903333444', role: 'CASHIER', storeIds: ['store-1'], active: true },
+    { id: 'user-1', email: 'admin@demo.vn', name: 'Bùi Văn Đạt (Chủ quán)', phone: '0901234567', password: '123456', role: 'OWNER', storeIds: ['store-1', 'store-2'], active: true },
+    { id: 'user-2', email: 'manager@demo.vn', name: 'Trần Văn Quản Lý', phone: '0902222333', password: '123456', role: 'MANAGER', storeIds: ['store-1', 'store-2'], active: true },
+    { id: 'user-3', email: 'cashier@demo.vn', name: 'Lê Thu Ngân', phone: '0903333444', password: '123456', role: 'CASHIER', storeIds: ['store-1'], active: true },
   ],
   areas: [
     { id: 'area-1', storeId: 'store-1', name: 'Tầng 1', sortOrder: 1, createdAt: nowIso() },
@@ -487,6 +487,16 @@ function getStoreId(req) {
   return req.headers['x-store-id'] || req.query.storeId || 'store-1';
 }
 
+function normalizePhone(value) {
+  return String(value || '').replace(/[\s\-().]/g, '').trim();
+}
+
+function sanitizeUser(user) {
+  if (!user) return null;
+  const { password: _password, ...safe } = user;
+  return safe;
+}
+
 function getActorUser(req) {
   const authHeader = String(req.headers.authorization || '');
   return db.users.find((u) => authHeader.includes(u.id)) || db.users[0];
@@ -590,10 +600,13 @@ function enrichTable(table) {
   };
 }
 
-function emitTableUpdated(table) {
+function emitTableUpdated(table, meta = {}) {
   if (!table) return;
   const storeId = table.storeId || 'store-1';
-  realtime.to(`store:${storeId}`).emit('table.updated', enrichTable(table));
+  realtime.to(`store:${storeId}`).emit('table.updated', {
+    ...enrichTable(table),
+    ...meta,
+  });
 }
 
 function freeTableForOrder(order) {
@@ -698,21 +711,97 @@ api.get('/health', (_req, res) => {
 
 // AUTH
 api.post('/auth/login', (req, res) => {
-  const email = String(req.body?.email || '').trim().toLowerCase();
-  const user = db.users.find((u) => u.email.toLowerCase() === email || u.phone === email) || db.users[0];
+  const rawIdentifier = String(
+    req.body?.identifier || req.body?.phone || req.body?.email || '',
+  ).trim();
+  const identifierLower = rawIdentifier.toLowerCase();
+  const normalizedPhone = normalizePhone(rawIdentifier);
+  const password = String(req.body?.password ?? '');
+
+  if (!rawIdentifier || !password) {
+    return res.status(401).json({
+      statusCode: 401,
+      message: 'Sai số điện thoại/email hoặc mật khẩu',
+    });
+  }
+
+  const user = db.users.find((u) => {
+    if (u.active === false) return false;
+    const emailMatch = identifierLower && String(u.email || '').toLowerCase() === identifierLower;
+    const phoneMatch = normalizedPhone && normalizePhone(u.phone) === normalizedPhone;
+    return emailMatch || phoneMatch;
+  });
+
+  if (!user || String(user.password || '') !== password) {
+    return res.status(401).json({
+      statusCode: 401,
+      message: 'Sai số điện thoại/email hoặc mật khẩu',
+    });
+  }
+
   res.json({
     accessToken: `demo-access-token-${user.id}`,
     refreshToken: `demo-refresh-token-${user.id}`,
-    user: { ...user, tenant: db.tenant, stores: db.stores },
+    user: { ...sanitizeUser(user), tenant: db.tenant, stores: db.stores },
   });
 });
 
+api.post('/auth/change-owner-password', (req, res) => {
+  const owner = db.users.find((u) => u.role === 'OWNER') || db.users[0];
+  const currentPassword = String(req.body?.currentPassword ?? '');
+  const newPassword = String(req.body?.newPassword ?? '').trim();
+
+  if (!owner || String(owner.password || '') !== currentPassword) {
+    return res.status(401).json({ statusCode: 401, message: 'Mật khẩu hiện tại không đúng' });
+  }
+  if (newPassword.length < 4) {
+    return res.status(400).json({ statusCode: 400, message: 'Mật khẩu mới phải có ít nhất 4 ký tự' });
+  }
+
+  owner.password = newPassword;
+  res.json({ ok: true, message: 'Đã đổi mật khẩu thành công' });
+});
+
+api.post('/auth/change-password', (req, res) => {
+  const user = getActorUser(req);
+  const currentPassword = String(req.body?.currentPassword ?? '');
+  const newPassword = String(req.body?.newPassword ?? '').trim();
+
+  if (!user || String(user.password || '') !== currentPassword) {
+    return res.status(401).json({ statusCode: 401, message: 'Mật khẩu hiện tại không đúng' });
+  }
+  if (newPassword.length < 4) {
+    return res.status(400).json({ statusCode: 400, message: 'Mật khẩu mới phải có ít nhất 4 ký tự' });
+  }
+
+  user.password = newPassword;
+  res.json({ ok: true, message: 'Đã đổi mật khẩu thành công' });
+});
+
+api.post('/auth/verify-owner-password', (req, res) => {
+  const owner = db.users.find((u) => u.role === 'OWNER') || db.users[0];
+  const password = String(req.body?.password ?? '');
+
+  if (!owner || !password || String(owner.password || '') !== password) {
+    return res.status(401).json({
+      statusCode: 401,
+      valid: false,
+      message: 'Mật khẩu chủ quán không đúng',
+    });
+  }
+
+  res.json({ valid: true });
+});
+
 api.post('/auth/register', (req, res) => {
+  const phone = normalizePhone(req.body?.phone);
+  const email = String(req.body?.email || (phone ? `${phone}@staff.quanthit.vn` : 'new@quanthit.vn')).trim().toLowerCase();
   const user = {
     id: uid(),
-    email: req.body?.email || 'new@quanthit.vn',
-    name: req.body?.name || 'Chủ cơ sở Quán Thịt',
-    phone: req.body?.phone || '',
+    email,
+    name: req.body?.name || req.body?.fullName || 'Chủ cơ sở Quán Thịt',
+    phone,
+    password: String(req.body?.password || '123456'),
     role: 'OWNER',
     storeIds: ['store-1'],
     active: true,
@@ -721,18 +810,22 @@ api.post('/auth/register', (req, res) => {
   res.json({
     accessToken: `demo-access-token-${user.id}`,
     refreshToken: `demo-refresh-token-${user.id}`,
-    user: { ...user, tenant: db.tenant, stores: db.stores },
+    user: { ...sanitizeUser(user), tenant: db.tenant, stores: db.stores },
   });
 });
 
-api.post('/auth/refresh', (_req, res) => {
-  res.json({ accessToken: 'demo-access-token-user-1', refreshToken: 'demo-refresh-token-user-1' });
+api.post('/auth/refresh', (req, res) => {
+  const user = getActorUser(req);
+  res.json({
+    accessToken: `demo-access-token-${user.id}`,
+    refreshToken: `demo-refresh-token-${user.id}`,
+  });
 });
 
 api.post('/auth/logout', (_req, res) => res.json({ ok: true }));
 api.get('/auth/me', (req, res) => {
   const user = getActorUser(req);
-  res.json({ ...user, tenant: db.tenant, stores: db.stores });
+  res.json({ ...sanitizeUser(user), tenant: db.tenant, stores: db.stores });
 });
 
 // GENERIC CRUD HELPER
@@ -791,7 +884,152 @@ api.get('/products/barcode/:code', (req, res) => {
 });
 
 mountCrud('stores', 'stores');
-mountCrud('users', 'users', () => ({ active: true, storeIds: ['store-1'] }));
+
+// USERS (Nhân viên: hỗ trợ tạo & đăng nhập bằng SĐT, email tùy chọn)
+api.get('/users', (req, res) => {
+  res.json(paged(db.users.map(sanitizeUser), req));
+});
+
+api.get('/users/:id', (req, res) => {
+  const item = db.users.find((x) => x.id === req.params.id);
+  if (!item) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy nhân viên' });
+  res.json(sanitizeUser(item));
+});
+
+api.post('/users', (req, res) => {
+  const name = String(req.body?.name || req.body?.fullName || '').trim();
+  const phone = normalizePhone(req.body?.phone);
+  const rawEmail = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password ?? '123456').trim();
+
+  if (!name) {
+    return res.status(400).json({ statusCode: 400, message: 'Tên nhân viên không được để trống' });
+  }
+  if (!phone && !rawEmail) {
+    return res.status(400).json({ statusCode: 400, message: 'Vui lòng nhập số điện thoại' });
+  }
+  if (password.length < 4) {
+    return res.status(400).json({ statusCode: 400, message: 'Mật khẩu phải có ít nhất 4 ký tự' });
+  }
+
+  if (phone) {
+    const dupPhone = db.users.find((u) => normalizePhone(u.phone) === phone);
+    if (dupPhone) {
+      return res.status(400).json({ statusCode: 400, message: 'Số điện thoại này đã tồn tại' });
+    }
+  }
+
+  const email = rawEmail || `${phone}@staff.quanthit.vn`;
+  const dupEmail = db.users.find((u) => String(u.email || '').toLowerCase() === email);
+  if (dupEmail) {
+    return res.status(400).json({ statusCode: 400, message: 'Email này đã tồn tại' });
+  }
+
+  const storeIds = Array.isArray(req.body?.storeIds) && req.body.storeIds.length > 0
+    ? req.body.storeIds
+    : ['store-1'];
+
+  const item = {
+    id: uid(),
+    name,
+    fullName: name,
+    phone,
+    email,
+    password,
+    role: req.body?.role || 'CASHIER',
+    storeIds,
+    active: req.body?.active !== false,
+    createdAt: nowIso(),
+  };
+  db.users.unshift(item);
+
+  const safeUser = sanitizeUser(item);
+  const actorUser = getActorUser(req);
+  const storeId = getStoreId(req);
+  realtime.to(`store:${storeId}`).emit('staff.created', {
+    user: safeUser,
+    staffId: safeUser.id,
+    staffName: safeUser.name,
+    phone: safeUser.phone,
+    role: safeUser.role,
+    actorName: actorUser.name,
+    at: item.createdAt,
+    title: 'Quan Thit • Tạo nhân viên mới',
+    message: `${actorUser.name} vừa tạo tài khoản nhân viên ${safeUser.name}${safeUser.phone ? ` (${safeUser.phone})` : ''}`,
+  });
+
+  res.status(201).json(safeUser);
+});
+
+api.patch('/users/:id', (req, res) => {
+  const idx = db.users.findIndex((x) => x.id === req.params.id);
+  if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy nhân viên' });
+
+  const updates = { ...req.body };
+  if (updates.phone !== undefined) {
+    const phone = normalizePhone(updates.phone);
+    if (phone) {
+      const dupPhone = db.users.find((u) => u.id !== req.params.id && normalizePhone(u.phone) === phone);
+      if (dupPhone) {
+        return res.status(400).json({ statusCode: 400, message: 'Số điện thoại này đã tồn tại' });
+      }
+    }
+    updates.phone = phone;
+  }
+  if (updates.fullName && !updates.name) updates.name = updates.fullName;
+  if (updates.name && !updates.fullName) updates.fullName = updates.name;
+  if (updates.password !== undefined) {
+    const pwd = String(updates.password).trim();
+    if (!pwd) {
+      delete updates.password;
+    } else if (pwd.length < 4) {
+      return res.status(400).json({ statusCode: 400, message: 'Mật khẩu phải có ít nhất 4 ký tự' });
+    } else {
+      updates.password = pwd;
+    }
+  }
+
+  db.users[idx] = { ...db.users[idx], ...updates };
+  res.json(sanitizeUser(db.users[idx]));
+});
+
+api.put('/users/:id', (req, res) => {
+  const idx = db.users.findIndex((x) => x.id === req.params.id);
+  if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy nhân viên' });
+
+  const updates = { ...req.body };
+  if (updates.phone !== undefined) {
+    const phone = normalizePhone(updates.phone);
+    if (phone) {
+      const dupPhone = db.users.find((u) => u.id !== req.params.id && normalizePhone(u.phone) === phone);
+      if (dupPhone) {
+        return res.status(400).json({ statusCode: 400, message: 'Số điện thoại này đã tồn tại' });
+      }
+    }
+    updates.phone = phone;
+  }
+  if (updates.fullName && !updates.name) updates.name = updates.fullName;
+  if (updates.name && !updates.fullName) updates.fullName = updates.name;
+  if (updates.password !== undefined) {
+    const pwd = String(updates.password).trim();
+    if (!pwd) {
+      delete updates.password;
+    } else if (pwd.length < 4) {
+      return res.status(400).json({ statusCode: 400, message: 'Mật khẩu phải có ít nhất 4 ký tự' });
+    } else {
+      updates.password = pwd;
+    }
+  }
+
+  db.users[idx] = { ...db.users[idx], ...updates };
+  res.json(sanitizeUser(db.users[idx]));
+});
+
+api.delete('/users/:id', (req, res) => {
+  db.users = db.users.filter((x) => x.id !== req.params.id);
+  res.json({ deleted: true });
+});
+
 mountCrud('categories', 'categories');
 mountCrud('products', 'products', () => ({
   trackStock: true,
@@ -844,6 +1082,8 @@ api.post('/tables', (req, res) => {
   const name = String(req.body?.name || '').trim();
   if (!name) return res.status(400).json({ statusCode: 400, message: 'Tên bàn không được để trống' });
   const area = db.areas.find((a) => a.id === req.body.areaId) || db.areas[0];
+  const actorUser = getActorUser(req);
+  const createdAt = nowIso();
   const table = {
     id: uid(),
     storeId: req.body.storeId || getStoreId(req),
@@ -855,10 +1095,26 @@ api.post('/tables', (req, res) => {
     openedAt: null,
     isTimed: Boolean(req.body.isTimed),
     hourlyRate: Number(req.body.hourlyRate || 0),
-    createdAt: nowIso(),
+    createdAt,
   };
   db.tables.push(table);
-  emitTableUpdated(table);
+  const title = 'Quan Thit • Tạo bàn mới';
+  const message = `${actorUser.name} vừa tạo bàn mới ${table.name} (${table.areaName})`;
+  realtime.to(`store:${table.storeId}`).emit('table.created', {
+    tableId: table.id,
+    tableName: table.name,
+    areaName: table.areaName,
+    actorName: actorUser.name,
+    at: createdAt,
+    title,
+    message,
+  });
+  emitTableUpdated(table, {
+    actorName: actorUser.name,
+    at: createdAt,
+    title,
+    message,
+  });
   res.status(201).json(enrichTable(table));
 });
 
@@ -959,6 +1215,14 @@ api.post('/tables/:id/open-or-add', (req, res) => {
   }
 
   const itemCount = addedItems.reduce((s, i) => s + Number(i.qty || 0), 0);
+  const at = nowIso();
+  const title = isNewOrder
+    ? `Quan Thit • Mở ${table.name}`
+    : `Quan Thit • Gọi thêm món (${table.name})`;
+  const message = isNewOrder
+    ? `${actorUser.name} vừa mở ${table.name} (#${order.code}) — ${order.total.toLocaleString('vi-VN')}đ`
+    : `${actorUser.name} vừa gọi thêm ${itemCount} món cho ${table.name} (#${order.code}) — Tổng ${order.total.toLocaleString('vi-VN')}đ`;
+
   realtime.to(`store:${storeId}`).emit('order.created', {
     orderId: order.id,
     orderCode: order.code,
@@ -970,13 +1234,17 @@ api.post('/tables/:id/open-or-add', (req, res) => {
     isAppend: !isNewOrder,
     actorName: actorUser.name,
     actorRole: actorUser.role,
-    at: nowIso(),
-    message: isNewOrder
-      ? `${actorUser.name} vừa mở ${table.name} (#${order.code}) — ${order.total.toLocaleString('vi-VN')}đ`
-      : `${actorUser.name} vừa gọi thêm ${itemCount} món cho ${table.name} (#${order.code}) — Tổng ${order.total.toLocaleString('vi-VN')}đ`,
+    at,
+    title,
+    message,
   });
   realtime.to(`store:${storeId}`).emit('order.updated', order);
-  emitTableUpdated(table);
+  emitTableUpdated(table, {
+    actorName: actorUser.name,
+    at,
+    title,
+    message,
+  });
 
   res.status(isNewOrder ? 201 : 200).json({
     table: enrichTable(table),
@@ -1332,11 +1600,19 @@ api.post('/orders', (req, res) => {
   db.orders.unshift(order);
   deductInventoryForItems(storeId, items);
 
+  const orderTitle = `Quan Thit • Đơn hàng mới (${tableName})`;
+  const orderMessage = `${actorUser.name} vừa tạo đơn #${order.code} (${tableName}) — ${order.total.toLocaleString('vi-VN')}đ`;
+
   if (linkedTable) {
     linkedTable.status = 'OCCUPIED';
     linkedTable.activeOrderId = order.id;
     linkedTable.openedAt = linkedTable.openedAt || nowIso();
-    emitTableUpdated(linkedTable);
+    emitTableUpdated(linkedTable, {
+      actorName: actorUser.name,
+      at: order.createdAt,
+      title: orderTitle,
+      message: orderMessage,
+    });
   }
 
   if (sendToKitchen && items.length > 0) {
@@ -1355,7 +1631,8 @@ api.post('/orders', (req, res) => {
     actorName: actorUser.name,
     actorRole: actorUser.role,
     at: order.createdAt,
-    message: `${actorUser.name} vừa tạo đơn #${order.code} (${tableName}) — ${order.total.toLocaleString('vi-VN')}đ`,
+    title: orderTitle,
+    message: orderMessage,
   });
   realtime.to(`store:${storeId}`).emit('order.updated', order);
   res.status(201).json(order);
@@ -1445,9 +1722,11 @@ api.get('/kitchen/tickets', (req, res) => {
 api.post('/orders/:id/pay', (req, res) => {
   const order = db.orders.find((o) => o.id === req.params.id);
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
+  const actorUser = getActorUser(req);
   const method = req.body.method || 'CASH';
   const amount = Number(req.body.amount ?? (order.total - order.paid));
-  const payment = { id: uid(), method, amount, status: 'SUCCESS', createdAt: nowIso() };
+  const paidAt = nowIso();
+  const payment = { id: uid(), method, amount, status: 'SUCCESS', createdAt: paidAt };
   order.payments.push(payment);
 
   if (method === 'DEBT') {
@@ -1464,7 +1743,7 @@ api.post('/orders/:id/pay', (req, res) => {
         amount,
         balance: c?.debt || amount,
         note: `Ghi nợ đơn #${order.code}`,
-        createdAt: nowIso(),
+        createdAt: paidAt,
       });
     }
   } else {
@@ -1480,6 +1759,31 @@ api.post('/orders/:id/pay', (req, res) => {
     }
   }
 
+  const methodLabels = {
+    CASH: 'Tiền mặt',
+    CARD: 'Thẻ',
+    DEBT: 'Ghi nợ',
+    VIETQR: 'VietQR',
+  };
+  const methodLabel = methodLabels[method] || method;
+  const tableName = order.tableName || 'Mang về';
+  const speechText =
+    method === 'DEBT'
+      ? `Đã ghi nợ ${tableName} ${amount.toLocaleString('vi-VN')} đồng`
+      : buildPaymentSpeechText(amount);
+
+  realtime.to(`store:${order.storeId}`).emit('payment.received', {
+    orderId: order.id,
+    orderCode: order.code,
+    tableName,
+    method,
+    amount,
+    actorName: actorUser.name,
+    at: paidAt,
+    speechText,
+    title: 'Quan Thit • Thanh toán thành công',
+    message: `${actorUser.name} vừa thanh toán ${amount.toLocaleString('vi-VN')}đ (${methodLabel}) • ${tableName} (#${order.code})`,
+  });
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);
   res.json(order);
 });
@@ -1554,15 +1858,21 @@ async function confirmVietQrPayment(order, bankAccount, providerTxId) {
   }
 
   const speechText = buildPaymentSpeechText(remaining);
+  const tableName = order.tableName || 'Mang về';
+  const at = nowIso();
   const payload = {
     orderId: order.id,
     orderCode: order.code,
-    tableName: order.tableName || 'Mang về',
+    tableName,
+    method: 'VIETQR',
     amount: remaining,
+    actorName: 'VietQR Ngân hàng',
     bankAccountNo: bankAccount.accountNo,
     content: `QT${order.code}`,
-    at: nowIso(),
+    at,
     speechText,
+    title: 'Quan Thit • Thanh toán thành công',
+    message: `Nhận chuyển khoản VietQR ${remaining.toLocaleString('vi-VN')}đ • ${tableName} (#${order.code})`,
   };
   realtime.to(`store:${order.storeId}`).emit('payment.received', payload);
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);

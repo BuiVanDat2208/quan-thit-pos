@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../core/settings.dart';
+import '../core/system_notification_service.dart';
 import '../models/models.dart';
 import 'app_providers.dart';
 import 'notification_provider.dart';
@@ -105,6 +106,58 @@ class TablesNotifier extends StateNotifier<TablesState> {
     }
   }
 
+  /// Tạo bàn / phòng mới (lưu SQLite + đồng bộ online + thông báo nổi hệ thống).
+  Future<DiningTable> createTable({
+    required String name,
+    required String area,
+    bool isTimedRoom = false,
+    int hourlyRate = 0,
+    int roundingMinutes = 15,
+  }) async {
+    final now = DateTime.now();
+    final newTable = DiningTable(
+      id: 'tbl-${now.millisecondsSinceEpoch}',
+      name: name.trim(),
+      area: area.trim().isEmpty ? 'Tầng 1' : area.trim(),
+      status: 'EMPTY',
+      isTimedRoom: isTimedRoom,
+      hourlyRate: isTimedRoom ? hourlyRate : 0,
+      roundingMinutes: roundingMinutes,
+      updatedAt: now,
+    );
+
+    final db = _ref.read(localDbProvider);
+    await db.upsertTable(newTable);
+    state = state.copyWith(tables: [...state.tables, newTable]);
+
+    if (!_ref.read(settingsProvider).standaloneMode) {
+      try {
+        await _ref.read(apiClientProvider).post('/tables', {
+          'id': newTable.id,
+          'name': newTable.name,
+          'area': newTable.area,
+          'isTimedRoom': newTable.isTimedRoom,
+          'hourlyRate': newTable.hourlyRate,
+          'roundingMinutes': newTable.roundingMinutes,
+        });
+      } catch (_) {}
+    }
+
+    final staffName = _ref.read(authProvider).user?.name;
+    await _ref.read(notificationProvider.notifier).notify(
+          'Tạo bàn mới — ${newTable.name}',
+          'Khu vực ${newTable.area}${staffName != null ? ' • $staffName' : ''}',
+          type: 'order',
+        );
+    await SystemNotificationService.instance.showTableAlert(
+      tableName: newTable.name,
+      areaName: newTable.area,
+      action: 'Tạo bàn mới',
+      staffName: staffName,
+    );
+    return newTable;
+  }
+
   /// Lưu giỏ hàng vào bàn (tự mở bàn nếu bàn đang trống).
   Future<DiningTable?> saveTableOrder({
     required String tableId,
@@ -118,6 +171,7 @@ class TablesNotifier extends StateNotifier<TablesState> {
     final existing = state.findById(tableId);
     if (existing == null) return null;
 
+    final wasEmpty = !existing.isOccupied;
     final now = DateTime.now();
     final finalItems = sendToKitchen
         ? items.map((e) => e.copyWith(sentToKitchen: true)).toList()
@@ -138,6 +192,7 @@ class TablesNotifier extends StateNotifier<TablesState> {
     );
 
     await _persistAndSync(updated);
+    final staffName = _ref.read(authProvider).user?.name;
     await _ref.read(notificationProvider.notifier).notify(
           sendToKitchen
               ? 'Đã gửi bếp — ${updated.name}'
@@ -145,6 +200,21 @@ class TablesNotifier extends StateNotifier<TablesState> {
           '${updated.totalItemCount} món • Tạm tính ${updated.provisionalTotal} đ',
           type: 'order',
         );
+    if (wasEmpty && updated.isOccupied) {
+      await SystemNotificationService.instance.showTableAlert(
+        tableName: updated.name,
+        areaName: updated.area,
+        action: 'Mở bàn',
+        staffName: staffName,
+      );
+    } else if (updated.isOccupied) {
+      await SystemNotificationService.instance.showOrderAlert(
+        orderCode: updated.name,
+        total: updated.provisionalTotal,
+        tableName: updated.name,
+        staffName: staffName,
+      );
+    }
     return updated;
   }
 
@@ -160,11 +230,18 @@ class TablesNotifier extends StateNotifier<TablesState> {
       updatedAt: now,
     );
     await _persistAndSync(updated);
+    final staffName = _ref.read(authProvider).user?.name;
     await _ref.read(notificationProvider.notifier).notify(
           'Mở phòng tính giờ — ${updated.name}',
           'Bắt đầu tính giờ (${updated.hourlyRate}đ/giờ • làm tròn ${updated.roundingMinutes}p)',
           type: 'order',
         );
+    await SystemNotificationService.instance.showTableAlert(
+      tableName: updated.name,
+      areaName: updated.area,
+      action: 'Mở bàn',
+      staffName: staffName,
+    );
     return updated;
   }
 

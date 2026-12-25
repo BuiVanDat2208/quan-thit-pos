@@ -101,7 +101,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
   Future<void> bootstrap() async {
     final settings = _ref.read(settingsProvider);
     if (settings.standaloneMode) {
-      await _enterStandaloneSession(role: settings.standaloneRole);
+      await _restoreStandaloneSession(
+        userId: settings.standaloneUserId,
+        fallbackRole: settings.standaloneRole,
+      );
       return;
     }
     final tokens = _ref.read(tokenStoreProvider);
@@ -137,23 +140,133 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  /// Đăng nhập chế độ Độc lập / Offline 100% không cần máy chủ.
-  /// Hỗ trợ 2 vai trò: `OWNER` (Chủ sở hữu) và `CASHIER` (Nhân viên thu ngân).
-  Future<void> loginStandalone({String role = 'OWNER'}) async {
-    final normalizedRole =
-        role.toUpperCase() == 'CASHIER' ? 'CASHIER' : 'OWNER';
+  /// Đăng nhập chế độ Độc lập / Offline bằng SĐT hoặc Email + Mật khẩu
+  /// (xác thực chặt chẽ với bảng `local_users` trong SQLite).
+  Future<void> loginStandalone({
+    required String identifier,
+    required String password,
+  }) async {
+    final cleanId = identifier.trim();
+    if (cleanId.isEmpty) {
+      throw Exception('Vui lòng nhập số điện thoại hoặc email');
+    }
+    if (password.isEmpty) {
+      throw Exception('Vui lòng nhập mật khẩu');
+    }
+
+    final db = _ref.read(localDbProvider);
+    final found = await db.findLocalUserByPhoneOrEmail(cleanId);
+    if (found == null) {
+      throw Exception('Không tìm thấy tài khoản "$cleanId" trên thiết bị');
+    }
+    if (asInt(found['active']) == 0) {
+      throw Exception('Tài khoản này đang bị khóa. Liên hệ Chủ sở hữu để mở.');
+    }
+    if ((found['password'] as String?) != password) {
+      throw Exception('Sai mật khẩu. Vui lòng kiểm tra lại.');
+    }
+
+    state = state.copyWith(loading: true, clearError: true);
+    final role = (found['role'] as String? ?? 'CASHIER').toUpperCase();
+    final userId = found['id'] as String? ?? '';
+    final cur = _ref.read(settingsProvider);
+    await _ref.read(settingsProvider.notifier).update(
+          cur.copyWith(
+            standaloneMode: true,
+            standaloneRole: role,
+            standaloneUserId: userId,
+          ),
+        );
+    await _enterStandaloneSessionWithRecord(found);
+  }
+
+  /// Đăng nhập Chủ sở hữu Offline — BẮT BUỘC xác thực mật khẩu riêng trong LocalDb.
+  Future<void> loginOwnerOffline(String password) async {
+    if (password.isEmpty) {
+      throw Exception('Vui lòng nhập mật khẩu riêng của Chủ sở hữu');
+    }
+    final db = _ref.read(localDbProvider);
+    final ok = await db.verifyOwnerPassword(password);
+    if (!ok) {
+      throw Exception('Mật khẩu riêng Chủ sở hữu không đúng!');
+    }
+    final owner = await db.getLocalOwner();
+    if (owner == null) {
+      throw Exception('Không tìm thấy tài khoản Chủ sở hữu');
+    }
+
     state = state.copyWith(loading: true, clearError: true);
     final cur = _ref.read(settingsProvider);
     await _ref.read(settingsProvider.notifier).update(
           cur.copyWith(
             standaloneMode: true,
-            standaloneRole: normalizedRole,
+            standaloneRole: 'OWNER',
+            standaloneUserId: owner['id'] as String?,
           ),
         );
-    await _enterStandaloneSession(role: normalizedRole);
+    await _enterStandaloneSessionWithRecord(owner);
   }
 
-  Future<void> _enterStandaloneSession({String role = 'OWNER'}) async {
+  /// Đổi mật khẩu riêng của Chủ sở hữu (cập nhật Backend `/auth/change-owner-password` khi online & đồng bộ LocalDb).
+  Future<void> changeOwnerPassword(
+    String currentPassword,
+    String newPassword,
+  ) async {
+    final settings = _ref.read(settingsProvider);
+    final db = _ref.read(localDbProvider);
+
+    if (!settings.standaloneMode) {
+      try {
+        await _ref.read(apiClientProvider).post('/auth/change-owner-password', {
+          'currentPassword': currentPassword,
+          'newPassword': newPassword,
+        });
+        final owner = await db.getLocalOwner();
+        if (owner != null && owner['id'] is String) {
+          await db.updateLocalUserPassword(owner['id'] as String, newPassword);
+        }
+        return;
+      } catch (e) {
+        if (!isNetworkError(e)) {
+          throw Exception(apiErrorMessage(e));
+        }
+      }
+    }
+
+    await db.changeOwnerPassword(currentPassword, newPassword);
+  }
+
+  Future<void> _restoreStandaloneSession({
+    String? userId,
+    String fallbackRole = 'OWNER',
+  }) async {
+    final db = _ref.read(localDbProvider);
+    await db.seedDemoDataIfEmpty();
+    Map<String, dynamic>? record;
+    if (userId != null && userId.isNotEmpty) {
+      record = await db.getLocalUserById(userId);
+    }
+    if (record == null) {
+      if (fallbackRole.toUpperCase() == 'OWNER') {
+        record = await db.getLocalOwner();
+      } else {
+        record = await db.findLocalUserByPhoneOrEmail('0903333444');
+      }
+    }
+    if (record == null || asInt(record['active']) == 0) {
+      final cur = _ref.read(settingsProvider);
+      await _ref.read(settingsProvider.notifier).update(
+            cur.copyWith(standaloneMode: false, clearStandaloneUserId: true),
+          );
+      state = const AuthState(initialized: true);
+      return;
+    }
+    await _enterStandaloneSessionWithRecord(record);
+  }
+
+  Future<void> _enterStandaloneSessionWithRecord(
+    Map<String, dynamic> record,
+  ) async {
     await _ref.read(localDbProvider).seedDemoDataIfEmpty();
     const localStore = Store(
       id: 'local-store-1',
@@ -163,22 +276,16 @@ class AuthNotifier extends StateNotifier<AuthState> {
       code: 'QT01',
     );
     await _ref.read(selectedStoreIdProvider.notifier).select(localStore.id);
-    final isCashier = role.toUpperCase() == 'CASHIER';
-    final localUser = isCashier
-        ? const User(
-            id: 'local-cashier',
-            email: 'cashier@quanthit.vn',
-            name: 'Lê Thu Ngân',
-            role: 'CASHIER',
-            storeIds: ['local-store-1'],
-          )
-        : const User(
-            id: 'local-owner',
-            email: 'owner@quanthit.vn',
-            name: 'Bùi Văn Đạt',
-            role: 'OWNER',
-            storeIds: ['local-store-1'],
-          );
+    final localUser = User(
+      id: asStr(record['id']) ?? 'local-user',
+      email: asStr(record['email']) ?? '',
+      name: asStr(record['name']) ?? 'Người dùng',
+      phone: asStr(record['phone']),
+      role: (asStr(record['role']) ?? 'CASHIER').toUpperCase(),
+      storeIds: const ['local-store-1'],
+      isActive: asInt(record['active']) != 0,
+      createdAt: asStr(record['createdAt']),
+    );
     state = AuthState(
       loading: false,
       initialized: true,
@@ -187,14 +294,19 @@ class AuthNotifier extends StateNotifier<AuthState> {
     );
   }
 
-  Future<bool> login(String email, String password) async {
+  Future<bool> login(String identifier, String password) async {
     state = state.copyWith(loading: true, clearError: true);
+    final trimmed = identifier.trim();
+    final isEmail = trimmed.contains('@');
+    final cleanPhone = trimmed.replaceAll(RegExp(r'[\s\-\.\(\)]'), '');
     try {
       final api = _ref.read(apiClientProvider);
-      final res = await api.post('/auth/login', {
-        'email': email.trim(),
+      final payload = <String, dynamic>{
+        'identifier': trimmed,
         'password': password,
-      });
+        if (isEmail) 'email': trimmed else 'phone': cleanPhone,
+      };
+      final res = await api.post('/auth/login', payload);
       final data = asMap(res.data);
       final access = asStr(data['accessToken']);
       final refresh = asStr(data['refreshToken']);
@@ -207,9 +319,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
       }
       final cur = _ref.read(settingsProvider);
       if (cur.standaloneMode) {
-        await _ref
-            .read(settingsProvider.notifier)
-            .update(cur.copyWith(standaloneMode: false));
+        await _ref.read(settingsProvider.notifier).update(
+              cur.copyWith(standaloneMode: false, clearStandaloneUserId: true),
+            );
       }
       await _ref.read(tokenStoreProvider).save(access, refresh);
       await _loadProfileAndStores();
@@ -300,9 +412,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
     await _ref.read(tokenStoreProvider).clear();
     final cur = _ref.read(settingsProvider);
     if (cur.standaloneMode) {
-      await _ref
-          .read(settingsProvider.notifier)
-          .update(cur.copyWith(standaloneMode: false));
+      await _ref.read(settingsProvider.notifier).update(
+            cur.copyWith(standaloneMode: false, clearStandaloneUserId: true),
+          );
     }
     state = const AuthState(initialized: true);
   }

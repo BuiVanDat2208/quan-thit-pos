@@ -2,7 +2,13 @@ import { Body, Controller, Get, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../common/decorators/public.decorator';
 import { AuthUser, CurrentUser } from '../../common/decorators/current-user.decorator';
-import { LoginDto, RefreshTokenDto, RegisterDto } from './auth.dto';
+import {
+  ChangePasswordDto,
+  LoginDto,
+  RefreshTokenDto,
+  RegisterDto,
+  VerifyOwnerPasswordDto,
+} from './auth.dto';
 import { AuthService } from './auth.service';
 
 @ApiTags('Auth')
@@ -26,6 +32,24 @@ export class AuthController {
   @Post('refresh')
   refresh(@Body() dto: RefreshTokenDto) {
     return this.authService.refresh(dto);
+  }
+
+  @ApiBearerAuth()
+  @Post('change-password')
+  changePassword(@CurrentUser() user: AuthUser, @Body() dto: ChangePasswordDto) {
+    return this.authService.changePassword(user.id, dto);
+  }
+
+  @ApiBearerAuth()
+  @Post('change-owner-password')
+  changeOwnerPassword(@CurrentUser() user: AuthUser, @Body() dto: ChangePasswordDto) {
+    return this.authService.changeOwnerPassword(user.tenantId, dto);
+  }
+
+  @ApiBearerAuth()
+  @Post('verify-owner-password')
+  verifyOwnerPassword(@CurrentUser() user: AuthUser, @Body() dto: VerifyOwnerPasswordDto) {
+    return this.authService.verifyOwnerPassword(user.tenantId, dto.password);
   }
 
   @ApiBearerAuth()

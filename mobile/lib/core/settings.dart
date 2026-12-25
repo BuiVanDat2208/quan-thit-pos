@@ -19,6 +19,7 @@ class AppSettings {
   final String accountName;
   final bool standaloneMode;
   final String standaloneRole;
+  final String? standaloneUserId;
 
   const AppSettings({
     this.mode = DeployMode.cloud,
@@ -35,6 +36,7 @@ class AppSettings {
     this.accountName = defaultAccountName,
     this.standaloneMode = false,
     this.standaloneRole = 'OWNER',
+    this.standaloneUserId,
   });
 
   /// Địa chỉ gốc server (không có /api/v1).
@@ -58,6 +60,8 @@ class AppSettings {
     String? accountName,
     bool? standaloneMode,
     String? standaloneRole,
+    String? standaloneUserId,
+    bool clearStandaloneUserId = false,
   }) =>
       AppSettings(
         mode: mode ?? this.mode,
@@ -74,6 +78,9 @@ class AppSettings {
         accountName: accountName ?? this.accountName,
         standaloneMode: standaloneMode ?? this.standaloneMode,
         standaloneRole: standaloneRole ?? this.standaloneRole,
+        standaloneUserId: clearStandaloneUserId
+            ? null
+            : (standaloneUserId ?? this.standaloneUserId),
       );
 
   static AppSettings load(SharedPreferences p) => AppSettings(
@@ -91,6 +98,7 @@ class AppSettings {
         accountName: p.getString('accountName') ?? defaultAccountName,
         standaloneMode: p.getBool('standaloneMode') ?? false,
         standaloneRole: p.getString('standaloneRole') ?? 'OWNER',
+        standaloneUserId: p.getString('standaloneUserId'),
       );
 
   Future<void> save(SharedPreferences p) async {
@@ -108,6 +116,11 @@ class AppSettings {
     await p.setString('accountName', accountName);
     await p.setBool('standaloneMode', standaloneMode);
     await p.setString('standaloneRole', standaloneRole);
+    if (standaloneUserId != null) {
+      await p.setString('standaloneUserId', standaloneUserId!);
+    } else {
+      await p.remove('standaloneUserId');
+    }
   }
 }
 

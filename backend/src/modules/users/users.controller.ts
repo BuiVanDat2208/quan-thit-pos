@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   ConflictException,
   Controller,
@@ -27,16 +28,26 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { buildPaginatedResponse, PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { PrismaService } from '../../prisma/prisma.service';
 
+function normalizePhone(value?: string): string {
+  return String(value || '').replace(/[\s\-().]/g, '').trim();
+}
+
 export class CreateUserDto {
+  @IsOptional()
   @IsEmail()
-  email: string;
+  email?: string;
 
   @IsString()
-  @MinLength(6)
+  @MinLength(4)
   password: string;
 
+  @IsOptional()
   @IsString()
-  fullName: string;
+  fullName?: string;
+
+  @IsOptional()
+  @IsString()
+  name?: string;
 
   @IsOptional()
   @IsString()
@@ -59,6 +70,10 @@ export class UpdateUserDto {
 
   @IsOptional()
   @IsString()
+  name?: string;
+
+  @IsOptional()
+  @IsString()
   phone?: string;
 
   @IsOptional()
@@ -76,7 +91,7 @@ export class UpdateUserDto {
 
   @IsOptional()
   @IsString()
-  @MinLength(6)
+  @MinLength(4)
   password?: string;
 }
 
@@ -145,8 +160,29 @@ export class UsersController {
   @Roles(UserRole.OWNER, UserRole.MANAGER)
   @Post()
   async create(@CurrentUser() user: AuthUser, @Body() dto: CreateUserDto) {
+    const fullName = String(dto.fullName || dto.name || '').trim();
+    if (!fullName) {
+      throw new BadRequestException('Tên nhân viên không được để trống');
+    }
+
+    const phone = normalizePhone(dto.phone);
+    const rawEmail = String(dto.email || '').trim().toLowerCase();
+    if (!phone && !rawEmail) {
+      throw new BadRequestException('Vui lòng nhập số điện thoại hoặc email');
+    }
+
+    if (phone) {
+      const existingPhone = await this.prisma.user.findFirst({
+        where: { tenantId: user.tenantId, phone },
+      });
+      if (existingPhone) {
+        throw new BadRequestException('Số điện thoại này đã tồn tại');
+      }
+    }
+
+    const email = rawEmail || `${phone}@staff.quanthit.vn`;
     const existing = await this.prisma.user.findUnique({
-      where: { email: dto.email.toLowerCase() },
+      where: { email },
     });
     if (existing) throw new ConflictException('Email already in use');
 
@@ -154,10 +190,10 @@ export class UsersController {
     return this.prisma.user.create({
       data: {
         tenantId: user.tenantId,
-        email: dto.email.toLowerCase(),
+        email,
         passwordHash,
-        fullName: dto.fullName,
-        phone: dto.phone,
+        fullName,
+        phone: phone || undefined,
         role: dto.role ?? UserRole.CASHIER,
         storeIds: dto.storeIds ?? [],
       },
@@ -178,6 +214,22 @@ export class UsersController {
     if (!existing) throw new NotFoundException('User not found');
 
     const data: any = { ...dto };
+    if (dto.name && !dto.fullName) {
+      data.fullName = dto.name;
+    }
+    delete data.name;
+    if (dto.phone !== undefined) {
+      const phone = normalizePhone(dto.phone);
+      if (phone) {
+        const dupPhone = await this.prisma.user.findFirst({
+          where: { tenantId: user.tenantId, phone, id: { not: id } },
+        });
+        if (dupPhone) {
+          throw new BadRequestException('Số điện thoại này đã tồn tại');
+        }
+      }
+      data.phone = phone || null;
+    }
     if (dto.password) {
       data.passwordHash = await bcrypt.hash(dto.password, 10);
       delete data.password;

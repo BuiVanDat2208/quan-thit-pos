@@ -13,13 +13,13 @@ class LoginScreen extends ConsumerStatefulWidget {
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _emailCtrl = TextEditingController();
+  final _identifierCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   bool _obscure = true;
 
   @override
   void dispose() {
-    _emailCtrl.dispose();
+    _identifierCtrl.dispose();
     _passCtrl.dispose();
     super.dispose();
   }
@@ -27,7 +27,257 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
-    await ref.read(authProvider.notifier).login(_emailCtrl.text, _passCtrl.text);
+    await ref
+        .read(authProvider.notifier)
+        .login(_identifierCtrl.text, _passCtrl.text);
+  }
+
+  String _cleanExceptionMessage(Object e) =>
+      e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+
+  /// Hộp thoại bắt buộc nhập Mật khẩu riêng của Chủ sở hữu (Offline).
+  Future<void> _showOwnerOfflineDialog() async {
+    final passCtrl = TextEditingController();
+    bool obscure = true;
+    bool busy = false;
+    String? errText;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.workspace_premium_rounded, color: Colors.amber),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Đăng nhập Chủ sở hữu',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Nhập mật khẩu riêng của Chủ sở hữu để truy cập toàn quyền quản trị (Mặc định: 123456).',
+                style: TextStyle(fontSize: 12.5, color: Colors.black54),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: passCtrl,
+                obscureText: obscure,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: 'Mật khẩu riêng Chủ sở hữu',
+                  prefixIcon: const Icon(Icons.vpn_key_outlined),
+                  border: const OutlineInputBorder(),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      obscure ? Icons.visibility : Icons.visibility_off,
+                    ),
+                    onPressed: () => setDlg(() => obscure = !obscure),
+                  ),
+                ),
+                onSubmitted: (_) async {
+                  if (busy) return;
+                  setDlg(() {
+                    busy = true;
+                    errText = null;
+                  });
+                  try {
+                    await ref
+                        .read(authProvider.notifier)
+                        .loginOwnerOffline(passCtrl.text);
+                    if (ctx.mounted) Navigator.of(ctx).pop();
+                  } catch (e) {
+                    setDlg(() {
+                      busy = false;
+                      errText = _cleanExceptionMessage(e);
+                    });
+                  }
+                },
+              ),
+              if (errText != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  errText!,
+                  style: TextStyle(
+                    color: Theme.of(ctx).colorScheme.error,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => Navigator.of(ctx).pop(),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setDlg(() {
+                        busy = true;
+                        errText = null;
+                      });
+                      try {
+                        await ref
+                            .read(authProvider.notifier)
+                            .loginOwnerOffline(passCtrl.text);
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                      } catch (e) {
+                        setDlg(() {
+                          busy = false;
+                          errText = _cleanExceptionMessage(e);
+                        });
+                      }
+                    },
+              child: busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Xác nhận'),
+            ),
+          ],
+        ),
+      ),
+    );
+    passCtrl.dispose();
+  }
+
+  /// Hộp thoại đăng nhập Nhân viên Offline bằng SĐT + Mật khẩu.
+  Future<void> _showStaffPhoneLoginDialog() async {
+    final phoneCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    bool obscure = true;
+    bool busy = false;
+    String? errText;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.badge_outlined),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Nhân viên đăng nhập bằng SĐT',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Dùng SĐT do Chủ quán tạo (Demo thu ngân: 0903333444 / 123456).',
+                  style: TextStyle(fontSize: 12.5, color: Colors.black54),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: phoneCtrl,
+                  keyboardType: TextInputType.phone,
+                  autofocus: true,
+                  textInputAction: TextInputAction.next,
+                  decoration: const InputDecoration(
+                    labelText: 'Số điện thoại nhân viên',
+                    hintText: '0903333444',
+                    prefixIcon: Icon(Icons.phone_android_outlined),
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: passCtrl,
+                  obscureText: obscure,
+                  decoration: InputDecoration(
+                    labelText: 'Mật khẩu',
+                    prefixIcon: const Icon(Icons.lock_outline),
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        obscure ? Icons.visibility : Icons.visibility_off,
+                      ),
+                      onPressed: () => setDlg(() => obscure = !obscure),
+                    ),
+                  ),
+                ),
+                if (errText != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    errText!,
+                    style: TextStyle(
+                      color: Theme.of(ctx).colorScheme.error,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => Navigator.of(ctx).pop(),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setDlg(() {
+                        busy = true;
+                        errText = null;
+                      });
+                      try {
+                        await ref.read(authProvider.notifier).loginStandalone(
+                              identifier: phoneCtrl.text,
+                              password: passCtrl.text,
+                            );
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                      } catch (e) {
+                        setDlg(() {
+                          busy = false;
+                          errText = _cleanExceptionMessage(e);
+                        });
+                      }
+                    },
+              child: busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Đăng nhập'),
+            ),
+          ],
+        ),
+      ),
+    );
+    phoneCtrl.dispose();
+    passCtrl.dispose();
   }
 
   @override
@@ -121,16 +371,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     ),
                     const SizedBox(height: 24),
                     TextFormField(
-                      controller: _emailCtrl,
-                      keyboardType: TextInputType.emailAddress,
+                      controller: _identifierCtrl,
+                      keyboardType: TextInputType.text,
                       textInputAction: TextInputAction.next,
                       decoration: const InputDecoration(
-                        labelText: 'Email / Tài khoản',
+                        labelText: 'Số điện thoại hoặc Email',
+                        hintText: 'VD: 0903333444 hoặc admin@demo.vn',
                         prefixIcon: Icon(Icons.person_outline),
                         border: OutlineInputBorder(),
                       ),
                       validator: (v) => (v == null || v.trim().isEmpty)
-                          ? 'Nhập email đăng nhập'
+                          ? 'Nhập số điện thoại hoặc email'
                           : null,
                     ),
                     const SizedBox(height: 14),
@@ -209,17 +460,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     ),
                     const SizedBox(height: 12),
                     FilledButton.tonalIcon(
-                      onPressed: auth.loading
-                          ? null
-                          : () => ref
-                              .read(authProvider.notifier)
-                              .loginStandalone(role: 'OWNER'),
+                      onPressed: auth.loading ? null : _showOwnerOfflineDialog,
                       style: FilledButton.styleFrom(
                         padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
-                      icon: const Icon(Icons.admin_panel_settings_outlined),
+                      icon: const Icon(Icons.vpn_key_outlined),
                       label: const Text(
-                        'Chủ quán — Toàn quyền (Offline)',
+                        '👑 Chủ sở hữu (Cần mật khẩu riêng)',
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w600,
@@ -228,17 +475,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     ),
                     const SizedBox(height: 8),
                     OutlinedButton.icon(
-                      onPressed: auth.loading
-                          ? null
-                          : () => ref
-                              .read(authProvider.notifier)
-                              .loginStandalone(role: 'CASHIER'),
+                      onPressed:
+                          auth.loading ? null : _showStaffPhoneLoginDialog,
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
-                      icon: const Icon(Icons.badge_outlined),
+                      icon: const Icon(Icons.phone_android_outlined),
                       label: const Text(
-                        'Nhân viên thu ngân / Phục vụ (Offline)',
+                        '👤 Nhân viên (Đăng nhập bằng SĐT)',
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w600,

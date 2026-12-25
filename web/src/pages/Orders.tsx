@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
 import { dt, fmt, money } from '../lib/format';
+import { getLocalDefaultBankAccountNo } from '../lib/localDb';
+import { alertPaymentReceived } from '../lib/notify';
 import { useAuth } from '../store/auth';
 import Modal from '../components/Modal';
 import { Pager } from '../components/CrudPage';
@@ -88,7 +90,17 @@ export default function Orders() {
   const payMut = useMutation({
     mutationFn: () => api.post(`/orders/${payModal?.id}/pay`, { method: payMethod, amount: Math.round(Number(payAmount)) }),
     onSuccess: () => {
-      toast.success('Đã thanh toán bổ sung');
+      if (payModal) {
+        alertPaymentReceived({
+          orderId: payModal.id,
+          orderCode: payModal.code,
+          amount: Math.round(Number(payAmount)),
+          method: payMethod,
+          tableName: payModal.tableName,
+          bankAccountNo: getLocalDefaultBankAccountNo(),
+        });
+      }
+      toast.success('Đã thanh toán bổ sung', { skipNotif: true });
       setPayModal(null);
       setDetail(null);
       qc.invalidateQueries({ queryKey: ['orders'] });
