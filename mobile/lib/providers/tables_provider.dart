@@ -314,7 +314,8 @@ class TablesNotifier extends StateNotifier<TablesState> {
     final moved = <TableOrderItem>[];
 
     for (final item in src.items) {
-      final moveQty = (splitQuantities[item.lineId] ?? 0).clamp(0, item.qty);
+      final moveQty =
+          (splitQuantities[item.lineId] ?? 0).clamp(0, item.qty).toInt();
       if (moveQty > 0) {
         moved.add(item.copyWith(lineId: _uuid.v4(), qty: moveQty));
       }

@@ -62,7 +62,7 @@ class CartItem {
   int get lineTotal {
     if (isTimed) {
       final mins = startedAt != null
-          ? DateTime.now().difference(startedAt!).inMinutes.clamp(1, 1440)
+          ? DateTime.now().difference(startedAt!).inMinutes.clamp(1, 1440).toInt()
           : timedMinutes;
       final charge = computeTimedCharge(
         hourlyRate: product.price,

@@ -156,7 +156,8 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
     final delta = type == 'EXPORT'
         ? -qty.abs()
         : (type == 'IMPORT' ? qty.abs() : (qty - item.qty));
-    final newQty = (type == 'ADJUST' ? qty : item.qty + delta).clamp(0, 999999);
+    final newQty =
+        (type == 'ADJUST' ? qty : item.qty + delta).clamp(0, 999999).toInt();
 
     if (ref.read(settingsProvider).standaloneMode) {
       final p = item.product;

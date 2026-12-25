@@ -114,10 +114,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         .fold<int>(0, (sum, o) => sum + o.total);
     final otherRevenue = todayRevenue - cashRevenue - qrRevenue;
 
-    final cashRatio =
-        todayRevenue > 0 ? (cashRevenue / todayRevenue).clamp(0.0, 1.0) : 0.5;
-    final qrRatio =
-        todayRevenue > 0 ? (qrRevenue / todayRevenue).clamp(0.0, 1.0) : 0.5;
+    final cashRatio = todayRevenue > 0
+        ? (cashRevenue / todayRevenue).clamp(0.0, 1.0).toDouble()
+        : 0.5;
+    final qrRatio = todayRevenue > 0
+        ? (qrRevenue / todayRevenue).clamp(0.0, 1.0).toDouble()
+        : 0.5;
 
     final activeTables = tables.tables.where((t) => t.isOccupied).toList();
 
@@ -316,11 +318,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       child: Row(
                         children: [
                           Expanded(
-                            flex: (cashRatio * 100).round().clamp(1, 99),
+                            flex: (cashRatio * 100).round().clamp(1, 99).toInt(),
                             child: Container(color: Colors.green.shade600),
                           ),
                           Expanded(
-                            flex: (qrRatio * 100).round().clamp(1, 99),
+                            flex: (qrRatio * 100).round().clamp(1, 99).toInt(),
                             child: Container(color: Colors.indigo.shade600),
                           ),
                         ],
