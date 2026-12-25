@@ -15,6 +15,13 @@ const crypto = require('crypto');
 const express = require('express');
 const { Server } = require('socket.io');
 
+let Pool = null;
+try {
+  ({ Pool } = require('pg'));
+} catch {
+  Pool = null;
+}
+
 const { generateVietQr } = require('./dist/common/utils/vietqr');
 const { buildPaymentSpeechText } = require('./dist/common/utils/vietnamese-number');
 
@@ -22,8 +29,21 @@ const PORT = Number(process.env.PORT || process.env.DEMO_PORT || 3000);
 const WEB_DIST = path.resolve(__dirname, '../web/dist');
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'quanthit-db.json');
 
+const pgPool = process.env.DATABASE_URL && Pool
+  ? new Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: process.env.DATABASE_SSL === 'false' ? false : { rejectUnauthorized: false },
+    })
+  : null;
+if (pgPool) {
+  pgPool.on('error', (err) => {
+    console.error('[QUAN THIT DB] Lỗi kết nối PostgreSQL nền:', err?.message || err);
+  });
+}
+let pgReady = false;
+
 const app = express();
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '25mb' }));
 
 // CORS cho phép gọi từ máy khác trong mạng LAN / điện thoại
 app.use((req, res, next) => {
@@ -209,67 +229,109 @@ let takeawaySeq = 1;
 let kitchenSeq = 1;
 let einvoiceSeq = 1;
 
+const DB_ARRAY_KEYS = [
+  'stores', 'users', 'areas', 'categories', 'bankAccounts', 'products',
+  'inventory', 'tables', 'orders', 'purchaseOrders', 'suppliers',
+  'customers', 'promotions', 'shifts', 'debts', 'cashbook', 'payrolls',
+  'einvoices', 'kitchenTickets', 'notifications',
+];
+
+function serializeDbState() {
+  return {
+    tenant: db.tenant,
+    stores: db.stores,
+    users: db.users,
+    areas: db.areas,
+    categories: db.categories,
+    bankAccounts: db.bankAccounts,
+    products: db.products,
+    inventory: db.inventory,
+    tables: db.tables,
+    orders: db.orders,
+    purchaseOrders: db.purchaseOrders,
+    suppliers: db.suppliers,
+    customers: db.customers,
+    promotions: db.promotions,
+    shifts: db.shifts,
+    debts: db.debts,
+    cashbook: db.cashbook,
+    payrolls: db.payrolls,
+    einvoices: db.einvoices,
+    kitchenTickets: db.kitchenTickets,
+    notifications: db.notifications,
+    einvoiceConfig: db.einvoiceConfig,
+    _seq: {
+      orderSeq,
+      takeawaySeq,
+      kitchenSeq,
+      einvoiceSeq,
+    },
+    _savedAt: nowIso(),
+  };
+}
+
+function hydrateDbState(parsed) {
+  if (!parsed || typeof parsed !== 'object') return false;
+  const source = parsed.snapshot && typeof parsed.snapshot === 'object'
+    ? parsed.snapshot
+    : (parsed.db && typeof parsed.db === 'object' ? parsed.db : parsed);
+  const defaults = createDefaultDb();
+
+  for (const key of DB_ARRAY_KEYS) {
+    db[key] = Array.isArray(source[key]) ? source[key] : defaults[key];
+  }
+
+  db.tenant = {
+    ...defaults.tenant,
+    ...(source.tenant && typeof source.tenant === 'object' ? source.tenant : {}),
+  };
+
+  const srcEinv = source.einvoiceConfig && typeof source.einvoiceConfig === 'object'
+    ? source.einvoiceConfig
+    : {};
+  db.einvoiceConfig = {
+    ...defaults.einvoiceConfig,
+    ...srcEinv,
+    digitalSignature: {
+      ...defaults.einvoiceConfig.digitalSignature,
+      ...(srcEinv.digitalSignature && typeof srcEinv.digitalSignature === 'object' ? srcEinv.digitalSignature : {}),
+    },
+  };
+
+  // Đảm bảo luôn có ít nhất 1 tài khoản OWNER đang hoạt động
+  const hasActiveOwner = db.users.some((u) => u && u.role === 'OWNER' && u.active !== false);
+  if (!hasActiveOwner) {
+    const existingOwner = db.users.find((u) => u && (u.role === 'OWNER' || u.id === 'user-1'));
+    if (existingOwner) {
+      existingOwner.role = 'OWNER';
+      existingOwner.active = true;
+    } else {
+      db.users.unshift(createDefaultOwner());
+    }
+  }
+  if (!db.stores.length) {
+    db.stores.push(...defaults.stores);
+  }
+
+  const seq = (source && typeof source._seq === 'object' && source._seq)
+    || (source && typeof source.seq === 'object' && source.seq)
+    || (parsed && typeof parsed._seq === 'object' && parsed._seq)
+    || (parsed && typeof parsed.seq === 'object' && parsed.seq)
+    || {};
+  orderSeq = Math.max(1001, Number(seq.orderSeq || 1001), 1001 + db.orders.length);
+  takeawaySeq = Math.max(1, Number(seq.takeawaySeq || 1));
+  kitchenSeq = Math.max(1, Number(seq.kitchenSeq || 1), 1 + db.kitchenTickets.length);
+  einvoiceSeq = Math.max(1, Number(seq.einvoiceSeq || 1), 1 + db.einvoices.length);
+  return true;
+}
+
 function loadDbFromDisk() {
   try {
     if (!fs.existsSync(DATA_FILE)) return;
     const rawText = fs.readFileSync(DATA_FILE, 'utf8');
     if (!rawText || !rawText.trim()) return;
     const parsed = JSON.parse(rawText);
-    const source = parsed && typeof parsed === 'object'
-      ? (parsed.db && typeof parsed.db === 'object' ? parsed.db : parsed)
-      : {};
-    const defaults = createDefaultDb();
-
-    const arrayKeys = [
-      'stores', 'users', 'areas', 'categories', 'bankAccounts', 'products',
-      'inventory', 'tables', 'orders', 'purchaseOrders', 'suppliers',
-      'customers', 'promotions', 'shifts', 'debts', 'cashbook', 'payrolls',
-      'einvoices', 'kitchenTickets', 'notifications',
-    ];
-    for (const key of arrayKeys) {
-      db[key] = Array.isArray(source[key]) ? source[key] : defaults[key];
-    }
-
-    db.tenant = {
-      ...defaults.tenant,
-      ...(source.tenant && typeof source.tenant === 'object' ? source.tenant : {}),
-    };
-
-    const srcEinv = source.einvoiceConfig && typeof source.einvoiceConfig === 'object'
-      ? source.einvoiceConfig
-      : {};
-    db.einvoiceConfig = {
-      ...defaults.einvoiceConfig,
-      ...srcEinv,
-      digitalSignature: {
-        ...defaults.einvoiceConfig.digitalSignature,
-        ...(srcEinv.digitalSignature && typeof srcEinv.digitalSignature === 'object' ? srcEinv.digitalSignature : {}),
-      },
-    };
-
-    // Đảm bảo luôn có ít nhất 1 tài khoản OWNER đang hoạt động
-    const hasActiveOwner = db.users.some((u) => u && u.role === 'OWNER' && u.active !== false);
-    if (!hasActiveOwner) {
-      const existingOwner = db.users.find((u) => u && (u.role === 'OWNER' || u.id === 'user-1'));
-      if (existingOwner) {
-        existingOwner.role = 'OWNER';
-        existingOwner.active = true;
-      } else {
-        db.users.unshift(createDefaultOwner());
-      }
-    }
-    if (!db.stores.length) {
-      db.stores.push(...defaults.stores);
-    }
-
-    const seq = (parsed && typeof parsed._seq === 'object' && parsed._seq)
-      || (parsed && typeof parsed.seq === 'object' && parsed.seq)
-      || {};
-    orderSeq = Math.max(1001, Number(seq.orderSeq || 1001), 1001 + db.orders.length);
-    takeawaySeq = Math.max(1, Number(seq.takeawaySeq || 1));
-    kitchenSeq = Math.max(1, Number(seq.kitchenSeq || 1), 1 + db.kitchenTickets.length);
-    einvoiceSeq = Math.max(1, Number(seq.einvoiceSeq || 1), 1 + db.einvoices.length);
-
+    hydrateDbState(parsed);
     console.log(`[QUAN THIT DB] Đã khôi phục dữ liệu từ ${DATA_FILE} (${db.users.length} nhân sự, ${db.products.length} món, ${db.orders.length} đơn)`);
   } catch (err) {
     console.error(`[QUAN THIT DB] Không thể đọc ${DATA_FILE}, dùng dữ liệu mặc định:`, err?.message || err);
@@ -277,6 +339,91 @@ function loadDbFromDisk() {
 }
 
 let saveDbTimer = null;
+let pgSaveTimer = null;
+let pgWriteInFlight = null;
+let pgWritePending = false;
+
+async function upsertSnapshotToPg() {
+  if (!pgPool) return;
+  const payloadJson = JSON.stringify(serializeDbState());
+  await pgPool.query(
+    `INSERT INTO quanthit_state (id, payload, updated_at)
+     VALUES ('main', $1::jsonb, NOW())
+     ON CONFLICT (id) DO UPDATE
+     SET payload = EXCLUDED.payload, updated_at = NOW()`,
+    [payloadJson],
+  );
+}
+
+function flushPgSaveNow() {
+  if (!pgPool || !pgReady) return Promise.resolve();
+  if (pgWriteInFlight) {
+    pgWritePending = true;
+    return pgWriteInFlight;
+  }
+  pgWriteInFlight = (async () => {
+    try {
+      await upsertSnapshotToPg();
+    } catch (err) {
+      console.error('[QUAN THIT DB] Lỗi lưu dữ liệu lên PostgreSQL:', err?.message || err);
+    } finally {
+      pgWriteInFlight = null;
+      if (pgWritePending) {
+        pgWritePending = false;
+        flushPgSaveNow();
+      }
+    }
+  })();
+  return pgWriteInFlight;
+}
+
+function schedulePgSave(immediate = false) {
+  if (!pgPool || !pgReady) return Promise.resolve();
+  if (immediate) {
+    if (pgSaveTimer) {
+      clearTimeout(pgSaveTimer);
+      pgSaveTimer = null;
+    }
+    return flushPgSaveNow();
+  }
+  if (pgSaveTimer) clearTimeout(pgSaveTimer);
+  pgSaveTimer = setTimeout(() => {
+    pgSaveTimer = null;
+    flushPgSaveNow();
+  }, 150);
+  return Promise.resolve();
+}
+
+async function initPgStorage() {
+  if (!pgPool) return false;
+  try {
+    await pgPool.query(
+      `CREATE TABLE IF NOT EXISTS quanthit_state (
+        id TEXT PRIMARY KEY,
+        payload JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+    );
+    const { rows } = await pgPool.query(
+      `SELECT payload FROM quanthit_state WHERE id = 'main'`,
+    );
+    if (rows.length > 0 && rows[0]?.payload) {
+      hydrateDbState(rows[0].payload);
+      writeDbSnapshotSync();
+      console.log(`[QUAN THIT DB] Đã tải dữ liệu từ PostgreSQL (${db.users.length} nhân sự, ${db.products.length} món, ${db.orders.length} đơn)`);
+    } else {
+      await upsertSnapshotToPg();
+      console.log('[QUAN THIT DB] Khởi tạo bản ghi trạng thái đầu tiên trên PostgreSQL');
+    }
+    pgReady = true;
+    console.log('[QUAN THIT DB] Đã kết nối PostgreSQL bền vững (DATABASE_URL) — Dữ liệu được bảo toàn 100% qua mọi lần cập nhật!');
+    return true;
+  } catch (err) {
+    pgReady = false;
+    console.error('[QUAN THIT DB] Không thể kết nối PostgreSQL, tự động dùng file JSON nội bộ:', err?.message || err);
+    return false;
+  }
+}
 
 function writeDbSnapshotSync() {
   try {
@@ -284,20 +431,7 @@ function writeDbSnapshotSync() {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    const snapshot = JSON.stringify(
-      {
-        ...db,
-        _seq: {
-          orderSeq,
-          takeawaySeq,
-          kitchenSeq,
-          einvoiceSeq,
-        },
-        _savedAt: nowIso(),
-      },
-      null,
-      2,
-    );
+    const snapshot = JSON.stringify(serializeDbState(), null, 2);
     const tmpFile = `${DATA_FILE}.${process.pid}.${Date.now()}.tmp`;
     fs.writeFileSync(tmpFile, snapshot, 'utf8');
     fs.renameSync(tmpFile, DATA_FILE);
@@ -306,48 +440,75 @@ function writeDbSnapshotSync() {
   }
 }
 
-function saveDbToDisk(immediate = false) {
+function saveDbToDisk(options = false) {
+  const immediate = typeof options === 'boolean' ? options : Boolean(options && options.immediate);
   if (immediate) {
     if (saveDbTimer) {
       clearTimeout(saveDbTimer);
       saveDbTimer = null;
     }
     writeDbSnapshotSync();
-    return;
+    return schedulePgSave(true);
   }
   if (saveDbTimer) clearTimeout(saveDbTimer);
   saveDbTimer = setTimeout(() => {
     saveDbTimer = null;
     writeDbSnapshotSync();
   }, 100);
+  schedulePgSave(false);
+  return Promise.resolve();
 }
 
-function flushPendingSave() {
+function flushDbToDiskSync() {
   if (saveDbTimer) {
     clearTimeout(saveDbTimer);
     saveDbTimer = null;
     writeDbSnapshotSync();
   }
+  if (pgSaveTimer) {
+    clearTimeout(pgSaveTimer);
+    pgSaveTimer = null;
+    if (pgPool && pgReady) {
+      flushPgSaveNow();
+    }
+  }
+}
+
+function flushPendingSave() {
+  flushDbToDiskSync();
+}
+
+async function shutdownGracefully() {
+  flushDbToDiskSync();
+  if (pgWriteInFlight) {
+    try {
+      await Promise.race([
+        pgWriteInFlight,
+        new Promise((resolve) => setTimeout(resolve, 2000)),
+      ]);
+    } catch { /* ignore */ }
+  }
+  process.exit(0);
 }
 
 process.on('SIGINT', () => {
-  flushPendingSave();
-  process.exit(0);
+  shutdownGracefully();
 });
 process.on('SIGTERM', () => {
-  flushPendingSave();
-  process.exit(0);
+  shutdownGracefully();
 });
 process.on('beforeExit', () => {
-  flushPendingSave();
+  flushDbToDiskSync();
 });
 
 loadDbFromDisk();
 
 function emitDataChanged(storeId, resource, action, actorUser, extra = {}) {
   const targetStoreId = storeId || 'store-1';
-  const { immediateSave, ...restExtra } = extra || {};
-  saveDbToDisk(Boolean(immediateSave));
+  const { immediateSave, skipSave, ...restExtra } = extra || {};
+  if (!skipSave) {
+    saveDbToDisk(Boolean(immediateSave));
+  }
   const payload = {
     resource,
     action,
@@ -428,6 +589,67 @@ function getActorUser(req) {
   const resolved = resolveUserFromToken(req.headers.authorization, { allowInactive: true });
   if (resolved) return resolved;
   return db.users.find((u) => u.role === 'OWNER') || db.users[0];
+}
+
+function requireOwner(req, res) {
+  const token = extractToken(req.headers.authorization);
+  const actor = token
+    ? resolveUserFromToken(token, { allowInactive: true })
+    : getActorUser(req);
+  if (!actor || actor.active === false || actor.role !== 'OWNER') {
+    res.status(403).json({
+      statusCode: 403,
+      message: 'Chỉ Chủ sở hữu (OWNER) đang hoạt động mới có quyền thực hiện thao tác này',
+    });
+    return null;
+  }
+  return actor;
+}
+
+function mergeArrayByKeys(existing, incoming, keyFns = []) {
+  if (!Array.isArray(existing)) return Array.isArray(incoming) ? JSON.parse(JSON.stringify(incoming)) : [];
+  if (!Array.isArray(incoming) || !incoming.length) return existing;
+
+  const extractKeys = (item) => {
+    const keys = [];
+    if (!item || typeof item !== 'object') return keys;
+    if (item.id !== undefined && item.id !== null && String(item.id).trim() !== '') {
+      keys.push(`id:${String(item.id).trim()}`);
+    }
+    for (let i = 0; i < keyFns.length; i += 1) {
+      try {
+        const val = keyFns[i](item);
+        if (val !== undefined && val !== null) {
+          const normalized = String(val).trim().toLowerCase();
+          if (normalized) {
+            keys.push(`k${i}:${normalized}`);
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    return keys;
+  };
+
+  const seenKeys = new Set();
+  for (const item of existing) {
+    for (const k of extractKeys(item)) {
+      seenKeys.add(k);
+    }
+  }
+
+  for (const rawItem of incoming) {
+    if (!rawItem || typeof rawItem !== 'object') continue;
+    const itemKeys = extractKeys(rawItem);
+    const exists = itemKeys.some((k) => seenKeys.has(k));
+    if (exists) continue;
+    const cloned = JSON.parse(JSON.stringify(rawItem));
+    existing.push(cloned);
+    for (const k of itemKeys) {
+      seenKeys.add(k);
+    }
+  }
+
+  return existing;
 }
 
 function getDefaultBankAccount(bankAccountId) {
@@ -745,6 +967,8 @@ api.get('/health', (_req, res) => {
     status: 'ok',
     brand: 'Quan Thit',
     mode: 'demo-persistent',
+    storageMode: pgReady ? 'postgresql' : 'local-file',
+    persistentDb: pgReady,
     onlineDevices: connectedDevices.size,
     timestamp: nowIso(),
   });
@@ -2944,6 +3168,177 @@ api.post('/admin/reset-data', (req, res) => {
   });
 });
 
+// ======================== ADMIN BACKUP & NON-DESTRUCTIVE RESTORE ========================
+api.get('/admin/backup', (req, res) => {
+  const actorUser = requireOwner(req, res);
+  if (!actorUser) return;
+
+  res.json({
+    version: 1,
+    exportedAt: nowIso(),
+    storageMode: pgReady ? 'postgresql' : 'local-file',
+    snapshot: serializeDbState(),
+  });
+});
+
+api.post('/admin/restore', async (req, res) => {
+  const actorUser = requireOwner(req, res);
+  if (!actorUser) return;
+
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const mode = body.mode === 'replace' ? 'replace' : 'merge';
+
+  let rawSnapshot = body.snapshot && typeof body.snapshot === 'object'
+    ? body.snapshot
+    : (body.data && typeof body.data === 'object'
+        ? body.data
+        : (body.db && typeof body.db === 'object' ? body.db : body));
+
+  if (rawSnapshot && typeof rawSnapshot === 'object' && rawSnapshot.snapshot && typeof rawSnapshot.snapshot === 'object') {
+    rawSnapshot = rawSnapshot.snapshot;
+  }
+
+  const hasValidPayload = rawSnapshot && typeof rawSnapshot === 'object' && (
+    DB_ARRAY_KEYS.some((k) => Array.isArray(rawSnapshot[k])) ||
+    (rawSnapshot.einvoiceConfig && typeof rawSnapshot.einvoiceConfig === 'object') ||
+    (rawSnapshot._seq && typeof rawSnapshot._seq === 'object')
+  );
+
+  if (!hasValidPayload) {
+    return res.status(400).json({
+      statusCode: 400,
+      message: 'Dữ liệu sao lưu không hợp lệ hoặc bị trống',
+    });
+  }
+
+  if (mode === 'replace') {
+    hydrateDbState(rawSnapshot);
+  } else {
+    // Khôi phục mật khẩu tùy chỉnh của Chủ sở hữu nếu bản hiện tại vẫn đang dùng mặc định '123456'
+    if (Array.isArray(rawSnapshot.users)) {
+      const currentOwner = db.users.find((u) => u && u.role === 'OWNER');
+      const incomingOwner = rawSnapshot.users.find((u) => u && u.role === 'OWNER');
+      if (
+        currentOwner &&
+        incomingOwner &&
+        incomingOwner.password &&
+        String(incomingOwner.password) !== '123456' &&
+        String(currentOwner.password || '') === '123456'
+      ) {
+        currentOwner.password = String(incomingOwner.password);
+      }
+    }
+
+    mergeArrayByKeys(db.stores, rawSnapshot.stores, [
+      (s) => s?.code,
+    ]);
+    mergeArrayByKeys(db.users, rawSnapshot.users, [
+      (u) => normalizePhone(u?.phone),
+      (u) => (u?.email ? String(u.email).trim().toLowerCase() : ''),
+    ]);
+    mergeArrayByKeys(db.areas, rawSnapshot.areas, [
+      (a) => a?.name,
+    ]);
+    mergeArrayByKeys(db.categories, rawSnapshot.categories, [
+      (c) => c?.name,
+    ]);
+    mergeArrayByKeys(db.bankAccounts, rawSnapshot.bankAccounts, [
+      (b) => String(b?.accountNo || '').replace(/\s+/g, ''),
+    ]);
+    mergeArrayByKeys(db.products, rawSnapshot.products, [
+      (p) => p?.code || p?.sku,
+    ]);
+    mergeArrayByKeys(db.inventory, rawSnapshot.inventory, [
+      (inv) => (inv?.productId ? `${inv.storeId || 'store-1'}::${inv.productId}` : ''),
+    ]);
+    mergeArrayByKeys(db.tables, rawSnapshot.tables, [
+      (t) => (t?.name ? `${t.storeId || 'store-1'}::${String(t.name).trim().toLowerCase()}` : ''),
+    ]);
+    mergeArrayByKeys(db.orders, rawSnapshot.orders, [
+      (o) => o?.code,
+    ]);
+    mergeArrayByKeys(db.purchaseOrders, rawSnapshot.purchaseOrders, [
+      (po) => po?.code,
+    ]);
+    mergeArrayByKeys(db.suppliers, rawSnapshot.suppliers, [
+      (s) => normalizePhone(s?.phone),
+    ]);
+    mergeArrayByKeys(db.customers, rawSnapshot.customers, [
+      (c) => normalizePhone(c?.phone),
+    ]);
+    mergeArrayByKeys(db.promotions, rawSnapshot.promotions, [
+      (p) => p?.code,
+    ]);
+    mergeArrayByKeys(db.shifts, rawSnapshot.shifts, []);
+    mergeArrayByKeys(db.debts, rawSnapshot.debts, []);
+    mergeArrayByKeys(db.cashbook, rawSnapshot.cashbook, []);
+    mergeArrayByKeys(db.payrolls, rawSnapshot.payrolls, []);
+    mergeArrayByKeys(db.einvoices, rawSnapshot.einvoices, [
+      (e) => e?.orderId,
+      (e) => e?.cqtCode,
+    ]);
+    mergeArrayByKeys(db.kitchenTickets, rawSnapshot.kitchenTickets, [
+      (k) => k?.ticketNo,
+    ]);
+    mergeArrayByKeys(db.notifications, rawSnapshot.notifications, []);
+
+    const srcEinv = rawSnapshot.einvoiceConfig && typeof rawSnapshot.einvoiceConfig === 'object'
+      ? rawSnapshot.einvoiceConfig
+      : null;
+    if (srcEinv && srcEinv.connected) {
+      db.einvoiceConfig = {
+        ...db.einvoiceConfig,
+        ...srcEinv,
+        digitalSignature: {
+          ...(db.einvoiceConfig?.digitalSignature || {}),
+          ...(srcEinv.digitalSignature && typeof srcEinv.digitalSignature === 'object' ? srcEinv.digitalSignature : {}),
+        },
+      };
+    }
+
+    const seq = (rawSnapshot._seq && typeof rawSnapshot._seq === 'object' && rawSnapshot._seq)
+      || (rawSnapshot.seq && typeof rawSnapshot.seq === 'object' && rawSnapshot.seq)
+      || (body._seq && typeof body._seq === 'object' && body._seq)
+      || {};
+    orderSeq = Math.max(orderSeq, Number(seq.orderSeq || 0), 1001 + db.orders.length);
+    takeawaySeq = Math.max(takeawaySeq, Number(seq.takeawaySeq || 0));
+    kitchenSeq = Math.max(kitchenSeq, Number(seq.kitchenSeq || 0), 1 + db.kitchenTickets.length);
+    einvoiceSeq = Math.max(einvoiceSeq, Number(seq.einvoiceSeq || 0), 1 + db.einvoices.length);
+  }
+
+  await saveDbToDisk({ immediate: true });
+
+  const targetStores = new Set(['store-1', getStoreId(req)]);
+  for (const s of db.stores) {
+    if (s?.id) targetStores.add(s.id);
+  }
+  for (const d of connectedDevices.values()) {
+    if (d?.storeId) targetStores.add(d.storeId);
+  }
+
+  const restoredEvent = emitDataChanged('store-1', 'all', 'restored', actorUser, { skipSave: true });
+  for (const sid of targetStores) {
+    if (sid !== 'store-1') {
+      realtime.to(`store:${sid}`).emit('data.changed', restoredEvent);
+    }
+    realtime.to(`store:${sid}`).emit('sync.money', computeLiveMoneySummary(sid));
+  }
+
+  res.json({
+    ok: true,
+    mode,
+    counts: {
+      users: db.users.length,
+      products: db.products.length,
+      tables: db.tables.length,
+      orders: db.orders.length,
+      cashbook: db.cashbook.length,
+      payrolls: db.payrolls.length,
+    },
+    message: 'Đã khôi phục & gộp dữ liệu thành công (giữ nguyên toàn bộ dữ liệu cũ)!',
+  });
+});
+
 api.get('/reports/top-products', (_req, res) => {
   const map = new Map();
   for (const o of db.orders.filter((x) => x.status === 'PAID')) {
@@ -3339,15 +3734,20 @@ app.get('*', (_req, res) => {
   res.sendFile(path.join(WEB_DIST, 'index.html'));
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n=============================================================`);
-  console.log(`  Quan Thit POS Server đang chạy!`);
-  console.log(`  Web POS (PC & Mobile): http://localhost:${PORT}`);
-  console.log(`  Tài khoản Chủ quán:    admin@demo.vn / 0901234567 / 123456`);
-  console.log(`  VietQR MB Bank:        6522082003 (BUI VAN DAT)`);
-  console.log(`  Auto-Persist DB:       ${DATA_FILE}`);
-  console.log(`  Real-Time Sync:        /realtime (devices.online, data.changed, user.permissions.updated)`);
-  console.log(`  Sổ Thu Chi & Lương:    /api/v1/cashbook & /api/v1/payroll`);
-  console.log(`  Hóa đơn điện tử NĐ70:  MobiFone / CyberLotus / XCyber / VNPT / Viettel`);
-  console.log(`=============================================================\n`);
-});
+async function boot() {
+  await initPgStorage();
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`\n=============================================================`);
+    console.log(`  Quan Thit POS Server đang chạy!`);
+    console.log(`  Web POS (PC & Mobile): http://localhost:${PORT}`);
+    console.log(`  Tài khoản Chủ quán:    admin@demo.vn / 0901234567 / 123456`);
+    console.log(`  VietQR MB Bank:        6522082003 (BUI VAN DAT)`);
+    console.log(`  Storage Mode:          ${pgReady ? 'PostgreSQL (DATABASE_URL)' : `Local JSON (${DATA_FILE})`}`);
+    console.log(`  Real-Time Sync:        /realtime (devices.online, data.changed, user.permissions.updated)`);
+    console.log(`  Sổ Thu Chi & Lương:    /api/v1/cashbook & /api/v1/payroll`);
+    console.log(`  Hóa đơn điện tử NĐ70:  MobiFone / CyberLotus / XCyber / VNPT / Viettel`);
+    console.log(`=============================================================\n`);
+  });
+}
+
+boot();

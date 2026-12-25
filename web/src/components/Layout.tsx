@@ -17,6 +17,7 @@ import {
   UserPermissionsUpdatedEvent,
 } from '../lib/socket';
 import { getLocalDefaultBankAccountNo, getLocalDemoSession, handleLocalRequest } from '../lib/localDb';
+import { saveCloudMirror, tryAutoRestoreCloudMirror } from '../lib/cloudMirror';
 import { playNotificationChime, RealtimeEventPayload, subscribeLocalEvent } from '../lib/realtimeBus';
 import {
   alertOrderCreated,
@@ -243,6 +244,7 @@ export default function Layout() {
   const devicesRef = useRef<HTMLDivElement>(null);
   const lastPingRef = useRef<number>(Date.now());
   const seenEventsRef = useRef<Set<string>>(new Set());
+  const mirrorSaveTimerRef = useRef<number | null>(null);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
@@ -367,6 +369,27 @@ export default function Layout() {
   useEffect(() => {
     void hydrateRealtimeState();
   }, [hydrateRealtimeState]);
+
+  // Automatic Owner Cloud Mirror: auto-restore if server restarted empty, then save fresh mirror
+  useEffect(() => {
+    if (!accessToken || standaloneMode || user?.role !== 'OWNER') return;
+    let cancelled = false;
+    void (async () => {
+      const res = await tryAutoRestoreCloudMirror();
+      if (cancelled) return;
+      if (res.restored) {
+        for (const key of DATA_CHANGED_QUERY_KEYS) {
+          qc.invalidateQueries({ queryKey: [...key] });
+        }
+        qc.invalidateQueries({ queryKey: ['me'] });
+        void hydrateRealtimeState();
+      }
+      await saveCloudMirror();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, standaloneMode, user?.role, qc, hydrateRealtimeState]);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -558,11 +581,23 @@ export default function Layout() {
       qc.invalidateQueries({ queryKey: ['report-summary'] });
     };
 
-    const handleDataChanged = (_p?: DataChangedEvent) => {
+    const handleDataChanged = (p?: DataChangedEvent) => {
       for (const key of DATA_CHANGED_QUERY_KEYS) {
         qc.invalidateQueries({ queryKey: [...key] });
       }
       void hydrateRealtimeState();
+
+      // Debounced (2s) automatic cloud mirror backup for Online OWNER
+      const authState = useAuth.getState();
+      if (authState.user?.role === 'OWNER' && !authState.standaloneMode && p?.action !== 'reset') {
+        if (mirrorSaveTimerRef.current) {
+          window.clearTimeout(mirrorSaveTimerRef.current);
+        }
+        mirrorSaveTimerRef.current = window.setTimeout(() => {
+          mirrorSaveTimerRef.current = null;
+          void saveCloudMirror();
+        }, 2000);
+      }
     };
 
     const handleDevicesOnline = (p?: DevicesOnlineEvent) => {
@@ -661,6 +696,10 @@ export default function Layout() {
     s.on('user.permissions.updated', handleUserPermissionsUpdated);
     return () => {
       unsubLocal();
+      if (mirrorSaveTimerRef.current) {
+        window.clearTimeout(mirrorSaveTimerRef.current);
+        mirrorSaveTimerRef.current = null;
+      }
       s.off('connect', onConnect);
       s.off('disconnect', onDisconnect);
       s.off('sync.money', handleSyncMoney);

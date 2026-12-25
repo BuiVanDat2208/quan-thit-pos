@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../core/app_updater_service.dart';
+import '../core/cloud_mirror_service.dart';
 import '../core/local_db.dart';
 import '../core/settings.dart';
 import '../core/system_notification_service.dart';
@@ -39,6 +40,78 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     super.initState();
     _loadAppVersion();
     _loadBgAutoUpdate();
+    Future.microtask(() {
+      if (!mounted) return;
+      if (ref.read(authProvider).user?.isOwner == true) {
+        ref.read(cloudMirrorProvider.notifier).loadLocalStatus(
+              probeServer: !ref.read(settingsProvider).standaloneMode,
+            );
+      }
+    });
+  }
+
+  Future<void> _syncOrRestoreCloudMirror() async {
+    final settings = ref.read(settingsProvider);
+    if (settings.standaloneMode) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Đang ở chế độ Offline — chuyển sang Online để đồng bộ bản sao lưu lên máy chủ.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final result = await ref
+        .read(cloudMirrorProvider.notifier)
+        .syncOrAutoRestore(manual: true);
+    if (!mounted) return;
+
+    if (result.action == CloudMirrorAction.restored) {
+      await ref.read(productsProvider.notifier).load();
+      await ref.read(customersProvider.notifier).load();
+      await ref.read(tablesProvider.notifier).load();
+      await ref.read(takeawayOrdersProvider.notifier).load();
+      await ref.read(liveMoneyProvider.notifier).refresh();
+      await ref.read(notificationProvider.notifier).load();
+      await ref.read(einvoiceProvider.notifier).loadRecords();
+      await ref.read(syncProvider.notifier).refreshPendingCount();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: Colors.green.shade700,
+          duration: const Duration(seconds: 5),
+          content: Text(
+            result.message ??
+                '♻️ Đã tự động khôi phục dữ liệu cũ sau khi máy chủ cập nhật!',
+          ),
+        ),
+      );
+    } else if (result.action == CloudMirrorAction.backedUp) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: Colors.green.shade700,
+          content: Text(
+            result.message ?? '✅ Đã đồng bộ bản sao lưu từ máy chủ!',
+          ),
+        ),
+      );
+    } else if (result.action == CloudMirrorAction.error) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: Colors.red.shade700,
+          content: Text(
+            'Không thể đồng bộ bản sao lưu: ${result.message ?? 'Lỗi kết nối'}',
+          ),
+        ),
+      );
+    } else if (result.message != null && result.message!.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(result.message!)),
+      );
+    }
   }
 
   Future<void> _loadBgAutoUpdate() async {
@@ -271,6 +344,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         }
 
                         await LocalDb.instance.resetAllDataKeepOwner();
+                        await ref
+                            .read(cloudMirrorProvider.notifier)
+                            .clearLocalMirror();
                         ref.read(posCartProvider.notifier).clear();
                         await ref.read(productsProvider.notifier).load();
                         await ref.read(customersProvider.notifier).load();
@@ -771,6 +847,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final sync = ref.watch(syncProvider);
     final auth = ref.watch(authProvider);
     final einv = ref.watch(einvoiceProvider);
+    final mirror = ref.watch(cloudMirrorProvider);
     final cs = Theme.of(context).colorScheme;
 
     return ListView(
@@ -879,25 +956,92 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ),
         const SizedBox(height: 10),
 
-        // 1b. Mật khẩu riêng Chủ sở hữu (chỉ hiển thị cho OWNER)
+        // 1b. Bảo mật & Sao lưu Chủ sở hữu (chỉ hiển thị cho OWNER)
         if (auth.user?.isOwner == true) ...[
           Card(
-            child: ListTile(
-              leading: CircleAvatar(
-                backgroundColor: cs.primary.withOpacity(0.14),
-                child: Icon(Icons.lock_person_rounded, color: cs.primary),
-              ),
-              title: const Text(
-                '🔐 Mật khẩu riêng Chủ sở hữu',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-              subtitle: const Text(
-                'Bảo vệ đăng nhập Chủ quán & quyền quản trị trên thiết bị',
-              ),
-              trailing: FilledButton.tonal(
-                onPressed: _showChangeOwnerPasswordDialog,
-                child: const Text('Đổi mật khẩu'),
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: cs.primary.withOpacity(0.14),
+                    child: Icon(Icons.lock_person_rounded, color: cs.primary),
+                  ),
+                  title: const Text(
+                    '🔐 Mật khẩu riêng Chủ sở hữu',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: const Text(
+                    'Bảo vệ đăng nhập Chủ quán & quyền quản trị trên thiết bị',
+                  ),
+                  trailing: FilledButton.tonal(
+                    onPressed: _showChangeOwnerPasswordDialog,
+                    child: const Text('Đổi mật khẩu'),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: settings.standaloneMode
+                        ? Colors.orange.shade100
+                        : (mirror.serverUsesPostgres
+                            ? Colors.green.shade100
+                            : Colors.indigo.shade100),
+                    child: Icon(
+                      settings.standaloneMode
+                          ? Icons.offline_pin_rounded
+                          : (mirror.serverUsesPostgres
+                              ? Icons.storage_rounded
+                              : Icons.shield_rounded),
+                      color: settings.standaloneMode
+                          ? Colors.orange.shade800
+                          : (mirror.serverUsesPostgres
+                              ? Colors.green.shade800
+                              : Colors.indigo.shade800),
+                    ),
+                  ),
+                  title: Text(
+                    settings.standaloneMode
+                        ? '🛡️ Lưu trữ cục bộ (SQLite v${LocalDb.dbVersion})'
+                        : (mirror.serverUsesPostgres
+                            ? '🟢 Máy chủ Cloud: PostgreSQL bền vững'
+                            : '🛡️ Sao lưu tự động: Owner Auto-Mirror'),
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: Text(
+                    settings.standaloneMode
+                        ? 'Dữ liệu lưu bền vững trên máy — giữ nguyên 100% qua mọi bản cập nhật.'
+                        : (mirror.serverUsesPostgres
+                            ? 'Dữ liệu được lưu bền vững trên PostgreSQL • Bản sao dự phòng trên máy: ${mirror.localDataScore} mục'
+                                '${mirror.lastMirrorAt != null && mirror.lastMirrorAt!.isNotEmpty ? ' (${fmtDate(mirror.lastMirrorAt)})' : ''}'
+                            : (mirror.checkedServer
+                                ? 'Tự động sao lưu trên máy Chủ sở hữu (${mirror.localDataScore} mục) & tự khôi phục nếu máy chủ khởi động lại'
+                                    '${mirror.lastMirrorAt != null && mirror.lastMirrorAt!.isNotEmpty ? ' • ${fmtDate(mirror.lastMirrorAt)}' : ''}'
+                                : 'Tự động sao lưu dự phòng trên máy Chủ sở hữu (${mirror.localDataScore} mục) để không mất dữ liệu khi cập nhật')),
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: FilledButton.tonalIcon(
+                    onPressed: (settings.standaloneMode || mirror.syncing)
+                        ? null
+                        : _syncOrRestoreCloudMirror,
+                    icon: mirror.syncing
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.sync_rounded, size: 18),
+                    label: Text(
+                      mirror.syncing
+                          ? 'Đang đồng bộ & kiểm tra bản sao lưu...'
+                          : '♻️ Đồng bộ / Khôi phục bản sao lưu lên máy chủ',
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 10),

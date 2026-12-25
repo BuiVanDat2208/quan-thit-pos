@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/app_updater_service.dart';
+import '../core/cloud_mirror_service.dart';
 import '../core/settings.dart';
 import '../core/system_notification_service.dart';
 import '../core/utils.dart';
@@ -64,6 +65,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   StreamSubscription<bool>? _socketConnSub;
   Timer? _keepAliveTimer;
   Timer? _dataChangedDebounce;
+  Timer? _cloudMirrorDebounce;
   bool _socketConnected = false;
   int _onlineDevices = 0;
   final Set<String> _seenPushIds = <String>{};
@@ -72,6 +74,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   void initState() {
     super.initState();
     Future<void>.delayed(const Duration(seconds: 3), _checkAutoUpdateOnce);
+    Future<void>.delayed(
+      const Duration(milliseconds: 900),
+      _runOwnerCloudMirrorSync,
+    );
     Future.microtask(() {
       ref.read(liveMoneyProvider.notifier).refresh();
       ref.read(takeawayOrdersProvider.notifier).load();
@@ -89,6 +95,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       }
       if (connected) {
         _reloadAllSyncedProviders();
+        _scheduleCloudMirrorSync(const Duration(seconds: 2));
       }
     });
 
@@ -110,6 +117,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         if (!mounted) return;
         _reloadAllSyncedProviders();
       });
+      _scheduleCloudMirrorSync(const Duration(seconds: 3));
     });
 
     _userPermissionsSub =
@@ -413,6 +421,42 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     }
   }
 
+  void _scheduleCloudMirrorSync(Duration delay) {
+    final settings = ref.read(settingsProvider);
+    final user = ref.read(authProvider).user;
+    if (settings.standaloneMode || user == null || !user.isOwner) return;
+    _cloudMirrorDebounce?.cancel();
+    _cloudMirrorDebounce = Timer(delay, () {
+      if (!mounted) return;
+      unawaited(_runOwnerCloudMirrorSync());
+    });
+  }
+
+  Future<void> _runOwnerCloudMirrorSync() async {
+    if (!mounted) return;
+    final settings = ref.read(settingsProvider);
+    final user = ref.read(authProvider).user;
+    if (settings.standaloneMode || user == null || !user.isOwner) return;
+
+    final result = await ref
+        .read(cloudMirrorProvider.notifier)
+        .syncOrAutoRestore(manual: false);
+    if (!mounted) return;
+    if (result.action == CloudMirrorAction.restored) {
+      _reloadAllSyncedProviders();
+      unawaited(ref.read(syncProvider.notifier).refreshPendingCount());
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: Colors.green,
+          duration: Duration(seconds: 5),
+          content: Text(
+            '♻️ Đã tự động khôi phục dữ liệu cũ sau khi máy chủ cập nhật!',
+          ),
+        ),
+      );
+    }
+  }
+
   void _reloadAllSyncedProviders() {
     unawaited(ref.read(productsProvider.notifier).load());
     unawaited(ref.read(tablesProvider.notifier).load());
@@ -562,6 +606,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   void dispose() {
     _keepAliveTimer?.cancel();
     _dataChangedDebounce?.cancel();
+    _cloudMirrorDebounce?.cancel();
     _paymentSub?.cancel();
     _orderCreatedSub?.cancel();
     _tableCreatedSub?.cancel();

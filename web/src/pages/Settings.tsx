@@ -1,6 +1,15 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
+import {
+  clearCloudMirror,
+  CLOUD_MIRROR_UPDATED_EVENT,
+  CloudMirrorMeta,
+  getCloudMirrorMeta,
+  normalizeBackupSnapshot,
+  saveCloudMirror,
+} from '../lib/cloudMirror';
+import { dt } from '../lib/format';
 import {
   BANK_NAMES,
   buildStaticVietQrUrl,
@@ -33,7 +42,7 @@ interface BankAccount {
 
 export default function Settings() {
   const qc = useQueryClient();
-  const { user, stores, storeId } = useAuth();
+  const { user, stores, storeId, standaloneMode } = useAuth();
   const {
     speakerEnabled,
     speakerVolume,
@@ -69,6 +78,32 @@ export default function Settings() {
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [resetPassword, setResetPassword] = useState('');
   const [resetErr, setResetErr] = useState('');
+
+  // Backup & Restore state (OWNER only)
+  const [mirrorMeta, setMirrorMeta] = useState<CloudMirrorMeta>(() => getCloudMirrorMeta());
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const restoreInputRef = useRef<HTMLInputElement>(null);
+
+  const { data: healthData } = useQuery({
+    queryKey: ['server-health', standaloneMode],
+    enabled: user?.role === 'OWNER',
+    queryFn: async () =>
+      (await api.get('/health')).data as {
+        status?: string;
+        mode?: string;
+        storageMode?: string;
+        timestamp?: string;
+      },
+    retry: 1,
+  });
+
+  useEffect(() => {
+    const refreshMeta = () => setMirrorMeta(getCloudMirrorMeta());
+    refreshMeta();
+    window.addEventListener(CLOUD_MIRROR_UPDATED_EVENT, refreshMeta);
+    return () => window.removeEventListener(CLOUD_MIRROR_UPDATED_EVENT, refreshMeta);
+  }, []);
 
   const [bankForm, setBankForm] = useState({
     id: DEFAULT_BANK_ACCOUNT.id,
@@ -148,6 +183,7 @@ export default function Settings() {
       };
     },
     onSuccess: (data) => {
+      clearCloudMirror();
       try {
         localStorage.removeItem('mseller-notifications');
         localStorage.removeItem('quanthit-notifications');
@@ -196,6 +232,75 @@ export default function Settings() {
     setResetErr('');
     resetDataMut.mutate(resetPassword);
   };
+
+  const handleDownloadBackup = async () => {
+    setDownloadingBackup(true);
+    try {
+      const res = await api.get('/admin/backup');
+      const payload = res.data;
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const now = new Date();
+      const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `quanthit-backup-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      if (!standaloneMode) {
+        void saveCloudMirror();
+      }
+      toast.success('💾 Đã tải file sao lưu dữ liệu (.json) thành công!', { skipNotif: true });
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setDownloadingBackup(false);
+    }
+  };
+
+  const handleRestoreFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setRestoringBackup(true);
+    try {
+      const text = await file.text();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new Error('File không đúng định dạng JSON hợp lệ');
+      }
+      const snapshot = normalizeBackupSnapshot(parsed);
+      if (!snapshot) {
+        throw new Error('Nội dung file sao lưu không hợp lệ');
+      }
+
+      await api.post('/admin/restore', {
+        mode: 'merge',
+        snapshot,
+      });
+
+      qc.invalidateQueries();
+      if (!standaloneMode) {
+        await saveCloudMirror();
+      }
+      toast.success('♻️ Đã khôi phục & gộp toàn bộ dữ liệu thành công (không làm mất dữ liệu hiện có)!', {
+        skipNotif: true,
+      });
+    } catch (err) {
+      toast.error(errMsg(err));
+    } finally {
+      setRestoringBackup(false);
+    }
+  };
+
+  const isPostgresPersistent = String(healthData?.storageMode || '')
+    .toLowerCase()
+    .includes('postgres');
 
   const handleEnableBrowserNotif = async () => {
     const res = await requestBrowserNotificationPermission();
@@ -394,6 +499,80 @@ export default function Settings() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* 💾 Sao lưu & Khôi phục dữ liệu (OWNER only) */}
+      {user?.role === 'OWNER' && (
+        <div className="card space-y-4 border-2 border-emerald-200 bg-gradient-to-br from-emerald-50/50 via-white to-teal-50/30">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                💾 Sao lưu &amp; Khôi phục dữ liệu (Không mất dữ liệu khi cập nhật)
+              </h2>
+              <p className="text-xs text-slate-600">
+                Toàn bộ nhân viên, sản phẩm, bàn, đơn hàng, thu chi, bảng lương, khách hàng &amp; tài khoản ngân hàng được bảo vệ và tự động gộp an toàn qua mọi bản cập nhật.
+              </p>
+            </div>
+            <span
+              className={`rounded-full px-3 py-1 text-xs font-bold ${
+                isPostgresPersistent
+                  ? 'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300'
+                  : 'bg-amber-100 text-amber-900 ring-1 ring-amber-300'
+              }`}
+            >
+              {isPostgresPersistent
+                ? '🟢 PostgreSQL bền vững (Lưu vĩnh viễn)'
+                : '🟡 Tự động sao lưu gương trên máy Chủ quán'}
+            </span>
+          </div>
+
+          <div className="rounded-xl border border-emerald-200/80 bg-white p-3 text-xs text-slate-700">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="font-semibold text-slate-800">Bản sao lưu gương tự động gần nhất: </span>
+                <span className="font-mono font-bold text-emerald-700">
+                  {mirrorMeta.savedAt ? dt(mirrorMeta.savedAt) : 'Chưa có (sẽ tự lưu khi có dữ liệu)'}
+                </span>
+              </div>
+              {mirrorMeta.dataScore > 0 && (
+                <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                  Đã bảo vệ: {mirrorMeta.counts.products} món • {mirrorMeta.counts.tables} bàn • {mirrorMeta.counts.orders} đơn • {Math.max(0, mirrorMeta.counts.users - 1)} NV
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleDownloadBackup}
+              disabled={downloadingBackup}
+              className="btn bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700"
+            >
+              {downloadingBackup ? 'Đang tạo file sao lưu...' : '⬇️ Tải file sao lưu (.json)'}
+            </button>
+
+            <input
+              ref={restoreInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={handleRestoreFileChange}
+            />
+            <button
+              type="button"
+              onClick={() => restoreInputRef.current?.click()}
+              disabled={restoringBackup}
+              className="btn border-2 border-emerald-600 bg-white px-4 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-50"
+            >
+              {restoringBackup ? 'Đang khôi phục & gộp...' : '📥 Khôi phục & Gộp dữ liệu (.json)'}
+            </button>
+          </div>
+
+          <p className="text-[11px] text-slate-500">
+            ✓ Chế độ khôi phục <b>Gộp không ghi đè (Merge)</b>: Giữ nguyên toàn bộ dữ liệu hiện đang có và bổ sung các mục từ file sao lưu mà không xóa dữ liệu cũ.
+          </p>
         </div>
       )}
 

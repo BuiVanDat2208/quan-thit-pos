@@ -11,6 +11,9 @@ class LocalDb {
   static final LocalDb instance = LocalDb._();
   factory LocalDb() => instance;
 
+  static const int dbVersion = 8;
+  static const String defaultCloudMirrorKey = 'owner_cloud_snapshot';
+
   Database? _db;
 
   Future<Database> get database async {
@@ -19,7 +22,7 @@ class LocalDb {
     final fullPath = p.join(dbPath, 'quan_thit_offline.db');
     _db = await openDatabase(
       fullPath,
-      version: 7,
+      version: dbVersion,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE products (
@@ -98,9 +101,14 @@ class LocalDb {
         await _createV4Tables(db);
         await _createV5Tables(db);
         await _createV6Tables(db);
-        await _wipeAllDataKeepOwnerInDb(db);
+        await _createV8Tables(db);
+        await _ensureOwnerOnlyInDb(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
+        // Zero-Data-Loss Migration Guarantee:
+        // Với mọi bản nâng cấp từ version >= 7 trở đi, KHÔNG BAO GIỜ xóa bất kỳ
+        // dòng dữ liệu nào ở bất kỳ bảng nào — chỉ thêm bảng/cột mới bằng
+        // CREATE TABLE IF NOT EXISTS / ALTER TABLE ... ADD COLUMN.
         if (oldVersion < 2) {
           await db.execute('''
             CREATE TABLE IF NOT EXISTS notifications (
@@ -130,6 +138,9 @@ class LocalDb {
         }
         if (oldVersion < 7) {
           await _wipeAllDataKeepOwnerInDb(db);
+        }
+        if (oldVersion < 8) {
+          await _createV8Tables(db);
         }
       },
     );
@@ -258,6 +269,16 @@ class LocalDb {
     );
   }
 
+  Future<void> _createV8Tables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS cloud_mirror (
+        key TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        updatedAt TEXT NOT NULL
+      )
+    ''');
+  }
+
   Future<void> _ensureOwnerOnlyInDb(Database db) async {
     final ownerCount = Sqflite.firstIntValue(
           await db.rawQuery(
@@ -349,6 +370,70 @@ class LocalDb {
   Future<void> resetAllDataKeepOwner() async {
     final db = await database;
     await _wipeAllDataKeepOwnerInDb(db);
+    await clearCloudMirror();
+  }
+
+  // ---------------- Cloud Mirror (Owner Auto-Backup Snapshot) ----------------
+  Future<void> saveCloudMirror(
+    String jsonPayload, {
+    String key = defaultCloudMirrorKey,
+  }) async {
+    final db = await database;
+    await db.insert(
+      'cloud_mirror',
+      {
+        'key': key,
+        'payload': jsonPayload,
+        'updatedAt': DateTime.now().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<String?> loadCloudMirror({
+    String key = defaultCloudMirrorKey,
+  }) async {
+    final db = await database;
+    final rows = await db.query(
+      'cloud_mirror',
+      columns: ['payload'],
+      where: 'key = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final payload = rows.first['payload'] as String?;
+    if (payload == null || payload.isEmpty) return null;
+    return payload;
+  }
+
+  Future<Map<String, String>?> loadCloudMirrorMeta({
+    String key = defaultCloudMirrorKey,
+  }) async {
+    final db = await database;
+    final rows = await db.query(
+      'cloud_mirror',
+      columns: ['payload', 'updatedAt'],
+      where: 'key = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final payload = rows.first['payload'] as String?;
+    if (payload == null || payload.isEmpty) return null;
+    return <String, String>{
+      'payload': payload,
+      'updatedAt': (rows.first['updatedAt'] as String?) ?? '',
+    };
+  }
+
+  Future<void> clearCloudMirror({String? key}) async {
+    final db = await database;
+    if (key != null) {
+      await db.delete('cloud_mirror', where: 'key = ?', whereArgs: [key]);
+    } else {
+      await db.delete('cloud_mirror');
+    }
   }
 
   Future<void> _seedLocalUsersInDb(Database db) async {

@@ -652,79 +652,206 @@ function createCleanDb(preservedOwnerPassword?: string, preservedOwner?: Partial
   };
 }
 
-function readPreservedOwnerPasswordFromV3(): string | undefined {
-  try {
-    const rawV3 = localStorage.getItem(LEGACY_V3_STORAGE_KEY);
-    if (!rawV3) return undefined;
-    const parsedV3 = JSON.parse(rawV3) as { users?: LocalUser[] };
-    const prevOwner = parsedV3?.users?.find((u) => u.role === 'OWNER');
-    if (prevOwner?.password && String(prevOwner.password).trim()) {
-      return String(prevOwner.password);
-    }
-  } catch {
-    /* ignore corrupt legacy v3 data */
+export function mergeDefaults(existingDb: unknown): LocalDbSchema {
+  const defaults = createCleanDb();
+  if (!existingDb || typeof existingDb !== 'object') {
+    return defaults;
   }
-  return undefined;
+
+  const raw = existingDb as Partial<LocalDbSchema> & {
+    payrolls?: LocalPayrollRecord[];
+    debts?: LocalDebtTx[];
+  };
+
+  const stores =
+    Array.isArray(raw.stores) && raw.stores.length > 0 ? raw.stores : defaults.stores;
+
+  const bankAccounts =
+    Array.isArray(raw.bankAccounts) && raw.bankAccounts.length > 0
+      ? raw.bankAccounts
+      : defaults.bankAccounts;
+
+  let users: LocalUser[];
+  if (Array.isArray(raw.users) && raw.users.length > 0) {
+    users = raw.users.map((u) => ({
+      ...u,
+      password: u.password || '123456',
+      storeIds: Array.isArray(u.storeIds) && u.storeIds.length > 0 ? u.storeIds : [stores[0].id],
+      tenantId: u.tenantId || 'tenant-quanthit',
+      active: u.active !== false,
+    }));
+    if (!users.some((u) => u.role === 'OWNER')) {
+      users = [defaults.users[0], ...users];
+    }
+  } else {
+    users = defaults.users;
+  }
+
+  const payroll = Array.isArray(raw.payroll)
+    ? raw.payroll
+    : Array.isArray(raw.payrolls)
+      ? raw.payrolls
+      : [];
+
+  const debtTransactions = Array.isArray(raw.debtTransactions)
+    ? raw.debtTransactions
+    : Array.isArray(raw.debts)
+      ? raw.debts
+      : [];
+
+  const einvoiceConfig: LocalEInvoiceConfig = {
+    ...defaults.einvoiceConfig,
+    ...(raw.einvoiceConfig && typeof raw.einvoiceConfig === 'object' ? raw.einvoiceConfig : {}),
+  };
+
+  return {
+    ...defaults,
+    ...raw,
+    version: Math.max(defaults.version, Number(raw.version || 0)),
+    stores,
+    users,
+    categories: Array.isArray(raw.categories) ? raw.categories : defaults.categories,
+    products: Array.isArray(raw.products) ? raw.products : [],
+    inventory: Array.isArray(raw.inventory) ? raw.inventory : [],
+    customers: Array.isArray(raw.customers) ? raw.customers : [],
+    suppliers: Array.isArray(raw.suppliers) ? raw.suppliers : [],
+    promotions: Array.isArray(raw.promotions) ? raw.promotions : [],
+    tables: Array.isArray(raw.tables) ? raw.tables : [],
+    orders: Array.isArray(raw.orders) ? raw.orders : [],
+    purchaseOrders: Array.isArray(raw.purchaseOrders) ? raw.purchaseOrders : [],
+    shifts: Array.isArray(raw.shifts) ? raw.shifts : [],
+    debtTransactions,
+    bankAccounts,
+    einvoiceConfig,
+    einvoices: Array.isArray(raw.einvoices) ? raw.einvoices : [],
+    notifications: Array.isArray(raw.notifications) ? raw.notifications : [],
+    cashbook: Array.isArray(raw.cashbook) ? raw.cashbook : [],
+    payroll,
+  };
 }
 
 function loadDb(): LocalDbSchema {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as LocalDbSchema;
-      if (parsed && parsed.version >= 4 && Array.isArray(parsed.stores)) {
-        if (parsed.stores.length === 0) {
-          parsed.stores = createCleanDb().stores;
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const merged = mergeDefaults(parsed);
+        const rawObj = parsed as Record<string, unknown>;
+        const needsSave =
+          Number(rawObj.version || 0) < merged.version ||
+          !Array.isArray(rawObj.cashbook) ||
+          !Array.isArray(rawObj.payroll) ||
+          !Array.isArray(rawObj.notifications) ||
+          !Array.isArray(rawObj.einvoices) ||
+          !rawObj.einvoiceConfig ||
+          (Array.isArray(rawObj.users) &&
+            rawObj.users.some((u: unknown) => !(u as LocalUser)?.password));
+        if (needsSave) {
+          saveDb(merged);
         }
-        if (!Array.isArray(parsed.bankAccounts) || parsed.bankAccounts.length === 0) {
-          parsed.bankAccounts = [{ ...DEFAULT_BANK_ACCOUNT }];
-        }
-        if (!Array.isArray(parsed.categories)) parsed.categories = createCleanDb().categories;
-        if (!Array.isArray(parsed.products)) parsed.products = [];
-        if (!Array.isArray(parsed.inventory)) parsed.inventory = [];
-        if (!Array.isArray(parsed.customers)) parsed.customers = [];
-        if (!Array.isArray(parsed.suppliers)) parsed.suppliers = [];
-        if (!Array.isArray(parsed.promotions)) parsed.promotions = [];
-        if (!Array.isArray(parsed.tables)) parsed.tables = [];
-        if (!Array.isArray(parsed.orders)) parsed.orders = [];
-        if (!Array.isArray(parsed.purchaseOrders)) parsed.purchaseOrders = [];
-        if (!Array.isArray(parsed.shifts)) parsed.shifts = [];
-        if (!Array.isArray(parsed.debtTransactions)) parsed.debtTransactions = [];
-        if (!parsed.einvoiceConfig) parsed.einvoiceConfig = createDefaultEInvoiceConfig();
-        if (!Array.isArray(parsed.einvoices)) parsed.einvoices = [];
-        if (!Array.isArray(parsed.notifications)) parsed.notifications = [];
-        if (!Array.isArray(parsed.cashbook)) parsed.cashbook = [];
-        if (!Array.isArray(parsed.payroll)) parsed.payroll = [];
-
-        if (!Array.isArray(parsed.users) || parsed.users.length === 0) {
-          parsed.users = createCleanDb().users;
-        } else {
-          let migrated = false;
-          parsed.users.forEach((u) => {
-            if (!u.password) {
-              u.password = '123456';
-              migrated = true;
-            }
-          });
-          if (migrated) saveDb(parsed);
-        }
-        return parsed;
+        return merged;
       }
     }
   } catch {
-    /* initialize clean v4 db */
+    /* fall through to legacy migration */
   }
 
-  const preservedPassword = readPreservedOwnerPasswordFromV3();
-  const clean = createCleanDb(preservedPassword);
-  saveDb(clean);
   try {
-    localStorage.removeItem('mseller-notifications');
-    localStorage.removeItem('quanthit-notifications');
+    const rawV3 = localStorage.getItem(LEGACY_V3_STORAGE_KEY);
+    if (rawV3) {
+      const parsedV3 = JSON.parse(rawV3) as unknown;
+      if (parsedV3 && typeof parsedV3 === 'object' && !Array.isArray(parsedV3)) {
+        const migrated = mergeDefaults(parsedV3);
+        saveDb(migrated);
+        return migrated;
+      }
+    }
   } catch {
-    /* ignore */
+    /* ignore corrupt legacy v3 data */
   }
+
+  const clean = createCleanDb();
+  saveDb(clean);
   return clean;
+}
+
+function mergeCollectionByKeys<T extends object>(
+  existing: T[],
+  incoming: unknown,
+  getKeys: (item: T) => string[],
+  mergeMatched?: (cur: T, inc: T) => T,
+): { items: T[]; added: number; kept: number } {
+  const result: T[] = [...existing];
+  const keyToIdx = new Map<string, number>();
+
+  const registerKeys = (item: T, idx: number) => {
+    for (const k of getKeys(item)) {
+      if (k && !keyToIdx.has(k)) {
+        keyToIdx.set(k, idx);
+      }
+    }
+  };
+
+  result.forEach((item, idx) => registerKeys(item, idx));
+
+  let added = 0;
+  let kept = existing.length;
+
+  if (!Array.isArray(incoming)) {
+    return { items: result, added, kept };
+  }
+
+  for (const rawItem of incoming) {
+    if (!rawItem || typeof rawItem !== 'object') continue;
+    const inc = rawItem as T;
+    const keys = getKeys(inc).filter(Boolean);
+    let matchedIdx = -1;
+    for (const k of keys) {
+      const idx = keyToIdx.get(k);
+      if (idx !== undefined) {
+        matchedIdx = idx;
+        break;
+      }
+    }
+
+    if (matchedIdx >= 0) {
+      if (mergeMatched) {
+        result[matchedIdx] = mergeMatched(result[matchedIdx], inc);
+      } else {
+        // Non-destructive: preserve all existing defined fields and fill missing fields from incoming
+        const cur = result[matchedIdx] as Record<string, unknown>;
+        const incRec = inc as Record<string, unknown>;
+        const mergedItem: Record<string, unknown> = { ...cur };
+        for (const [k, v] of Object.entries(incRec)) {
+          if (mergedItem[k] === undefined && v !== undefined) {
+            mergedItem[k] = v;
+          }
+        }
+        result[matchedIdx] = mergedItem as T;
+      }
+      registerKeys(result[matchedIdx], matchedIdx);
+    } else {
+      const nextIdx = result.length;
+      result.push(inc);
+      registerKeys(inc, nextIdx);
+      added += 1;
+    }
+  }
+
+  return { items: result, added, kept };
+}
+
+function computeLocalDataScore(db: LocalDbSchema): number {
+  return (
+    Math.max(0, db.users.length - 1) +
+    db.products.length +
+    db.tables.length +
+    db.orders.length +
+    db.cashbook.length +
+    db.payroll.length +
+    db.customers.length
+  );
 }
 
 function saveDb(db: LocalDbSchema): void {
@@ -1087,6 +1214,273 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
   }
   if (path === '/auth/logout' && method === 'POST') {
     return makeResponse({ ok: true }, config);
+  }
+
+  // ---------------- HEALTH ----------------
+  if (path === '/health' && method === 'GET') {
+    return makeResponse(
+      {
+        status: 'ok',
+        brand: 'Quan Thit',
+        mode: 'offline-local',
+        storageMode: 'local-browser',
+        timestamp: new Date().toISOString(),
+      },
+      config,
+    );
+  }
+
+  // ---------------- ADMIN / BACKUP & RESTORE (NON-DESTRUCTIVE MERGE) ----------------
+  if (path === '/admin/backup' && method === 'GET') {
+    const actor = resolveCurrentUser(db, config);
+    if (actor.role !== 'OWNER') {
+      makeLocalError('Chỉ Chủ sở hữu mới có quyền sao lưu dữ liệu', 403, config);
+    }
+    const now = new Date().toISOString();
+    const dataScore = computeLocalDataScore(db);
+    return makeResponse(
+      {
+        version: db.version,
+        exportedAt: now,
+        savedAt: now,
+        dataScore,
+        stores: db.stores,
+        users: db.users,
+        categories: db.categories,
+        products: db.products,
+        inventory: db.inventory,
+        customers: db.customers,
+        suppliers: db.suppliers,
+        promotions: db.promotions,
+        tables: db.tables,
+        orders: db.orders,
+        purchaseOrders: db.purchaseOrders,
+        shifts: db.shifts,
+        debtTransactions: db.debtTransactions,
+        debts: db.debtTransactions,
+        bankAccounts: db.bankAccounts,
+        einvoiceConfig: db.einvoiceConfig,
+        einvoices: db.einvoices,
+        notifications: db.notifications,
+        cashbook: db.cashbook,
+        payrolls: db.payroll,
+        payroll: db.payroll,
+      },
+      config,
+    );
+  }
+
+  if (path === '/admin/restore' && method === 'POST') {
+    const actor = resolveCurrentUser(db, config);
+    if (actor.role !== 'OWNER') {
+      makeLocalError('Chỉ Chủ sở hữu mới có quyền khôi phục dữ liệu', 403, config);
+    }
+    const rawSnap =
+      body.snapshot && typeof body.snapshot === 'object'
+        ? (body.snapshot as Record<string, unknown>)
+        : (body as Record<string, unknown>);
+
+    if (!rawSnap || typeof rawSnap !== 'object') {
+      makeLocalError('Dữ liệu sao lưu không hợp lệ', 400, config);
+    }
+
+    const storesRes = mergeCollectionByKeys<LocalStore>(db.stores, rawSnap.stores, (s) => [
+      s.id ? `id:${s.id}` : '',
+      s.code ? `code:${String(s.code).trim().toLowerCase()}` : '',
+    ]);
+    db.stores = storesRes.items;
+
+    const usersRes = mergeCollectionByKeys<LocalUser>(
+      db.users,
+      rawSnap.users,
+      (u) => [
+        u.id ? `id:${u.id}` : '',
+        normalizePhone(u.phone) ? `phone:${normalizePhone(u.phone)}` : '',
+        u.email ? `email:${String(u.email).trim().toLowerCase()}` : '',
+        u.role === 'OWNER' ? 'role:OWNER' : '',
+      ],
+      (cur, inc) => {
+        // For OWNER on a freshly initialized DB (default password 123456), adopt incoming owner credentials cleanly
+        if (cur.role === 'OWNER' && inc.role === 'OWNER') {
+          const curIsDefaultPw = !cur.password || cur.password === '123456';
+          return {
+            ...cur,
+            name: inc.name || cur.name,
+            phone: inc.phone || cur.phone,
+            email: inc.email || cur.email,
+            password: curIsDefaultPw && inc.password ? inc.password : cur.password || inc.password || '123456',
+          };
+        }
+        return {
+          ...inc,
+          ...cur,
+          password: cur.password || inc.password || '123456',
+        };
+      },
+    );
+    db.users = usersRes.items;
+
+    const categoriesRes = mergeCollectionByKeys<LocalCategory>(db.categories, rawSnap.categories, (c) => [
+      c.id ? `id:${c.id}` : '',
+      c.name ? `name:${String(c.name).trim().toLowerCase()}` : '',
+    ]);
+    db.categories = categoriesRes.items;
+
+    const productsRes = mergeCollectionByKeys<LocalProduct>(db.products, rawSnap.products, (p) => [
+      p.id ? `id:${p.id}` : '',
+      p.sku ? `code:${String(p.sku).trim().toLowerCase()}` : '',
+      p.barcode ? `barcode:${String(p.barcode).trim().toLowerCase()}` : '',
+    ]);
+    db.products = productsRes.items;
+
+    const inventoryRes = mergeCollectionByKeys<LocalInventory>(db.inventory, rawSnap.inventory, (inv) => [
+      inv.id ? `id:${inv.id}` : '',
+      inv.storeId && inv.productId ? `sp:${inv.storeId}:${inv.productId}` : '',
+    ]);
+    db.inventory = inventoryRes.items;
+
+    const customersRes = mergeCollectionByKeys<LocalCustomer>(db.customers, rawSnap.customers, (c) => [
+      c.id ? `id:${c.id}` : '',
+      normalizePhone(c.phone) ? `phone:${normalizePhone(c.phone)}` : '',
+    ]);
+    db.customers = customersRes.items;
+
+    const suppliersRes = mergeCollectionByKeys<LocalSupplier>(db.suppliers, rawSnap.suppliers, (s) => [
+      s.id ? `id:${s.id}` : '',
+      normalizePhone(s.phone) ? `phone:${normalizePhone(s.phone)}` : '',
+    ]);
+    db.suppliers = suppliersRes.items;
+
+    const promotionsRes = mergeCollectionByKeys<LocalPromotion>(db.promotions, rawSnap.promotions, (p) => [
+      p.id ? `id:${p.id}` : '',
+      p.code ? `code:${String(p.code).trim().toLowerCase()}` : '',
+    ]);
+    db.promotions = promotionsRes.items;
+
+    const tablesRes = mergeCollectionByKeys<LocalDiningTable>(db.tables, rawSnap.tables, (t) => [
+      t.id ? `id:${t.id}` : '',
+      t.name ? `table:${t.storeId || activeStoreId}:${String(t.name).trim().toLowerCase()}` : '',
+    ]);
+    db.tables = tablesRes.items;
+
+    const ordersRes = mergeCollectionByKeys<LocalOrder>(db.orders, rawSnap.orders, (o) => [
+      o.id ? `id:${o.id}` : '',
+      o.code ? `code:${String(o.code).trim().toLowerCase()}` : '',
+      o.clientId ? `client:${o.clientId}` : '',
+    ]);
+    db.orders = ordersRes.items;
+
+    const poRes = mergeCollectionByKeys<LocalPurchaseOrder>(
+      db.purchaseOrders,
+      rawSnap.purchaseOrders,
+      (po) => [
+        po.id ? `id:${po.id}` : '',
+        po.code ? `code:${String(po.code).trim().toLowerCase()}` : '',
+      ],
+    );
+    db.purchaseOrders = poRes.items;
+
+    const shiftsRes = mergeCollectionByKeys<LocalShift>(db.shifts, rawSnap.shifts, (sh) => [
+      sh.id ? `id:${sh.id}` : '',
+    ]);
+    db.shifts = shiftsRes.items;
+
+    const incomingDebts = Array.isArray(rawSnap.debtTransactions)
+      ? rawSnap.debtTransactions
+      : Array.isArray(rawSnap.debts)
+        ? rawSnap.debts
+        : [];
+    const debtsRes = mergeCollectionByKeys<LocalDebtTx>(db.debtTransactions, incomingDebts, (d) => [
+      d.id ? `id:${d.id}` : '',
+    ]);
+    db.debtTransactions = debtsRes.items;
+
+    const bankRes = mergeCollectionByKeys<LocalBankAccount>(
+      db.bankAccounts,
+      rawSnap.bankAccounts,
+      (b) => [
+        b.id ? `id:${b.id}` : '',
+        b.bankBin && b.accountNo ? `bank:${b.bankBin}:${String(b.accountNo).trim()}` : '',
+      ],
+    );
+    db.bankAccounts = bankRes.items;
+
+    const einvoicesRes = mergeCollectionByKeys<LocalEInvoice>(db.einvoices, rawSnap.einvoices, (e) => [
+      e.id ? `id:${e.id}` : '',
+      e.cqtCode ? `code:${String(e.cqtCode).trim().toLowerCase()}` : '',
+    ]);
+    db.einvoices = einvoicesRes.items;
+
+    if (rawSnap.einvoiceConfig && typeof rawSnap.einvoiceConfig === 'object') {
+      const incCfg = rawSnap.einvoiceConfig as Partial<LocalEInvoiceConfig>;
+      db.einvoiceConfig = {
+        ...db.einvoiceConfig,
+        ...(db.einvoiceConfig.connected ? {} : incCfg),
+        taxCode: db.einvoiceConfig.taxCode || incCfg.taxCode || '',
+        companyName: db.einvoiceConfig.companyName || incCfg.companyName || 'Quán Thịt',
+        companyAddress: db.einvoiceConfig.companyAddress || incCfg.companyAddress || '',
+      };
+    }
+
+    const notifRes = mergeCollectionByKeys<LocalNotification>(
+      db.notifications,
+      rawSnap.notifications,
+      (n) => [n.id ? `id:${n.id}` : ''],
+    );
+    db.notifications = notifRes.items.slice(0, 100);
+
+    const cashbookRes = mergeCollectionByKeys<LocalCashbookEntry>(db.cashbook, rawSnap.cashbook, (c) => [
+      c.id ? `id:${c.id}` : '',
+    ]);
+    db.cashbook = cashbookRes.items;
+
+    const incomingPayroll = Array.isArray(rawSnap.payrolls)
+      ? rawSnap.payrolls
+      : Array.isArray(rawSnap.payroll)
+        ? rawSnap.payroll
+        : [];
+    const payrollRes = mergeCollectionByKeys<LocalPayrollRecord>(db.payroll, incomingPayroll, (p) => [
+      p.id ? `id:${p.id}` : '',
+      p.storeId && p.month && p.userId ? `pmu:${p.storeId}:${p.month}:${p.userId}` : '',
+    ]);
+    db.payroll = payrollRes.items;
+
+    saveDb(db);
+
+    const moneySnap = computeStoreMoneySnapshot(db, activeStoreId);
+    broadcastLocalEvent('sync.money', { ...moneySnap, at: moneySnap.updatedAt });
+    broadcastLocalEvent('order.updated', { storeId: activeStoreId, at: moneySnap.updatedAt });
+    broadcastLocalEvent('table.updated', { storeId: activeStoreId, at: moneySnap.updatedAt });
+
+    const addedTotal =
+      storesRes.added +
+      usersRes.added +
+      categoriesRes.added +
+      productsRes.added +
+      inventoryRes.added +
+      customersRes.added +
+      suppliersRes.added +
+      promotionsRes.added +
+      tablesRes.added +
+      ordersRes.added +
+      poRes.added +
+      shiftsRes.added +
+      debtsRes.added +
+      bankRes.added +
+      einvoicesRes.added +
+      cashbookRes.added +
+      payrollRes.added;
+
+    return makeResponse(
+      {
+        ok: true,
+        mode: 'merge',
+        added: addedTotal,
+        dataScore: computeLocalDataScore(db),
+        message: `Đã khôi phục & gộp dữ liệu thành công (thêm mới ${addedTotal} mục, giữ nguyên toàn bộ dữ liệu cũ)`,
+      },
+      config,
+    );
   }
 
   // ---------------- ADMIN / FACTORY RESET ----------------

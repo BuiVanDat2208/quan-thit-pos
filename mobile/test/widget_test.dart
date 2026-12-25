@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:quan_thit/core/cloud_mirror_service.dart';
 import 'package:quan_thit/core/local_db.dart';
 import 'package:quan_thit/core/settings.dart';
 import 'package:quan_thit/core/socket_service.dart';
@@ -349,5 +350,74 @@ void main() {
     expect(table.isOccupied, isTrue);
     expect(table.totalItemCount, 2);
     expect(table.provisionalTotal, 180000);
+  });
+
+  test('LocalDb v8 & Cloud Mirror helpers compute dataScore and detect PostgreSQL accurately', () {
+    expect(LocalDb.dbVersion, 8);
+
+    // Owner-only fresh server snapshot must score 0
+    final emptyServer = <String, dynamic>{
+      'snapshot': <String, dynamic>{
+        'users': [
+          {'id': 'user-1', 'role': 'OWNER'},
+        ],
+        'products': <dynamic>[],
+        'tables': <dynamic>[],
+        'orders': <dynamic>[],
+        'cashbook': <dynamic>[],
+        'payrolls': <dynamic>[],
+        'customers': <dynamic>[],
+      },
+      'mode': 'demo-persistent',
+    };
+    expect(computeSnapshotDataScore(emptyServer), 0);
+    expect(isServerUsingPostgres(emptyServer), isFalse);
+
+    // Populated snapshot computes exact formula:
+    // (users.length - 1) + products + tables + orders + cashbook + payrolls + customers
+    final populated = <String, dynamic>{
+      'storage': 'postgresql',
+      'snapshot': <String, dynamic>{
+        'users': [
+          {'id': 'user-1', 'role': 'OWNER'},
+          {'id': 'user-2', 'role': 'CASHIER'},
+          {'id': 'user-3', 'role': 'MANAGER'},
+        ],
+        'products': [
+          {'id': 'p1'},
+          {'id': 'p2'},
+        ],
+        'tables': [
+          {'id': 't1'},
+        ],
+        'orders': [
+          {'id': 'o1'},
+          {'id': 'o2'},
+          {'id': 'o3'},
+        ],
+        'cashbook': [
+          {'id': 'cb1'},
+        ],
+        'payrolls': [
+          {'id': 'pr1'},
+        ],
+        'customers': [
+          {'id': 'c1'},
+          {'id': 'c2'},
+        ],
+      },
+    };
+    expect(computeSnapshotDataScore(populated), 12);
+    expect(isServerUsingPostgres(populated), isTrue);
+    expect(
+      extractSnapshotMap(populated)['products'],
+      hasLength(2),
+    );
+    expect(computeSnapshotDataScore(<String, dynamic>{}), 0);
+    expect(isServerUsingPostgres(<String, dynamic>{'postgres': true}), isTrue);
+    expect(
+      isServerUsingPostgres(<String, dynamic>{'storage': 'json-file'}),
+      isFalse,
+    );
   });
 }

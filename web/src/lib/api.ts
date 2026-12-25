@@ -109,6 +109,9 @@ function isLocalFallbackRoute(url?: string): boolean {
     url.includes('/auth/verify-owner-password') ||
     url.includes('/auth/change-password') ||
     url.includes('/admin/reset-data') ||
+    url.includes('/admin/backup') ||
+    url.includes('/admin/restore') ||
+    url.includes('/health') ||
     url.includes('/cashbook') ||
     url.includes('/payroll') ||
     /\/orders\/[^/]+\/items/.test(url)
