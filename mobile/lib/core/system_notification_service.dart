@@ -19,8 +19,20 @@ class SystemNotificationService {
 
   bool _initialized = false;
   int _nextId = 1000;
-  String? _lastPaymentAlertKey;
-  DateTime? _lastPaymentAlertAt;
+  final Map<String, DateTime> _recentAlertKeys = <String, DateTime>{};
+
+  bool _isDuplicate(String rawKey, {Duration window = const Duration(seconds: 6)}) {
+    final key = rawKey.trim().toLowerCase();
+    if (key.isEmpty) return false;
+    final now = DateTime.now();
+    _recentAlertKeys.removeWhere((_, ts) => now.difference(ts) > window);
+    final prev = _recentAlertKeys[key];
+    if (prev != null && now.difference(prev) < window) {
+      return true;
+    }
+    _recentAlertKeys[key] = now;
+    return false;
+  }
 
   int _allocateId() {
     _nextId = (_nextId + 1) & 0x7FFFFFFF;
@@ -73,7 +85,9 @@ class SystemNotificationService {
   Future<void> showNotification({
     required String title,
     required String body,
+    String? dedupKey,
   }) async {
+    if (_isDuplicate(dedupKey ?? 'notif:$title|$body')) return;
     if (!_initialized) {
       await init();
     }
@@ -116,18 +130,12 @@ class SystemNotificationService {
     String? tableName,
     String? method,
     String? accountNo,
-    bool deduplicate = false,
+    bool deduplicate = true,
   }) async {
-    if (deduplicate) {
-      final now = DateTime.now();
-      final key = '${orderCode.trim().toUpperCase()}:$amount';
-      if (_lastPaymentAlertKey == key &&
-          _lastPaymentAlertAt != null &&
-          now.difference(_lastPaymentAlertAt!) < const Duration(seconds: 4)) {
-        return;
-      }
-      _lastPaymentAlertKey = key;
-      _lastPaymentAlertAt = now;
+    final normCode = orderCode.trim().replaceFirst('#', '').toUpperCase();
+    final payKey = 'pay:$normCode:$amount';
+    if (deduplicate && _isDuplicate(payKey)) {
+      return;
     }
     final title = 'Quan Thit • Thanh toán +${fmtNum(amount)}đ';
     final parts = <String>[];
@@ -156,7 +164,7 @@ class SystemNotificationService {
         ? 'Nhận thành công ${fmtNum(amount)}đ'
         : parts.join(' • ');
 
-    await showNotification(title: title, body: body);
+    await showNotification(title: title, body: body, dedupKey: 'shown:$payKey');
   }
 
   /// Thông báo có đơn hàng / lượt gọi món mới.
@@ -166,6 +174,10 @@ class SystemNotificationService {
     String? tableName,
     String? staffName,
   }) async {
+    final normCode = orderCode.trim().replaceFirst('#', '').toUpperCase();
+    final orderKey = 'order:$normCode:${tableName?.trim().toLowerCase() ?? ''}:$total';
+    if (_isDuplicate(orderKey)) return;
+
     final cleanCode = orderCode.trim();
     final codeSuffix = cleanCode.isEmpty
         ? ''
@@ -188,7 +200,7 @@ class SystemNotificationService {
     }
 
     final body = parts.isEmpty ? 'Có đơn hàng mới tại Quan Thit' : parts.join(' • ');
-    await showNotification(title: title, body: body);
+    await showNotification(title: title, body: body, dedupKey: 'shown:$orderKey');
   }
 
   /// Thông báo tạo bàn mới hoặc mở bàn phục vụ.
@@ -198,6 +210,9 @@ class SystemNotificationService {
     required String action,
     String? staffName,
   }) async {
+    final tableKey = 'table:${action.trim().toLowerCase()}:${tableName.trim().toLowerCase()}';
+    if (_isDuplicate(tableKey)) return;
+
     final cleanTable = tableName.trim();
     final cleanAction = action.trim();
     final lower = cleanAction.toLowerCase();

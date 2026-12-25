@@ -68,8 +68,8 @@ function clearDismissTimer(id: string) {
 export const useHeadsUpStore = create<HeadsUpState>((set, get) => ({
   alerts: [],
   push: (alert) => {
-    set((state) => ({
-      alerts: [{ ...alert, expanded: false }, ...state.alerts].slice(0, 3),
+    set(() => ({
+      alerts: [{ ...alert, expanded: false }],
     }));
     scheduleAutoDismiss(alert.id, 5000);
   },

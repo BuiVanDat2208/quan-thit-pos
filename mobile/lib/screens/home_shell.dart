@@ -211,44 +211,41 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             id: pushId.isEmpty ? null : pushId,
           );
 
-      if (type == 'payment' && amount > 0) {
+      if (type == 'payment' || type == 'payment_received' || type == 'vietqr_confirmed') {
         await SystemNotificationService.instance.showPaymentAlert(
           amount: amount,
           orderCode: orderCode,
           tableName: tableName,
           method: asStr(payload['method']) ?? asStr(payload['bankName']),
-          accountNo: asStr(payload['bankAccountNo']),
+          accountNo: asStr(payload['bankAccountNo']) ?? settings.accountNo,
+          deduplicate: true,
+        );
+      } else if (type == 'order' || type == 'order_created' || type == 'takeaway_created') {
+        await SystemNotificationService.instance.showOrderAlert(
+          orderCode: orderCode,
+          total: amount,
+          tableName: tableName,
+          staffName: asStr(payload['actorName']),
         );
       } else {
         await SystemNotificationService.instance.showNotification(
           title: title,
           body: message,
+          dedupKey: pushId.isNotEmpty ? 'push:$pushId' : null,
         );
       }
 
       if (settings.speakerEnabled) {
         if (speechText.isNotEmpty) {
           await ref.read(ttsServiceProvider).speak(speechText);
-        } else if (type == 'payment' && amount > 0) {
+        } else if ((type == 'payment' || type == 'payment_received' || type == 'vietqr_confirmed') && amount > 0) {
           await ref.read(ttsServiceProvider).speakAmount(amount);
         }
       }
 
-      if (type == 'order' || type == 'payment') {
+      if (type == 'order' || type == 'order_created' || type == 'takeaway_created' || type == 'payment' || type == 'payment_received' || type == 'vietqr_confirmed') {
         unawaited(ref.read(liveMoneyProvider.notifier).refresh());
         unawaited(ref.read(takeawayOrdersProvider.notifier).load());
-      }
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: type == 'payment'
-                ? Colors.green.shade700
-                : Theme.of(context).colorScheme.primary,
-            duration: const Duration(seconds: 4),
-            content: Text('$title — $message'),
-          ),
-        );
       }
     });
 
@@ -260,12 +257,12 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       final tableName = asStr(payload['tableName']);
       final accountNo = asStr(payload['bankAccountNo']) ?? settings.accountNo;
       final bankName = asStr(payload['bankName']) ?? settings.bankName;
-      if (speakerOn) {
+      if (speakerOn && amount > 0) {
         await ref.read(ttsServiceProvider).speakPayment(payload);
       }
       await ref.read(notificationProvider.notifier).notify(
-            'Ting! Nhận chuyển khoản VietQR',
-            'Nhận thành công ${fmtMoney(amount)}${code.isNotEmpty ? ' — Đơn $code' : ''}',
+            'Ting! Nhận thanh toán ${fmtMoney(amount)}',
+            '${tableName ?? 'Đơn hàng'}${code.isNotEmpty ? ' • Đơn #$code' : ''}',
             type: 'payment',
           );
       await SystemNotificationService.instance.showPaymentAlert(
@@ -277,17 +274,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         deduplicate: true,
       );
       unawaited(ref.read(liveMoneyProvider.notifier).refresh());
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: Colors.green.shade700,
-            duration: const Duration(seconds: 5),
-            content: Text(
-              'Ting! Nhận thành công ${fmtMoney(amount)}${code.isNotEmpty ? ' — Đơn $code' : ''}',
-            ),
-          ),
-        );
-      }
     });
 
     _orderCreatedSub = socket.orderCreatedStream.listen((payload) async {
@@ -325,16 +311,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
       unawaited(ref.read(liveMoneyProvider.notifier).refresh());
       unawaited(ref.read(takeawayOrdersProvider.notifier).load());
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: Colors.deepOrange.shade700,
-            duration: const Duration(seconds: 4),
-            content: Text(msg),
-          ),
-        );
-      }
     });
 
     _tableCreatedSub = socket.tableCreatedStream.listen((payload) async {
