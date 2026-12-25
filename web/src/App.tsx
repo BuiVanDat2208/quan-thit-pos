@@ -5,6 +5,7 @@ import Layout from './components/Layout';
 import HeadsUpBanner from './components/HeadsUpBanner';
 import { Toaster } from './components/Toast';
 import Login from './pages/Login';
+import Download from './pages/Download';
 import Dashboard from './pages/Dashboard';
 import Tables from './pages/Tables';
 import Pos from './pages/Pos';
@@ -38,6 +39,7 @@ export default function App() {
       <Toaster />
       <Routes>
         <Route path="/login" element={<Login />} />
+        <Route path="/download" element={<Download />} />
         <Route element={<Private><Layout /></Private>}>
           <Route path="/" element={<Dashboard />} />
           <Route path="/dashboard" element={<Dashboard />} />

@@ -3192,6 +3192,145 @@ api.post('/orders/:id/kitchen', (req, res) => {
   res.json({ ok: true, ticket });
 });
 
+// ======================== iOS NATIVE INSTALLER (.mobileconfig + manifest.plist) ========================
+function getPublicOrigin(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'quan-thit-pos.onrender.com').split(',')[0].trim();
+  return `${proto}://${host}`;
+}
+
+function getLogoBase64() {
+  const candidates = [
+    path.join(WEB_DIST, 'logo.jpg'),
+    path.resolve(__dirname, '../web/public/logo.jpg'),
+    path.resolve(__dirname, '../mobile/assets/images/logo.jpg'),
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return fs.readFileSync(p).toString('base64');
+    } catch { /* ignore */ }
+  }
+  return '';
+}
+
+function sendIosMobileConfig(req, res) {
+  const origin = getPublicOrigin(req);
+  const targetUrl = `${origin}/`;
+  const iconB64 = getLogoBase64();
+  const iconXml = iconB64 ? `\n        <key>Icon</key>\n        <data>${iconB64}</data>` : '';
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>FullScreen</key>
+      <true/>
+      <key>IgnoreManifestScope</key>
+      <false/>
+      <key>IsRemovable</key>
+      <true/>
+      <key>Label</key>
+      <string>Quán Thịt</string>
+      <key>PayloadDescription</key>
+      <string>Cài đặt biểu tượng ứng dụng Quán Thịt POS toàn màn hình trên iPhone</string>
+      <key>PayloadDisplayName</key>
+      <string>Quán Thịt POS</string>
+      <key>PayloadIdentifier</key>
+      <string>vn.quanthit.pos.webclip</string>
+      <key>PayloadType</key>
+      <string>com.apple.webClip.managed</string>
+      <key>PayloadUUID</key>
+      <string>8F3A9C10-2208-4B1E-9A77-202006522082</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>Precomposed</key>
+      <true/>${iconXml}
+      <key>URL</key>
+      <string>${targetUrl}</string>
+    </dict>
+  </array>
+  <key>PayloadDescription</key>
+  <string>Cài đặt ứng dụng Quán Thịt POS (Bán nhanh • Thu chuẩn • Quản gọn) trực tiếp lên màn hình chính iPhone — miễn phí, tự động cập nhật, không hết hạn.</string>
+  <key>PayloadDisplayName</key>
+  <string>Quán Thịt POS (iPhone)</string>
+  <key>PayloadIdentifier</key>
+  <string>vn.quanthit.pos.profile</string>
+  <key>PayloadOrganization</key>
+  <string>Quán Thịt — Since 2020</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>1A2B3C4D-2208-4F90-8E11-202006522082</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>`;
+
+  res.setHeader('Content-Type', 'application/x-apple-aspen-config; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="QuanThit-iPhone.mobileconfig"');
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(xml);
+}
+
+api.get('/ios/QuanThit-iPhone.mobileconfig', sendIosMobileConfig);
+app.get('/QuanThit-iPhone.mobileconfig', sendIosMobileConfig);
+
+api.get('/ios/manifest.plist', (req, res) => {
+  const origin = getPublicOrigin(req);
+  const ipaUrl = 'https://github.com/BuiVanDat2208/quan-thit-pos/releases/download/latest/QuanThit-POS-iOS.ipa';
+  const iconUrl = `${origin}/logo.jpg`;
+  const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>items</key>
+  <array>
+    <dict>
+      <key>assets</key>
+      <array>
+        <dict>
+          <key>kind</key>
+          <string>software-package</string>
+          <key>url</key>
+          <string>${ipaUrl}</string>
+        </dict>
+        <dict>
+          <key>kind</key>
+          <string>display-image</string>
+          <key>url</key>
+          <string>${iconUrl}</string>
+        </dict>
+        <dict>
+          <key>kind</key>
+          <string>full-size-image</string>
+          <key>url</key>
+          <string>${iconUrl}</string>
+        </dict>
+      </array>
+      <key>metadata</key>
+      <dict>
+        <key>bundle-identifier</key>
+        <string>vn.quanthit.pos</string>
+        <key>bundle-version</key>
+        <string>1.0.16</string>
+        <key>kind</key>
+        <string>software</string>
+        <key>title</key>
+        <string>Quán Thịt</string>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>`;
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.send(plist);
+});
+
 app.use('/api/v1', api);
 
 // Serve Web POS build

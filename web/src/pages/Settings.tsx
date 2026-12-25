@@ -418,22 +418,26 @@ export default function Settings() {
           </span>
         </div>
 
-        <div className="grid gap-2.5 sm:grid-cols-2">
+        <div className="grid gap-2.5 sm:grid-cols-3">
+          <a
+            href="/api/v1/ios/QuanThit-iPhone.mobileconfig"
+            className="btn bg-brand-600 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-brand-700"
+          >
+            🍎 Tải Bộ Cài iPhone (1 chạm)
+          </a>
           <a
             href="https://github.com/BuiVanDat2208/quan-thit-pos/releases/download/latest/QuanThit-POS-Android.apk"
             target="_blank"
             rel="noopener noreferrer"
             className="btn bg-emerald-600 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700"
           >
-            🤖 Tải ứng dụng Android (.APK)
+            🤖 Tải App Android (.APK)
           </a>
           <a
-            href="https://github.com/BuiVanDat2208/quan-thit-pos/releases/download/latest/QuanThit-POS-iOS.ipa"
-            target="_blank"
-            rel="noopener noreferrer"
+            href="/download"
             className="btn bg-slate-900 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-slate-800"
           >
-            🍎 Tải ứng dụng iPhone (.IPA)
+            📲 Trang tải &amp; Copy link gửi NV
           </a>
         </div>
 

@@ -365,17 +365,25 @@ export default function Login() {
           {loading ? 'Đang kết nối máy chủ chung...' : mode === 'login' ? '🌐 Đăng nhập đồng bộ (Online)' : 'Đăng ký'}
         </button>
 
-        <button
-          type="button"
-          className="w-full text-sm text-brand-600 hover:underline"
-          onClick={() => {
-            setErr('');
-            setCanRetry(false);
-            setMode(mode === 'login' ? 'register' : 'login');
-          }}
-        >
-          {mode === 'login' ? 'Chưa có tài khoản? Đăng ký' : 'Đã có tài khoản? Đăng nhập'}
-        </button>
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <button
+            type="button"
+            className="text-brand-600 hover:underline"
+            onClick={() => {
+              setErr('');
+              setCanRetry(false);
+              setMode(mode === 'login' ? 'register' : 'login');
+            }}
+          >
+            {mode === 'login' ? 'Chưa có tài khoản? Đăng ký' : 'Đã có tài khoản? Đăng nhập'}
+          </button>
+          <a
+            href="/download"
+            className="font-semibold text-emerald-700 hover:underline"
+          >
+            📲 Tải App iPhone &amp; Android
+          </a>
+        </div>
 
         <div className="relative flex items-center py-1">
           <div className="flex-grow border-t border-slate-200" />
