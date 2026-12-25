@@ -31,15 +31,53 @@ jobs:
         working-directory: mobile
         run: |
           flutter create --org vn.quanthit --project-name quan_thit --platforms=ios .
-          # Ensure bundle identifier matches vn.quanthit.pos and iOS deployment target >= 13.0
           sed -i '' 's/vn\.quanthit\.quanThit/vn.quanthit.pos/g' ios/Runner.xcodeproj/project.pbxproj
-          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = 12\.0/IPHONEOS_DEPLOYMENT_TARGET = 13.0/g' ios/Runner.xcodeproj/project.pbxproj
-          if [ -f ios/Podfile ]; then
-            sed -i '' "s/# platform :ios, '12.0'/platform :ios, '13.0'/g" ios/Podfile
-            sed -i '' "s/platform :ios, '12.0'/platform :ios, '13.0'/g" ios/Podfile
-          fi
+          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = 12\.0/IPHONEOS_DEPLOYMENT_TARGET = 15.0/g' ios/Runner.xcodeproj/project.pbxproj
+          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = 13\.0/IPHONEOS_DEPLOYMENT_TARGET = 15.0/g' ios/Runner.xcodeproj/project.pbxproj
           flutter pub get
           dart run flutter_launcher_icons -f flutter_launcher_icons_ios.yaml
+          # Ensure Podfile exists with platform :ios, '15.0' (required by Firebase iOS SDK & Xcode 16+)
+          cat <<'EOF' > ios/Podfile
+          platform :ios, '15.0'
+          ENV['COCOAPODS_DISABLE_STATS'] = 'true'
+
+          project 'Runner', {
+            'Debug' => :debug,
+            'Profile' => :release,
+            'Release' => :release,
+          }
+
+          def flutter_root
+            generated_xcode_build_settings_path = File.expand_path(File.join('..', 'Flutter', 'Generated.xcconfig'), __FILE__)
+            unless File.exist?(generated_xcode_build_settings_path)
+              raise "#{generated_xcode_build_settings_path} must exist. If you're running pod install manually, make sure flutter pub get is executed first"
+            end
+            File.foreach(generated_xcode_build_settings_path) do |line|
+              matches = line.match(/FLUTTER_ROOT\=(.*)/)
+              return matches[1].strip if matches
+            end
+            raise "FLUTTER_ROOT not found in #{generated_xcode_build_settings_path}. Try deleting Generated.xcconfig, then run flutter pub get"
+          end
+
+          require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), flutter_root)
+
+          flutter_ios_podfile_setup
+
+          target 'Runner' do
+            use_frameworks!
+            use_modular_headers!
+            flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+          end
+
+          post_install do |installer|
+            installer.pods_project.targets.each do |target|
+              flutter_additional_ios_build_settings(target)
+              target.build_configurations.each do |config|
+                config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
+              end
+            end
+          end
+          EOF
 
       - name: Build iOS Release (.app & unsigned .ipa)
         working-directory: mobile
@@ -54,8 +92,8 @@ jobs:
           flutter build ios --release --no-codesign --no-tree-shake-icons --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" 2>&1 | tee ios-build.log
           code=${PIPESTATUS[0]}
           if [ $code -ne 0 ]; then
-            grep -A 3 -E "Error:|error:|FAILURE:|Exception:|lib/.*\.dart:" ios-build.log | head -n 40 | while IFS= read -r line; do
-              echo "::error::$line"
+            tail -n 35 ios-build.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error::$line"
             done
             exit $code
           fi
