@@ -9,10 +9,13 @@ import '../core/vietqr_local.dart';
 import '../models/models.dart';
 import '../providers/app_providers.dart';
 import '../providers/einvoice_provider.dart';
+import '../providers/live_money_provider.dart';
 import '../providers/notification_provider.dart';
 import '../providers/pos_provider.dart';
 import '../providers/tables_provider.dart';
 import '../widgets/vietqr_payment_dialog.dart';
+
+const String takeawayAreaChip = '🛍️ Mang về';
 
 /// Sơ đồ Bàn / Phòng chuẩn F&B của Quan Thit:
 /// - Lọc khu vực: Tất cả, Tầng 1, Tầng 2, Sân vườn, Phòng VIP
@@ -32,7 +35,10 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
   @override
   void initState() {
     super.initState();
-    Future.microtask(() => ref.read(tablesProvider.notifier).load());
+    Future.microtask(() {
+      ref.read(tablesProvider.notifier).load();
+      ref.read(takeawayOrdersProvider.notifier).load();
+    });
     _liveTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) {
         ref.read(tablesProvider.notifier).refreshTick();
@@ -296,40 +302,406 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
     }
   }
 
+  Future<void> _printTakeawayKitchen(Order order) async {
+    final settings = ref.read(settingsProvider);
+    bool printed = false;
+    if (settings.printerMac != null) {
+      printed = await ref.read(printerServiceProvider).printTakeawayKitchenTicket(
+            order: order,
+            paper80: settings.paper80,
+            macAddress: settings.printerMac,
+          );
+    }
+    if (!mounted) return;
+    if (printed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đã in phiếu bếp ĐƠN MANG VỀ ${order.takeawayCode ?? order.code}',
+          ),
+        ),
+      );
+      return;
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          '🛍️ Phiếu bếp • DON MANG VE (${order.takeawayCode ?? order.code})',
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if ((order.recipientName ?? '').isNotEmpty ||
+                  (order.recipientPhone ?? '').isNotEmpty)
+                Text(
+                  'Người nhận: ${order.recipientName ?? 'Khách lẻ'}'
+                  '${(order.recipientPhone ?? '').isNotEmpty ? ' • ${order.recipientPhone}' : ''}',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              if ((order.packagingNote ?? '').isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    'Đóng gói: ${order.packagingNote}',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Theme.of(ctx).colorScheme.primary,
+                    ),
+                  ),
+                ),
+              const Divider(),
+              ...order.items.map(
+                (it) => Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              it.productName,
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                          Text(
+                            'x${it.qty}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (it.modifiers.isNotEmpty)
+                        Text(
+                          '  + ${it.modifiers.map((m) => m.name).join(', ')}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      if ((it.itemNote ?? '').isNotEmpty)
+                        Text(
+                          '  * Ghi chú: ${it.itemNote}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontStyle: FontStyle.italic,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Đã gửi bếp'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _checkoutTakeawayOrder(Order order) async {
+    String method = 'CASH';
+    final paidCtrl = TextEditingController(text: '${order.total}');
+
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) {
+          final paid = parseMoneyInput(paidCtrl.text);
+          final change = paid - order.total;
+          return AlertDialog(
+            title: Text(
+              'Thanh toán Mang về • ${order.takeawayCode ?? order.code}',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Tổng thanh toán: ${fmtMoney(order.total)}',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                  ),
+                  if ((order.recipientName ?? '').isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Người nhận: ${order.recipientName}'
+                      '${(order.recipientPhone ?? '').isNotEmpty ? ' • ${order.recipientPhone}' : ''}',
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('Tiền mặt'),
+                        selected: method == 'CASH',
+                        onSelected: (_) => setDlg(() => method = 'CASH'),
+                      ),
+                      ChoiceChip(
+                        label: const Text('VietQR'),
+                        selected: method == 'VIETQR',
+                        onSelected: (_) => setDlg(() => method = 'VIETQR'),
+                      ),
+                      ChoiceChip(
+                        label: const Text('Thẻ'),
+                        selected: method == 'CARD',
+                        onSelected: (_) => setDlg(() => method = 'CARD'),
+                      ),
+                    ],
+                  ),
+                  if (method == 'CASH') ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: paidCtrl,
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) => setDlg(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Tiền khách đưa (VND)',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    if (change > 0) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Tiền thừa: ${fmtMoney(change)}',
+                        style: TextStyle(
+                          color: Colors.green.shade700,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Hủy'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: Text(
+                  method == 'VIETQR'
+                      ? 'Mở mã VietQR'
+                      : 'Xác nhận thanh toán',
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    paidCtrl.dispose();
+    if (proceed != true || !mounted) return;
+
+    final clientId = const Uuid().v4();
+    final storeId = ref.read(selectedStoreIdProvider);
+    final settings = ref.read(settingsProvider);
+    final nowIso = DateTime.now().toIso8601String();
+    final takeawayLabel = 'Mang về (${order.takeawayCode ?? order.code})';
+
+    final orderPayload = {
+      'clientId': clientId,
+      if (storeId != null) 'storeId': storeId,
+      if (order.customerId != null) 'customerId': order.customerId,
+      if (order.customerName != null) 'customerName': order.customerName,
+      'code': order.code,
+      'orderType': 'TAKEAWAY',
+      if (order.takeawayCode != null) 'takeawayCode': order.takeawayCode,
+      if (order.recipientName != null) 'recipientName': order.recipientName,
+      if (order.recipientPhone != null) 'recipientPhone': order.recipientPhone,
+      if (order.packagingNote != null) 'packagingNote': order.packagingNote,
+      'tableName': takeawayLabel,
+      'subtotal': order.subtotal,
+      'discount': order.discount,
+      'total': order.total,
+      'paid': method == 'VIETQR' ? 0 : order.total,
+      'debt': method == 'VIETQR' ? order.total : 0,
+      'status': method == 'VIETQR' ? 'PENDING_PAYMENT' : 'PAID',
+      'paymentMethod': method,
+      if (order.note != null) 'note': order.note,
+      'createdAt': nowIso,
+      'items': order.items.map((e) => e.toJson()).toList(),
+    };
+
+    Order paidOrder = Order.fromJson(orderPayload, offlinePending: true);
+    bool isLocalOrder = true;
+
+    if (!settings.standaloneMode) {
+      try {
+        final api = ref.read(apiClientProvider);
+        if (!order.id.startsWith('ta-')) {
+          if (method != 'VIETQR') {
+            await api.post('/orders/${order.id}/pay', {
+              'method': method,
+              'amount': order.total,
+            });
+          }
+          paidOrder = order.copyWith(
+            status: method == 'VIETQR' ? 'PENDING_PAYMENT' : 'PAID',
+            paid: method == 'VIETQR' ? 0 : order.total,
+            debt: method == 'VIETQR' ? order.total : 0,
+            paymentMethod: method,
+          );
+          isLocalOrder = false;
+        } else {
+          final res = await api.post('/orders', orderPayload);
+          paidOrder = Order.fromJson(asMap(res.data));
+          isLocalOrder = false;
+          if (method != 'VIETQR') {
+            await api.post('/orders/${paidOrder.id}/pay', {
+              'method': method,
+              'amount': order.total,
+            });
+          }
+        }
+      } catch (_) {
+        await ref.read(localDbProvider).savePendingOrder(
+              clientId: clientId,
+              storeId: storeId,
+              payload: orderPayload,
+            );
+        await ref.read(syncProvider.notifier).refreshPendingCount();
+      }
+    } else {
+      await ref.read(localDbProvider).savePendingOrder(
+            clientId: clientId,
+            storeId: storeId,
+            payload: orderPayload,
+          );
+      await ref.read(syncProvider.notifier).refreshPendingCount();
+    }
+
+    if (method == 'VIETQR') {
+      final dynamicQr = buildLocalVietQr(
+        orderCode: paidOrder.code,
+        amount: order.total,
+        bankBin: settings.bankBin,
+        bankName: settings.bankName,
+        accountNo: settings.accountNo,
+        accountName: settings.accountName,
+      );
+      if (!mounted) return;
+      final paidOk = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => VietQrPaymentDialog(
+          order: paidOrder,
+          dynamicQr: dynamicQr,
+          isLocalOrder: isLocalOrder,
+        ),
+      );
+      if (paidOk != true) return;
+    } else {
+      final methodLabel = method == 'CARD' ? 'Thẻ' : 'Tiền mặt';
+      await ref.read(notificationProvider.notifier).notify(
+            'Thanh toán Mang về #${paidOrder.code}',
+            '$takeawayLabel • ${fmtMoney(order.total)} • $methodLabel',
+            type: 'payment',
+          );
+      await SystemNotificationService.instance.showPaymentAlert(
+        amount: order.total,
+        orderCode: paidOrder.code,
+        tableName: takeawayLabel,
+        method: methodLabel,
+      );
+      if (settings.autoPrint && settings.printerMac != null) {
+        await ref.read(printerServiceProvider).printReceipt(
+              order: paidOrder,
+              store: ref.read(currentStoreProvider),
+              paper80: settings.paper80,
+              macAddress: settings.printerMac,
+            );
+      }
+    }
+
+    if (ref.read(einvoiceProvider).config.autoIssue) {
+      await ref.read(einvoiceProvider.notifier).issueForOrder(paidOrder);
+    }
+
+    await ref
+        .read(takeawayOrdersProvider.notifier)
+        .removeTakeawayOrder(order.id);
+    await ref.read(liveMoneyProvider.notifier).refresh();
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: Colors.green.shade700,
+          content: Text(
+            'Đã thanh toán đơn Mang về ${order.takeawayCode ?? order.code} (${fmtMoney(order.total)})',
+          ),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(tablesProvider);
+    final takeaways = ref.watch(takeawayOrdersProvider);
     final cs = Theme.of(context).colorScheme;
     final filtered = state.filteredTables;
+    final isTakeawayTab = state.selectedArea == takeawayAreaChip;
+    final allAreaChips = <String>[
+      tableAreas.first,
+      takeawayAreaChip,
+      ...tableAreas.skip(1),
+    ];
 
     return Column(
       children: [
-        // Thanh tóm tắt trạng thái bàn + Tạo bàn mới
+        // Thanh tóm tắt trạng thái bàn + Nút + Đặt Mang về + Tạo bàn mới
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
           child: Row(
             children: [
               _statusPill(
                 color: cs.primary,
-                text: 'Đang ngồi: ${state.occupiedCount}',
+                text: 'Ngồi: ${state.occupiedCount}',
               ),
               const SizedBox(width: 6),
               _statusPill(
-                color: Colors.grey.shade600,
-                text:
-                    'Trống: ${state.tables.length - state.occupiedCount}',
+                color: Colors.deepOrange.shade700,
+                text: 'Mang về: ${takeaways.orders.length}',
               ),
               const Spacer(),
-              Text(
-                fmtMoney(state.totalProvisionalRevenue),
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: cs.primary,
-                  fontSize: 13,
+              FilledButton.tonalIcon(
+                onPressed: () {
+                  ref.read(posCartProvider.notifier).startNewTakeaway();
+                  ref.read(homeTabIndexProvider.notifier).state = 2;
+                },
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                icon: const Icon(Icons.takeout_dining_rounded, size: 16),
+                label: const Text(
+                  '+ Đặt Mang về',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               IconButton.filledTonal(
                 tooltip: 'Tạo bàn mới',
                 visualDensity: VisualDensity.compact,
@@ -340,26 +712,28 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
           ),
         ),
 
-        // Lọc khu vực
+        // Lọc khu vực (gồm chip 🛍️ Mang về chuyên biệt)
         SizedBox(
           height: 44,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 12),
-            itemCount: tableAreas.length,
+            itemCount: allAreaChips.length,
             separatorBuilder: (_, __) => const SizedBox(width: 8),
             itemBuilder: (_, i) {
-              final area = tableAreas[i];
+              final area = allAreaChips[i];
               final selected = state.selectedArea == area;
-              final occInArea = area == 'Tất cả'
-                  ? state.occupiedCount
-                  : state.tables
-                      .where((t) => t.area == area && t.isOccupied)
-                      .length;
+              final count = area == takeawayAreaChip
+                  ? takeaways.orders.length
+                  : (area == 'Tất cả'
+                      ? state.occupiedCount
+                      : state.tables
+                          .where((t) => t.area == area && t.isOccupied)
+                          .length);
               return FilterChip(
                 selected: selected,
                 label: Text(
-                  occInArea > 0 ? '$area ($occInArea)' : area,
+                  count > 0 ? '$area ($count)' : area,
                   style: TextStyle(
                     fontWeight:
                         selected ? FontWeight.bold : FontWeight.normal,
@@ -372,31 +746,99 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
           ),
         ),
 
-        // Lưới 16 bàn / phòng
+        // Danh sách đơn Mang về HOẶC Lưới 16 bàn / phòng
         Expanded(
-          child: RefreshIndicator(
-            onRefresh: () => ref.read(tablesProvider.notifier).load(),
-            child: state.loading && filtered.isEmpty
-                ? const Center(child: CircularProgressIndicator())
-                : GridView.builder(
-                    padding: const EdgeInsets.all(12),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 2,
-                      mainAxisSpacing: 10,
-                      crossAxisSpacing: 10,
-                      childAspectRatio: 1.15,
-                    ),
-                    itemCount: filtered.length,
-                    itemBuilder: (_, i) {
-                      final table = filtered[i];
-                      return _TableCard(
-                        table: table,
-                        onTap: () => _openTableSheet(table),
-                      );
-                    },
-                  ),
-          ),
+          child: isTakeawayTab
+              ? RefreshIndicator(
+                  onRefresh: () =>
+                      ref.read(takeawayOrdersProvider.notifier).load(),
+                  child: takeaways.orders.isEmpty
+                      ? ListView(
+                          padding: const EdgeInsets.all(24),
+                          children: [
+                            const SizedBox(height: 48),
+                            Icon(
+                              Icons.takeout_dining_outlined,
+                              size: 64,
+                              color: Colors.grey.shade400,
+                            ),
+                            const SizedBox(height: 12),
+                            const Text(
+                              'Chưa có đơn Mang về nào đang chờ',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Nhấn "+ Đặt Mang về" để lên món nhanh, ghi chú đóng gói và in phiếu bếp.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Colors.grey.shade600),
+                            ),
+                            const SizedBox(height: 18),
+                            Center(
+                              child: FilledButton.icon(
+                                onPressed: () {
+                                  ref
+                                      .read(posCartProvider.notifier)
+                                      .startNewTakeaway();
+                                  ref.read(homeTabIndexProvider.notifier).state =
+                                      2;
+                                },
+                                icon: const Icon(Icons.takeout_dining_rounded),
+                                label: const Text('+ Đặt Mang về ngay'),
+                              ),
+                            ),
+                          ],
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.all(12),
+                          itemCount: takeaways.orders.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 10),
+                          itemBuilder: (_, i) {
+                            final order = takeaways.orders[i];
+                            return _TakeawayOrderCard(
+                              order: order,
+                              onAddMore: () {
+                                ref
+                                    .read(posCartProvider.notifier)
+                                    .loadFromTakeawayOrder(order);
+                                ref.read(homeTabIndexProvider.notifier).state =
+                                    2;
+                              },
+                              onPrintKitchen: () =>
+                                  _printTakeawayKitchen(order),
+                              onCheckout: () => _checkoutTakeawayOrder(order),
+                            );
+                          },
+                        ),
+                )
+              : RefreshIndicator(
+                  onRefresh: () => ref.read(tablesProvider.notifier).load(),
+                  child: state.loading && filtered.isEmpty
+                      ? const Center(child: CircularProgressIndicator())
+                      : GridView.builder(
+                          padding: const EdgeInsets.all(12),
+                          gridDelegate:
+                              const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 2,
+                            mainAxisSpacing: 10,
+                            crossAxisSpacing: 10,
+                            childAspectRatio: 1.15,
+                          ),
+                          itemCount: filtered.length,
+                          itemBuilder: (_, i) {
+                            final table = filtered[i];
+                            return _TableCard(
+                              table: table,
+                              onTap: () => _openTableSheet(table),
+                            );
+                          },
+                        ),
+                ),
         ),
       ],
     );
@@ -1274,6 +1716,7 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
     if (clearTableAfterPay) {
       await ref.read(tablesProvider.notifier).clearTable(table.id);
     }
+    await ref.read(liveMoneyProvider.notifier).refresh();
 
     if (mounted) {
       setState(() => _busy = false);
@@ -1595,6 +2038,207 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _TakeawayOrderCard extends StatelessWidget {
+  const _TakeawayOrderCard({
+    required this.order,
+    required this.onAddMore,
+    required this.onPrintKitchen,
+    required this.onCheckout,
+  });
+
+  final Order order;
+  final VoidCallback onAddMore;
+  final VoidCallback onPrintKitchen;
+  final VoidCallback onCheckout;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tag = (order.takeawayCode ?? '').isNotEmpty
+        ? order.takeawayCode!
+        : order.code;
+
+    return Card(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: cs.primary.withOpacity(0.35), width: 1.4),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: cs.primary,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '🛍️ $tag',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    fmtDate(order.createdAt),
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                Text(
+                  fmtMoney(order.total),
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: cs.primary,
+                  ),
+                ),
+              ],
+            ),
+            if ((order.recipientName ?? '').isNotEmpty ||
+                (order.recipientPhone ?? '').isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  const Icon(Icons.person_outline, size: 15),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      '${order.recipientName ?? 'Khách lẻ'}'
+                      '${(order.recipientPhone ?? '').isNotEmpty ? ' • ${order.recipientPhone}' : ''}',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            if ((order.packagingNote ?? '').isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                decoration: BoxDecoration(
+                  color: Colors.amber.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.amber.shade200),
+                ),
+                child: Text(
+                  '📦 Đóng gói: ${order.packagingNote}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.amber.shade900,
+                  ),
+                ),
+              ),
+            ],
+            const Divider(height: 14),
+            ...order.items.take(4).map(
+                  (it) => Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${it.productName} x${it.qty}',
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                        Text(
+                          fmtMoney(it.total),
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            if (order.items.length > 4)
+              Text(
+                '... và ${order.items.length - 4} món khác',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: cs.onSurfaceVariant,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: onAddMore,
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                    icon: const Icon(Icons.add_shopping_cart, size: 15),
+                    label: const Text(
+                      'Thêm món',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: onPrintKitchen,
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                    icon: const Icon(Icons.soup_kitchen_outlined, size: 15),
+                    label: const Text(
+                      'In phiếu bếp',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: onCheckout,
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                    icon: const Icon(Icons.payments_outlined, size: 15),
+                    label: const Text(
+                      'Thanh toán',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -7,11 +7,17 @@ export type RealtimeEventName =
   | 'table.updated'
   | 'table.created'
   | 'table.opened'
-  | 'staff.created';
+  | 'staff.created'
+  | 'sync.money'
+  | 'notification.push';
 
 export interface RealtimeEventPayload {
+  id?: string;
   orderId?: string;
   orderCode?: string;
+  orderType?: 'DINE_IN' | 'TAKEAWAY';
+  takeawayCode?: string;
+  recipientName?: string;
   storeId?: string;
   tableId?: string;
   tableName?: string;
@@ -25,10 +31,26 @@ export interface RealtimeEventPayload {
   staffName?: string;
   staffPhone?: string;
   staffRole?: string;
+  title?: string;
   message?: string;
+  body?: string;
+  type?: 'order' | 'payment' | 'product' | 'info' | 'error';
+  category?: 'payment' | 'order' | 'table' | 'staff' | 'info';
   speechText?: string;
   bankAccountNo?: string;
   content?: string;
+  todayRevenue?: number;
+  todayCash?: number;
+  todayVietQr?: number;
+  todayCard?: number;
+  todayOrderCount?: number;
+  provisionalTotal?: number;
+  activeTableCount?: number;
+  pendingTakeawayCount?: number;
+  lastPaymentAmount?: number;
+  lastPaymentMethod?: string;
+  lastOrderCode?: string;
+  createdAt?: string;
   at?: string;
 }
 

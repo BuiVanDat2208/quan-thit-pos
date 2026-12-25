@@ -1,9 +1,20 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../core/settings.dart';
+import '../core/system_notification_service.dart';
 import '../core/utils.dart';
 import '../models/models.dart';
 import 'app_providers.dart';
+import 'live_money_provider.dart';
+import 'notification_provider.dart';
+
+/// Các ghi chú đóng gói nhanh cho đơn Mang về.
+const List<String> quickPackagingTags = [
+  'Đóng hộp riêng',
+  'Nhiều rau',
+  'Ít cay',
+  'Kèm đũa thìa',
+];
 
 // ---------------- Danh sách bàn POS ----------------
 const List<String> posTableOptions = [
@@ -140,22 +151,44 @@ class CartState {
   final String tableName;
   final String? activeTableId;
   final int guestCount;
+  final String orderType; // DINE_IN | TAKEAWAY
+  final String? takeawayCode;
+  final String recipientName;
+  final String recipientPhone;
+  final String packagingNote;
+  final String? activeTakeawayOrderId;
 
   const CartState({
     this.items = const [],
     this.customer,
     this.discount = 0,
     this.note = '',
-    this.tableName = 'Mang về',
+    this.tableName = 'Bàn 01',
     this.activeTableId,
     this.guestCount = 2,
+    this.orderType = 'DINE_IN',
+    this.takeawayCode,
+    this.recipientName = '',
+    this.recipientPhone = '',
+    this.packagingNote = '',
+    this.activeTakeawayOrderId,
   });
+
+  bool get isTakeaway => orderType == 'TAKEAWAY';
 
   int get itemCount => items.fold(0, (s, e) => s + e.qty);
   int get subtotal => items.fold(0, (s, e) => s + e.lineTotal);
   int get total {
     final t = subtotal - discount;
     return t < 0 ? 0 : t;
+  }
+
+  String get effectiveTableName {
+    if (isTakeaway) {
+      final code = takeawayCode?.trim() ?? '';
+      return code.isNotEmpty ? 'Mang về ($code)' : 'Mang về';
+    }
+    return tableName;
   }
 
   CartState copyWith({
@@ -168,6 +201,14 @@ class CartState {
     String? activeTableId,
     bool clearActiveTableId = false,
     int? guestCount,
+    String? orderType,
+    String? takeawayCode,
+    bool clearTakeawayCode = false,
+    String? recipientName,
+    String? recipientPhone,
+    String? packagingNote,
+    String? activeTakeawayOrderId,
+    bool clearActiveTakeawayOrderId = false,
   }) =>
       CartState(
         items: items ?? this.items,
@@ -179,12 +220,27 @@ class CartState {
             ? null
             : (activeTableId ?? this.activeTableId),
         guestCount: guestCount ?? this.guestCount,
+        orderType: orderType ?? this.orderType,
+        takeawayCode: clearTakeawayCode
+            ? null
+            : (takeawayCode ?? this.takeawayCode),
+        recipientName: recipientName ?? this.recipientName,
+        recipientPhone: recipientPhone ?? this.recipientPhone,
+        packagingNote: packagingNote ?? this.packagingNote,
+        activeTakeawayOrderId: clearActiveTakeawayOrderId
+            ? null
+            : (activeTakeawayOrderId ?? this.activeTakeawayOrderId),
       );
 }
 
 class PosCartNotifier extends StateNotifier<CartState> {
   PosCartNotifier() : super(const CartState());
   static const _uuid = Uuid();
+
+  static String generateTakeawayCode() {
+    final ms = DateTime.now().millisecondsSinceEpoch.toString();
+    return 'MV-${ms.substring(ms.length - 4)}';
+  }
 
   void addProduct(
     Product product, {
@@ -223,6 +279,18 @@ class PosCartNotifier extends StateNotifier<CartState> {
       );
     }
     state = state.copyWith(items: list);
+  }
+
+  /// Giảm 1 phần trực tiếp trên thẻ món (nút `-` ngay trên lưới POS).
+  void decrementProduct(String productId) {
+    final idx = state.items.lastIndexWhere((e) => e.product.id == productId);
+    if (idx < 0) return;
+    final target = state.items[idx];
+    if (target.qty <= 1) {
+      removeItem(target.lineId);
+    } else {
+      updateQty(target.lineId, target.qty - 1);
+    }
   }
 
   void updateItemCustomization({
@@ -266,11 +334,116 @@ class PosCartNotifier extends StateNotifier<CartState> {
       state = state.copyWith(customer: c, clearCustomer: c == null);
   void setNote(String n) => state = state.copyWith(note: n);
 
+  void setOrderType(String type) {
+    final normalized = type.toUpperCase() == 'TAKEAWAY' ? 'TAKEAWAY' : 'DINE_IN';
+    if (normalized == 'TAKEAWAY') {
+      state = state.copyWith(
+        orderType: 'TAKEAWAY',
+        tableName: 'Mang về',
+        clearActiveTableId: true,
+        takeawayCode: (state.takeawayCode != null &&
+                state.takeawayCode!.trim().isNotEmpty)
+            ? state.takeawayCode
+            : generateTakeawayCode(),
+      );
+    } else {
+      final nextTable = state.tableName == 'Mang về' ? 'Bàn 01' : state.tableName;
+      state = state.copyWith(
+        orderType: 'DINE_IN',
+        tableName: nextTable,
+        clearActiveTakeawayOrderId: true,
+      );
+    }
+  }
+
+  void setTakeawayInfo({
+    String? takeawayCode,
+    String? recipientName,
+    String? recipientPhone,
+    String? packagingNote,
+  }) {
+    state = state.copyWith(
+      takeawayCode: takeawayCode,
+      recipientName: recipientName,
+      recipientPhone: recipientPhone,
+      packagingNote: packagingNote,
+    );
+  }
+
+  void togglePackagingTag(String tag) {
+    final parts = state.packagingNote
+        .split('•')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (parts.contains(tag)) {
+      parts.remove(tag);
+    } else {
+      parts.add(tag);
+    }
+    state = state.copyWith(packagingNote: parts.join(' • '));
+  }
+
+  /// Khởi tạo nhanh một đơn Mang về mới (dùng từ nút "+ Đặt Mang về").
+  void startNewTakeaway() {
+    state = CartState(
+      orderType: 'TAKEAWAY',
+      tableName: 'Mang về',
+      takeawayCode: generateTakeawayCode(),
+    );
+  }
+
+  /// Nạp đơn Mang về đang chờ lên POS để thêm món hoặc thanh toán.
+  void loadFromTakeawayOrder(Order order) {
+    final cartItems = order.items
+        .map(
+          (it) => CartItem(
+            lineId: _uuid.v4(),
+            product: Product(
+              id: it.productId.isEmpty ? 'custom-${_uuid.v4()}' : it.productId,
+              name: it.productName,
+              unit: it.unit,
+              price: it.price,
+              trackStock: false,
+              isTimed: it.isTimed,
+              roundingMinutes: it.roundingMinutes,
+            ),
+            qty: it.qty,
+            discount: it.discount,
+            modifiers: it.modifiers,
+            note: it.itemNote ?? '',
+            isTimed: it.isTimed,
+            timedMinutes: it.timedMinutes > 0 ? it.timedMinutes : 60,
+            roundingMinutes: it.roundingMinutes,
+          ),
+        )
+        .toList();
+    state = CartState(
+      items: cartItems,
+      discount: order.discount,
+      note: order.note ?? '',
+      tableName: 'Mang về',
+      orderType: 'TAKEAWAY',
+      takeawayCode: order.takeawayCode ?? generateTakeawayCode(),
+      recipientName: order.recipientName ?? '',
+      recipientPhone: order.recipientPhone ?? '',
+      packagingNote: order.packagingNote ?? '',
+      activeTakeawayOrderId: order.id,
+    );
+  }
+
   void setTable(String name, {String? tableId}) {
+    final isTa = searchKey(name).contains('mang ve');
     state = state.copyWith(
       tableName: name,
-      activeTableId: tableId,
-      clearActiveTableId: tableId == null,
+      activeTableId: isTa ? null : tableId,
+      clearActiveTableId: isTa || tableId == null,
+      orderType: isTa ? 'TAKEAWAY' : 'DINE_IN',
+      takeawayCode: isTa
+          ? ((state.takeawayCode != null && state.takeawayCode!.isNotEmpty)
+              ? state.takeawayCode
+              : generateTakeawayCode())
+          : state.takeawayCode,
     );
   }
 
@@ -304,6 +477,7 @@ class PosCartNotifier extends StateNotifier<CartState> {
       tableName: table.name,
       activeTableId: table.id,
       guestCount: table.guestCount > 0 ? table.guestCount : 2,
+      orderType: 'DINE_IN',
     );
   }
 
@@ -312,6 +486,189 @@ class PosCartNotifier extends StateNotifier<CartState> {
 
 final posCartProvider = StateNotifierProvider<PosCartNotifier, CartState>(
   (_) => PosCartNotifier(),
+);
+
+// ---------------- Danh sách đơn Mang về đang hoạt động (SQLite + Online) ----------------
+class TakeawayOrdersState {
+  final bool loading;
+  final List<Order> orders;
+
+  const TakeawayOrdersState({
+    this.loading = false,
+    this.orders = const [],
+  });
+
+  int get totalPendingRevenue =>
+      orders.fold<int>(0, (sum, o) => sum + o.total);
+
+  TakeawayOrdersState copyWith({
+    bool? loading,
+    List<Order>? orders,
+  }) =>
+      TakeawayOrdersState(
+        loading: loading ?? this.loading,
+        orders: orders ?? this.orders,
+      );
+}
+
+class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
+  TakeawayOrdersNotifier(this._ref) : super(const TakeawayOrdersState()) {
+    load();
+  }
+
+  final Ref _ref;
+  static const _uuid = Uuid();
+
+  Future<void> load() async {
+    state = state.copyWith(loading: true);
+    final db = _ref.read(localDbProvider);
+    final localList = await db.getTakeawayOrders();
+
+    final merged = <String, Order>{
+      for (final o in localList) o.id: o,
+    };
+
+    if (!_ref.read(settingsProvider).standaloneMode) {
+      try {
+        final res = await _ref.read(apiClientProvider).get('/orders', query: {
+          'status': 'PENDING_PAYMENT',
+          'page': 1,
+          'limit': 50,
+        });
+        final remote = unwrapList(res.data)
+            .map((e) => Order.fromJson(asMap(e)))
+            .where((o) => o.isTakeaway && o.status == 'PENDING_PAYMENT')
+            .toList();
+        for (final r in remote) {
+          merged[r.id] = r;
+        }
+      } catch (_) {}
+    }
+
+    final list = merged.values.toList()
+      ..sort((a, b) => (b.createdAt ?? '').compareTo(a.createdAt ?? ''));
+    state = TakeawayOrdersState(loading: false, orders: list);
+  }
+
+  /// Lưu đơn Mang về (Gửi bếp) — lưu chắc chắn xuống SQLite & đồng bộ online khi có mạng.
+  Future<Order> saveTakeawayOrder({
+    required CartState cart,
+    required String orderNote,
+  }) async {
+    final nowIso = DateTime.now().toIso8601String();
+    final suffix = DateTime.now().millisecondsSinceEpoch.toString();
+    final takeawayCode = (cart.takeawayCode != null &&
+            cart.takeawayCode!.trim().isNotEmpty)
+        ? cart.takeawayCode!.trim()
+        : PosCartNotifier.generateTakeawayCode();
+    final existingId = cart.activeTakeawayOrderId;
+    final id = existingId ?? 'ta-${_uuid.v4()}';
+    final code = 'QT${suffix.substring(suffix.length - 6)}';
+    final storeId = _ref.read(selectedStoreIdProvider);
+    final orderItems = cart.items.map((e) => e.toOrderItem()).toList();
+
+    var order = Order(
+      id: id,
+      code: code,
+      storeId: storeId,
+      customerId: cart.customer?.id,
+      customerName: cart.customer?.name,
+      status: 'PENDING_PAYMENT',
+      orderType: 'TAKEAWAY',
+      takeawayCode: takeawayCode,
+      recipientName: cart.recipientName.trim().isEmpty
+          ? null
+          : cart.recipientName.trim(),
+      recipientPhone: cart.recipientPhone.trim().isEmpty
+          ? null
+          : cart.recipientPhone.trim(),
+      packagingNote: cart.packagingNote.trim().isEmpty
+          ? null
+          : cart.packagingNote.trim(),
+      subtotal: cart.subtotal,
+      discount: cart.discount,
+      total: cart.total,
+      paid: 0,
+      debt: cart.total,
+      clientId: id,
+      tableName: 'Mang về ($takeawayCode)',
+      note: orderNote.trim().isEmpty ? null : orderNote.trim(),
+      createdAt: nowIso,
+      isOfflinePending: true,
+      items: orderItems,
+    );
+
+    if (!_ref.read(settingsProvider).standaloneMode && existingId == null) {
+      try {
+        final payload = {
+          'clientId': id,
+          if (storeId != null) 'storeId': storeId,
+          if (cart.customer != null) 'customerId': cart.customer!.id,
+          'orderType': 'TAKEAWAY',
+          'takeawayCode': takeawayCode,
+          if (order.recipientName != null) 'recipientName': order.recipientName,
+          if (order.recipientPhone != null)
+            'recipientPhone': order.recipientPhone,
+          if (order.packagingNote != null) 'packagingNote': order.packagingNote,
+          'tableName': order.tableName,
+          'status': 'PENDING_PAYMENT',
+          'discount': cart.discount,
+          'note': orderNote.trim(),
+          'items': orderItems.map((e) => e.toJson()).toList(),
+        };
+        final res = await _ref.read(apiClientProvider).post('/orders', payload);
+        final remote = Order.fromJson(asMap(res.data));
+        if (remote.id.isNotEmpty) {
+          order = remote.copyWith(
+            orderType: 'TAKEAWAY',
+            takeawayCode: remote.takeawayCode ?? takeawayCode,
+            recipientName: remote.recipientName ?? order.recipientName,
+            recipientPhone: remote.recipientPhone ?? order.recipientPhone,
+            packagingNote: remote.packagingNote ?? order.packagingNote,
+            items: remote.items.isNotEmpty ? remote.items : orderItems,
+          );
+        }
+      } catch (_) {}
+    }
+
+    await _ref.read(localDbProvider).upsertTakeawayOrder(order);
+    final next = [
+      order,
+      ...state.orders.where((o) => o.id != order.id && o.id != existingId),
+    ];
+    state = state.copyWith(orders: next);
+
+    final staffName = _ref.read(authProvider).user?.name ?? 'Nhân viên';
+    final recipientLabel = (order.recipientName ?? '').isNotEmpty
+        ? ' • ${order.recipientName}'
+        : '';
+    await _ref.read(notificationProvider.notifier).notify(
+          'Đơn Mang về $takeawayCode',
+          '$staffName gửi bếp ${order.totalItemCount} món$recipientLabel • ${fmtMoney(order.total)}',
+          type: 'order',
+        );
+    await SystemNotificationService.instance.showOrderAlert(
+      orderCode: takeawayCode,
+      total: order.total,
+      tableName: 'Đơn Mang về$recipientLabel',
+      staffName: staffName,
+    );
+    await _ref.read(liveMoneyProvider.notifier).refresh();
+    return order;
+  }
+
+  Future<void> removeTakeawayOrder(String id) async {
+    await _ref.read(localDbProvider).deleteTakeawayOrder(id);
+    state = state.copyWith(
+      orders: state.orders.where((o) => o.id != id).toList(),
+    );
+    await _ref.read(liveMoneyProvider.notifier).refresh();
+  }
+}
+
+final takeawayOrdersProvider =
+    StateNotifierProvider<TakeawayOrdersNotifier, TakeawayOrdersState>(
+  (ref) => TakeawayOrdersNotifier(ref),
 );
 
 // ---------------- Danh sách sản phẩm (Online + Offline cache) ----------------

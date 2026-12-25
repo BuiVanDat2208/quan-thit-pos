@@ -6,7 +6,9 @@ import '../core/settings.dart';
 import '../core/system_notification_service.dart';
 import '../core/utils.dart';
 import '../providers/app_providers.dart';
+import '../providers/live_money_provider.dart';
 import '../providers/notification_provider.dart';
+import '../providers/pos_provider.dart';
 import '../providers/tables_provider.dart';
 import '../widgets/notification_sheet.dart';
 import '../widgets/update_dialog.dart';
@@ -52,12 +54,102 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   StreamSubscription<Map<String, dynamic>>? _paymentSub;
   StreamSubscription<Map<String, dynamic>>? _orderCreatedSub;
   StreamSubscription<Map<String, dynamic>>? _tableCreatedSub;
+  StreamSubscription<Map<String, dynamic>>? _moneySyncSub;
+  StreamSubscription<Map<String, dynamic>>? _notificationPushSub;
+  StreamSubscription<bool>? _socketConnSub;
+  final Set<String> _seenPushIds = <String>{};
 
   @override
   void initState() {
     super.initState();
     Future<void>.delayed(const Duration(seconds: 3), _checkAutoUpdateOnce);
+    Future.microtask(() {
+      ref.read(liveMoneyProvider.notifier).refresh();
+      ref.read(takeawayOrdersProvider.notifier).load();
+    });
     final socket = ref.read(socketServiceProvider);
+    _socketConnSub = socket.onConnectionChanged.listen((connected) {
+      if (connected) {
+        ref.read(liveMoneyProvider.notifier).refresh();
+        ref.read(takeawayOrdersProvider.notifier).load();
+      }
+    });
+
+    _moneySyncSub = socket.moneySyncStream.listen((payload) {
+      ref.read(liveMoneyProvider.notifier).applyRealtimePayload(payload);
+    });
+
+    _notificationPushSub = socket.notificationPushStream.listen((payload) async {
+      final pushId = asStr(payload['id'])?.trim() ?? '';
+      if (pushId.isNotEmpty) {
+        if (_seenPushIds.contains(pushId)) return;
+        _seenPushIds.add(pushId);
+        if (_seenPushIds.length > 100) {
+          _seenPushIds.remove(_seenPushIds.first);
+        }
+      }
+
+      final type = (asStr(payload['type']) ?? 'info').toLowerCase();
+      final title = asStr(payload['title'])?.trim().isNotEmpty == true
+          ? asStr(payload['title'])!.trim()
+          : 'Thông báo Quan Thit';
+      final message = asStr(payload['message']) ??
+          asStr(payload['body']) ??
+          'Có cập nhật mới từ cửa hàng';
+      final amount = asInt(payload['amount']);
+      final orderCode = asStr(payload['orderCode']) ?? asStr(payload['code']) ?? '';
+      final tableName = asStr(payload['tableName']);
+      final speechText = asStr(payload['speechText'])?.trim() ?? '';
+      final settings = ref.read(settingsProvider);
+
+      await ref.read(notificationProvider.notifier).notify(
+            title,
+            message,
+            type: type,
+            id: pushId.isEmpty ? null : pushId,
+          );
+
+      if (type == 'payment' && amount > 0) {
+        await SystemNotificationService.instance.showPaymentAlert(
+          amount: amount,
+          orderCode: orderCode,
+          tableName: tableName,
+          method: asStr(payload['method']) ?? asStr(payload['bankName']),
+          accountNo: asStr(payload['bankAccountNo']),
+        );
+      } else {
+        await SystemNotificationService.instance.showNotification(
+          title: title,
+          body: message,
+        );
+      }
+
+      if (settings.speakerEnabled) {
+        if (speechText.isNotEmpty) {
+          await ref.read(ttsServiceProvider).speak(speechText);
+        } else if (type == 'payment' && amount > 0) {
+          await ref.read(ttsServiceProvider).speakAmount(amount);
+        }
+      }
+
+      if (type == 'order' || type == 'payment') {
+        unawaited(ref.read(liveMoneyProvider.notifier).refresh());
+        unawaited(ref.read(takeawayOrdersProvider.notifier).load());
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: type == 'payment'
+                ? Colors.green.shade700
+                : Theme.of(context).colorScheme.primary,
+            duration: const Duration(seconds: 4),
+            content: Text('$title — $message'),
+          ),
+        );
+      }
+    });
+
     _paymentSub = socket.onPaymentReceived.listen((payload) async {
       final settings = ref.read(settingsProvider);
       final speakerOn = settings.speakerEnabled;
@@ -81,6 +173,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         method: bankName,
         accountNo: accountNo,
       );
+      unawaited(ref.read(liveMoneyProvider.notifier).refresh());
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -126,6 +219,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             : '$staffName vừa tạo đơn $tableName';
         await ref.read(ttsServiceProvider).speak(speech);
       }
+
+      unawaited(ref.read(liveMoneyProvider.notifier).refresh());
+      unawaited(ref.read(takeawayOrdersProvider.notifier).load());
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -199,6 +295,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     _paymentSub?.cancel();
     _orderCreatedSub?.cancel();
     _tableCreatedSub?.cancel();
+    _moneySyncSub?.cancel();
+    _notificationPushSub?.cancel();
+    _socketConnSub?.cancel();
     super.dispose();
   }
 
@@ -288,43 +387,73 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        titleSpacing: 4,
+        title: Row(
           children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: Text(
-                    navItems[safeIndex].title,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                _buildRoleBadge(context, isManagerOrOwner, roleBadgeText),
-              ],
-            ),
-            if (currentStore != null)
-              GestureDetector(
-                onTap: auth.stores.length > 1
-                    ? () => _showStoreSwitcher(context)
-                    : null,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      currentStore.name,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    if (auth.stores.length > 1)
-                      const Icon(Icons.arrow_drop_down, size: 16),
-                  ],
+            Container(
+              width: 34,
+              height: 34,
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(
+                  color: Theme.of(context).colorScheme.primary.withOpacity(0.25),
                 ),
               ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(7),
+                child: Image.asset(
+                  'assets/images/logo.jpg',
+                  fit: BoxFit.contain,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          navItems[safeIndex].title,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      _buildRoleBadge(context, isManagerOrOwner, roleBadgeText),
+                    ],
+                  ),
+                  if (currentStore != null)
+                    GestureDetector(
+                      onTap: auth.stores.length > 1
+                          ? () => _showStoreSwitcher(context)
+                          : null,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              currentStore.name,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                          if (auth.stores.length > 1)
+                            const Icon(Icons.arrow_drop_down, size: 16),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
           ],
         ),
         actions: [
@@ -396,9 +525,11 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             UserAccountsDrawerHeader(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
                   colors: [
                     Theme.of(context).colorScheme.primary,
-                    Colors.deepOrange.shade500,
+                    const Color(0xFF8E1418),
                   ],
                 ),
               ),
@@ -416,16 +547,28 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                 ],
               ),
               accountEmail: Text(
-                'Quan Thit • ${user?.email ?? ''}',
+                'QUÁN THỊT — SINCE 2020 • ${user?.email ?? ''}',
+                overflow: TextOverflow.ellipsis,
               ),
-              currentAccountPicture: CircleAvatar(
-                backgroundColor: Colors.white,
-                child: Icon(
-                  isManagerOrOwner
-                      ? Icons.local_fire_department_rounded
-                      : Icons.badge_rounded,
-                  size: 32,
-                  color: Theme.of(context).colorScheme.primary,
+              currentAccountPicture: Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.18),
+                      blurRadius: 8,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.asset(
+                    'assets/images/logo.jpg',
+                    fit: BoxFit.contain,
+                  ),
                 ),
               ),
             ),

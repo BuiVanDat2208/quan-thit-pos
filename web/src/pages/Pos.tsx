@@ -39,6 +39,7 @@ interface Product {
   modifiers?: ProductModifier[];
   isTimed?: boolean;
   roundMinutes?: number;
+  isCustom?: boolean;
 }
 
 interface Customer {
@@ -81,6 +82,67 @@ interface CartItem {
 }
 
 type PayMethod = 'CASH' | 'VIETQR' | 'CARD' | 'DEBT';
+type OrderMode = 'DINE_IN' | 'TAKEAWAY';
+
+const POPULAR_CAT_ID = '__POPULAR__';
+const QUICK_PRICES = [
+  { label: '10k', value: 10000 },
+  { label: '20k', value: 20000 },
+  { label: '50k', value: 50000 },
+  { label: '100k', value: 100000 },
+  { label: '150k', value: 150000 },
+  { label: '200k', value: 200000 },
+];
+const PACKAGING_CHIPS = ['Đóng hộp riêng', 'Nhiều rau', 'Ít cay', 'Kèm đũa thìa'];
+const FALLBACK_POPULAR_IDS = ['prod-1', 'prod-2', 'prod-4', 'prod-5', 'prod-6', 'prod-8', 'prod-10', 'prod-12'];
+
+/** Accent-insensitive Vietnamese text normalizer */
+function normalizeVi(input: string): string {
+  return (input || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Ultra-fast accent-insensitive & Vietnamese initials search.
+ * Examples:
+ *  - "bc" -> matches "Ba chỉ bò Mỹ nướng tảng" (initials "bcbmnt")
+ *  - "lau" -> matches "Lẩu Thái Tomyum..."
+ *  - "crdb" -> matches "Cơm rang dưa bò cháy cạnh"
+ */
+function matchProductScore(p: Product, rawQuery: string): number {
+  const qNorm = normalizeVi(rawQuery);
+  if (!qNorm) return 1;
+
+  const nameNorm = normalizeVi(p.name);
+  const skuNorm = normalizeVi(p.sku || '');
+  const barcodeNorm = normalizeVi(p.barcode || '');
+
+  if (barcodeNorm && barcodeNorm === qNorm) return 100;
+  if (skuNorm && skuNorm === qNorm) return 95;
+  if (nameNorm.startsWith(qNorm)) return 90;
+  if (nameNorm.includes(qNorm)) return 80;
+  if (skuNorm.includes(qNorm) || barcodeNorm.includes(qNorm)) return 75;
+
+  const words = nameNorm.split(/\s+/).filter(Boolean);
+  const initials = words.map((w) => w[0]).join('');
+  const compactQ = qNorm.replace(/\s+/g, '');
+
+  if (initials.startsWith(compactQ)) return 85;
+  if (initials.includes(compactQ)) return 70;
+
+  // Multi-token prefix match (e.g. "ba chi", "lau thai")
+  const tokens = qNorm.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1 && tokens.every((t) => words.some((w) => w.startsWith(t) || w.includes(t)))) {
+    return 72;
+  }
+
+  return 0;
+}
 
 function itemUnitPrice(it: CartItem): number {
   const modExtra = (it.modifiers || []).reduce((s, m) => s + Number(m.price || 0), 0);
@@ -122,6 +184,14 @@ export default function Pos() {
   const { storeId, user, standaloneMode } = useAuth();
   const { autoPrint } = useSettings();
   const searchRef = useRef<HTMLInputElement>(null);
+  const quickNameRef = useRef<HTMLInputElement>(null);
+
+  const initialMode: OrderMode =
+    searchParams.get('mode') === 'takeaway'
+      ? 'TAKEAWAY'
+      : searchParams.get('tableId')
+        ? 'DINE_IN'
+        : 'DINE_IN';
 
   const [q, setQ] = useState('');
   const [catId, setCatId] = useState('');
@@ -129,8 +199,24 @@ export default function Pos() {
   const [customerId, setCustomerId] = useState('');
   const [promoId, setPromoId] = useState('');
   const [manualDiscount, setManualDiscount] = useState(0);
+  const [orderMode, setOrderMode] = useState<OrderMode>(initialMode);
   const [selectedTableId, setSelectedTableId] = useState<string>(searchParams.get('tableId') || '');
+  const [activeTakeawayOrderId, setActiveTakeawayOrderId] = useState<string>(
+    searchParams.get('mode') === 'takeaway' ? searchParams.get('orderId') || '' : '',
+  );
   const [note, setNote] = useState('');
+
+  // Takeaway dedicated fields
+  const [recipientName, setRecipientName] = useState('');
+  const [recipientPhone, setRecipientPhone] = useState('');
+  const [pickupNote, setPickupNote] = useState('');
+  const [packagingNote, setPackagingNote] = useState('');
+
+  // Quick Custom Item Entry bar state
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickName, setQuickName] = useState('');
+  const [quickPrice, setQuickPrice] = useState<string>('50000');
+  const [quickQty, setQuickQty] = useState<number>(1);
 
   // Modifier / Kitchen Note Modal state
   const [modModal, setModModal] = useState<{
@@ -165,24 +251,70 @@ export default function Pos() {
 
   useEffect(() => {
     const tId = searchParams.get('tableId');
-    if (tId) setSelectedTableId(tId);
+    const modeParam = searchParams.get('mode');
+    const oId = searchParams.get('orderId');
+    if (modeParam === 'takeaway') {
+      setOrderMode('TAKEAWAY');
+      setSelectedTableId('');
+      if (oId) setActiveTakeawayOrderId(oId);
+    } else if (tId) {
+      setOrderMode('DINE_IN');
+      setSelectedTableId(tId);
+      setActiveTakeawayOrderId('');
+    }
     if (searchParams.get('scan') === '1') {
       searchRef.current?.focus();
     }
   }, [searchParams]);
+
+  useEffect(() => {
+    if (quickOpen) {
+      window.setTimeout(() => quickNameRef.current?.focus(), 40);
+    }
+  }, [quickOpen]);
 
   const { data: tablesData } = useQuery({
     queryKey: ['tables', storeId],
     queryFn: async () => listOf<EnrichedTable>((await api.get('/tables')).data),
   });
 
+  const { data: takeawayOrdersData } = useQuery({
+    queryKey: ['takeaway-orders', storeId],
+    queryFn: async () => listOf<LocalOrder>((await api.get('/orders/takeaway')).data),
+  });
+
   const tables = tablesData || [];
   const selectedTable = useMemo(
-    () => tables.find((t) => t.id === selectedTableId) || null,
-    [tables, selectedTableId],
+    () => (orderMode === 'DINE_IN' ? tables.find((t) => t.id === selectedTableId) || null : null),
+    [tables, selectedTableId, orderMode],
   );
-  const existingTableOrder = selectedTable?.activeOrder || null;
-  const tableName = selectedTable?.name || 'Mang về';
+  const existingTakeawayOrder = useMemo(
+    () =>
+      orderMode === 'TAKEAWAY' && activeTakeawayOrderId
+        ? (takeawayOrdersData || []).find((o) => o.id === activeTakeawayOrderId) || null
+        : null,
+    [orderMode, activeTakeawayOrderId, takeawayOrdersData],
+  );
+
+  // Populate takeaway inputs if opening an existing takeaway order to add items
+  useEffect(() => {
+    if (existingTakeawayOrder) {
+      if (existingTakeawayOrder.recipientName) setRecipientName(existingTakeawayOrder.recipientName);
+      if (existingTakeawayOrder.recipientPhone) setRecipientPhone(existingTakeawayOrder.recipientPhone);
+      if (existingTakeawayOrder.pickupNote) setPickupNote(existingTakeawayOrder.pickupNote);
+      if (existingTakeawayOrder.packagingNote) setPackagingNote(existingTakeawayOrder.packagingNote);
+    }
+  }, [existingTakeawayOrder?.id]);
+
+  const existingActiveOrder: LocalOrder | null =
+    orderMode === 'TAKEAWAY' ? existingTakeawayOrder : selectedTable?.activeOrder || null;
+
+  const tableName =
+    orderMode === 'TAKEAWAY'
+      ? existingTakeawayOrder?.takeawayCode
+        ? `Mang về #${existingTakeawayOrder.takeawayCode}`
+        : 'Mang về'
+      : selectedTable?.name || 'Tại bàn';
 
   const { data: categories } = useQuery({
     queryKey: ['pos-categories'],
@@ -206,6 +338,17 @@ export default function Pos() {
         return list;
       } catch {
         return (await cacheGet<Product[]>('pos-products')) || [];
+      }
+    },
+  });
+
+  const { data: topProductsData } = useQuery({
+    queryKey: ['pos-top-products', storeId],
+    queryFn: async () => {
+      try {
+        return listOf<{ productId: string; qty: number }>((await api.get('/reports/top-products', { params: { limit: 12 } })).data);
+      } catch {
+        return [];
       }
     },
   });
@@ -241,19 +384,47 @@ export default function Pos() {
     },
   });
 
+  const popularIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    (topProductsData || []).forEach((t) => {
+      if (t.productId) ids.add(t.productId);
+    });
+    if (ids.size < 6) {
+      FALLBACK_POPULAR_IDS.forEach((id) => ids.add(id));
+    }
+    return ids;
+  }, [topProductsData]);
+
+  // Fast lookup of total qty per productId in current cart
+  const cartQtyByProductId = useMemo(() => {
+    const map = new Map<string, number>();
+    cart.forEach((item) => {
+      const cur = map.get(item.product.id) || 0;
+      map.set(item.product.id, cur + (item.isTimed ? 1 : item.qty));
+    });
+    return map;
+  }, [cart]);
+
   const filteredProducts = useMemo(() => {
     const list = products || [];
-    const term = q.trim().toLowerCase();
-    return list.filter((p) => {
-      if (catId && p.categoryId !== catId) return false;
-      if (!term) return true;
-      return (
-        p.name.toLowerCase().includes(term) ||
-        (p.sku && p.sku.toLowerCase().includes(term)) ||
-        (p.barcode && p.barcode.toLowerCase().includes(term))
-      );
-    });
-  }, [products, catId, q]);
+    const term = q.trim();
+
+    let scoped = list;
+    if (catId === POPULAR_CAT_ID) {
+      const pop = list.filter((p) => popularIdSet.has(p.id));
+      scoped = pop.length ? pop : list.slice(0, 8);
+    } else if (catId) {
+      scoped = list.filter((p) => p.categoryId === catId);
+    }
+
+    if (!term) return scoped;
+
+    return scoped
+      .map((p) => ({ p, score: matchProductScore(p, term) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.p);
+  }, [products, catId, q, popularIdSet]);
 
   const addSimpleToCart = (p: Product, extra?: Partial<CartItem>) => {
     const mods = extra?.modifiers || [];
@@ -284,27 +455,59 @@ export default function Pos() {
     });
   };
 
-  const handleProductClick = (p: Product) => {
+  /** Decrement 1 from the plain (or most recent) cart entry for a product */
+  const decrementProductInCart = (productId: string) => {
+    setCart((prev) => {
+      // Prefer simple un-modified entry first, otherwise last matching entry
+      let targetIdx = -1;
+      for (let i = prev.length - 1; i >= 0; i--) {
+        if (prev[i].product.id === productId) {
+          targetIdx = i;
+          if (!prev[i].modifiers.length && !prev[i].note) break;
+        }
+      }
+      if (targetIdx < 0) return prev;
+      const target = prev[targetIdx];
+      if (target.isTimed || target.qty <= 1) {
+        return prev.filter((_, idx) => idx !== targetIdx);
+      }
+      return prev.map((item, idx) => (idx === targetIdx ? { ...item, qty: item.qty - 1 } : item));
+    });
+  };
+
+  /** 1-tap instant add (zero popup blocking!) */
+  const handleCardQuickAdd = (p: Product) => {
+    if (p.isTimed) {
+      addSimpleToCart(p, {
+        qty: 1,
+        timerRunning: true,
+        startedAt: new Date().toISOString(),
+        durationMinutes: 60,
+        roundMinutes: p.roundMinutes || 15,
+      });
+      return;
+    }
+    addSimpleToCart(p);
+  };
+
+  /** Open Topping/Note/Timed customization modal from the small ⚙️ button */
+  const handleCardCustomize = (p: Product) => {
     if (p.isTimed) {
       setTimedModal({
         product: p,
         timerRunning: true,
         durationMinutes: 60,
-        roundMinutes: (p.roundMinutes === 30 || p.roundMinutes === 60 ? p.roundMinutes : 15),
+        roundMinutes: p.roundMinutes === 30 || p.roundMinutes === 60 ? p.roundMinutes : 15,
         note: '',
       });
       return;
     }
-    if (p.modifiers && p.modifiers.length > 0) {
-      setModModal({
-        product: p,
-        selected: [],
-        note: '',
-        qty: 1,
-      });
-      return;
-    }
-    addSimpleToCart(p);
+    setModModal({
+      product: p,
+      selected: [],
+      note: '',
+      qty: 1,
+    });
   };
 
   const openEditCartItem = (it: CartItem) => {
@@ -314,7 +517,7 @@ export default function Pos() {
         editKey: it.key,
         timerRunning: Boolean(it.timerRunning),
         durationMinutes: it.durationMinutes || Math.round(it.qty * 60),
-        roundMinutes: (it.roundMinutes === 30 || it.roundMinutes === 60 ? it.roundMinutes : 15),
+        roundMinutes: it.roundMinutes === 30 || it.roundMinutes === 60 ? it.roundMinutes : 15,
         note: it.note || '',
       });
       return;
@@ -381,36 +584,89 @@ export default function Pos() {
     setTimedModal(null);
   };
 
-  const handleBarcodeSubmit = async (e: FormEvent) => {
+  /** Pressing Enter in search bar adds top match immediately & clears search */
+  const handleSearchSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const code = q.trim();
     if (!code) return;
-    const local = (products || []).find(
+
+    // 1) Exact barcode / SKU match across full menu
+    const exact = (products || []).find(
       (p) => p.barcode === code || p.sku?.toLowerCase() === code.toLowerCase(),
     );
-    if (local) {
-      addSimpleToCart(local);
-      toast.success(`Đã thêm: ${local.name}`);
+    if (exact) {
+      handleCardQuickAdd(exact);
+      toast.success(`+1 ${exact.name}`, { skipNotif: true });
       setQ('');
       return;
     }
+
+    // 2) Instant top match from accent-insensitive / initials filtered list!
+    if (filteredProducts.length > 0) {
+      const top = filteredProducts[0];
+      handleCardQuickAdd(top);
+      toast.success(`+1 ${top.name}`, { skipNotif: true });
+      setQ('');
+      return;
+    }
+
+    // 3) Fallback remote barcode lookup
     try {
       const { data } = await api.get(`/products/barcode/${encodeURIComponent(code)}`);
       if (data?.id) {
-        addSimpleToCart(data as Product);
-        toast.success(`Đã thêm: ${(data as Product).name}`);
+        handleCardQuickAdd(data as Product);
+        toast.success(`+1 ${(data as Product).name}`, { skipNotif: true });
         setQ('');
         return;
       }
     } catch {
-      /* fallback below */
+      /* ignore */
     }
-    if (filteredProducts.length === 1) {
-      handleProductClick(filteredProducts[0]);
-      setQ('');
-    } else {
-      toast.info(`Không tìm thấy mã "${code}"`);
+    toast.info(`Không tìm thấy món "${code}" — dùng ⚡ Nhập món nhanh để thêm ngay!`, { skipNotif: true });
+  };
+
+  /** Quick Custom Item submit (Enter to add in 2 seconds!) */
+  const handleQuickItemSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const cleanName = quickName.trim();
+    const priceNum = Math.max(0, Math.round(Number(quickPrice || 0)));
+    const qtyNum = Math.max(1, Math.round(Number(quickQty || 1)));
+    if (!cleanName) {
+      toast.error('Nhập tên món nhanh', { skipNotif: true });
+      quickNameRef.current?.focus();
+      return;
     }
+    if (priceNum <= 0) {
+      toast.error('Nhập đơn giá lớn hơn 0', { skipNotif: true });
+      return;
+    }
+    const customProduct: Product = {
+      id: `custom-${uuid().slice(0, 8)}`,
+      name: cleanName,
+      price: priceNum,
+      unit: 'Phần',
+      trackStock: false,
+      isCustom: true,
+    };
+    addSimpleToCart(customProduct, { qty: qtyNum });
+    toast.success(`⚡ Đã thêm ${qtyNum}x ${cleanName} (${money(priceNum)})`, { skipNotif: true });
+    setQuickName('');
+    setQuickQty(1);
+    quickNameRef.current?.focus();
+  };
+
+  const togglePackagingChip = (chip: string) => {
+    setPackagingNote((prev) => {
+      const parts = prev
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const exists = parts.some((p) => p.toLowerCase() === chip.toLowerCase());
+      const next = exists
+        ? parts.filter((p) => p.toLowerCase() !== chip.toLowerCase())
+        : [...parts, chip];
+      return next.join(', ');
+    });
   };
 
   const subtotal = cart.reduce((s, i) => s + itemLineTotal(i), 0);
@@ -418,15 +674,27 @@ export default function Pos() {
   const promoDiscount = calcPromoDiscount(selectedPromo, subtotal, cart);
   const totalDiscount = Math.min(subtotal, promoDiscount + Math.max(0, Number(manualDiscount || 0)));
   const total = Math.max(0, subtotal - totalDiscount);
-  const grandTotalWithExisting = (existingTableOrder?.total || 0) + total;
+  const grandTotalWithExisting = (existingActiveOrder?.total || 0) + total;
 
   const selectedCustomer = (customers || []).find((c) => c.id === customerId);
 
-  const buildReceipt = (code: string, paid: number, payMethod: PayMethod, offline = false): ReceiptData => ({
+  const buildReceipt = (
+    code: string,
+    paid: number,
+    payMethod: PayMethod,
+    offline = false,
+    takeawayCodeOverride?: string,
+  ): ReceiptData => ({
     code,
     createdAt: new Date().toISOString(),
     cashier: user?.name || user?.email,
     tableName,
+    orderType: orderMode,
+    takeawayCode: orderMode === 'TAKEAWAY' ? takeawayCodeOverride || existingTakeawayOrder?.takeawayCode : undefined,
+    recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
+    recipientPhone: orderMode === 'TAKEAWAY' ? recipientPhone.trim() || undefined : undefined,
+    pickupNote: orderMode === 'TAKEAWAY' ? pickupNote.trim() || undefined : undefined,
+    packagingNote: orderMode === 'TAKEAWAY' ? packagingNote.trim() || undefined : undefined,
     customerName: selectedCustomer?.name,
     items: cart.map((i) => ({
       name: i.product.name,
@@ -438,26 +706,33 @@ export default function Pos() {
     })),
     subtotal,
     discount: totalDiscount,
-    total,
+    total: grandTotalWithExisting,
     paid,
-    change: payMethod === 'CASH' ? Math.max(0, paid - total) : 0,
-    debt: Math.max(0, total - paid),
+    change: payMethod === 'CASH' ? Math.max(0, paid - grandTotalWithExisting) : 0,
+    debt: Math.max(0, grandTotalWithExisting - paid),
     method: payMethod,
     offline,
   });
 
-  const resetCart = (keepTable = false) => {
+  const resetCart = (keepMode = true) => {
     setCart([]);
     setCustomerId('');
     setPromoId('');
     setManualDiscount(0);
-    if (!keepTable) {
+    setRecipientName('');
+    setRecipientPhone('');
+    setPickupNote('');
+    setPackagingNote('');
+    setActiveTakeawayOrderId('');
+    if (!keepMode) {
       setSelectedTableId('');
-      if (searchParams.has('tableId') || searchParams.has('orderId')) {
-        searchParams.delete('tableId');
-        searchParams.delete('orderId');
-        setSearchParams(searchParams, { replace: true });
-      }
+    } else if (orderMode === 'DINE_IN') {
+      setSelectedTableId('');
+    }
+    if (searchParams.has('tableId') || searchParams.has('orderId')) {
+      searchParams.delete('tableId');
+      searchParams.delete('orderId');
+      setSearchParams(searchParams, { replace: true });
     }
     setNote('');
     setPayOpen(false);
@@ -471,11 +746,12 @@ export default function Pos() {
     const onPay = (ev: Event) => {
       const p = (ev as CustomEvent<PaymentReceived>).detail;
       if (p.orderId === qrOrder.id || p.orderCode === qrOrder.code) {
-        const rec = buildReceipt(qrOrder.code, p.amount || grandTotalWithExisting, 'VIETQR');
+        const rec = buildReceipt(qrOrder.code, p.amount || grandTotalWithExisting, 'VIETQR', false, p.takeawayCode);
         setLastReceipt(rec);
         if (autoPrint) printReceipt(rec);
         toast.success(`Thanh toán VietQR thành công đơn ${qrOrder.code}!`);
         qc.invalidateQueries({ queryKey: ['orders'] });
+        qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
         qc.invalidateQueries({ queryKey: ['tables'] });
         qc.invalidateQueries({ queryKey: ['inventory'] });
         resetCart();
@@ -489,6 +765,7 @@ export default function Pos() {
   const mapCartItemsPayload = () =>
     cart.map((i) => ({
       productId: i.product.id,
+      name: i.product.name,
       qty: i.qty,
       price: Math.round(i.price),
       discount: Math.round(i.discount),
@@ -500,46 +777,58 @@ export default function Pos() {
       roundMinutes: i.roundMinutes,
     }));
 
-  // Save open order & send to kitchen (without paying yet)
+  const buildOrderPayload = (sendToKitchen: boolean) => ({
+    clientId: uuid(),
+    storeId,
+    orderType: orderMode,
+    customerId: customerId || undefined,
+    promotionId: promoId || undefined,
+    discount: totalDiscount,
+    tableId: orderMode === 'DINE_IN' ? selectedTable?.id || undefined : undefined,
+    tableName: orderMode === 'TAKEAWAY' ? 'Mang về' : selectedTable?.name || 'Tại bàn',
+    recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
+    recipientPhone: orderMode === 'TAKEAWAY' ? recipientPhone.trim() || undefined : undefined,
+    pickupNote: orderMode === 'TAKEAWAY' ? pickupNote.trim() || undefined : undefined,
+    packagingNote: orderMode === 'TAKEAWAY' ? packagingNote.trim() || undefined : undefined,
+    note: note || undefined,
+    sendToKitchen,
+    items: mapCartItemsPayload(),
+  });
+
+  // Save open order & send to kitchen (Works for BOTH Dine-in AND Takeaway "Lưu đơn Mang về (Chờ lấy)")
   const handleSaveAndSendKitchen = async () => {
     if (!cart.length) return toast.info('Giỏ hàng đang trống');
     setSubmitting(true);
     try {
       let orderId = '';
       let orderCode = '';
-      const wasExisting = Boolean(existingTableOrder);
-      const addedCount = cart.reduce((s, i) => s + i.qty, 0);
+      let takeawayCode = existingTakeawayOrder?.takeawayCode;
+      const wasExisting = Boolean(existingActiveOrder);
+      const addedCount = cart.reduce((s, i) => s + (i.isTimed ? 1 : i.qty), 0);
 
-      if (existingTableOrder) {
+      if (existingActiveOrder) {
         const updated = (
-          await api.post(`/orders/${existingTableOrder.id}/items`, {
+          await api.post(`/orders/${existingActiveOrder.id}/items`, {
             items: mapCartItemsPayload(),
             note: note || undefined,
+            recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
+            recipientPhone: orderMode === 'TAKEAWAY' ? recipientPhone.trim() || undefined : undefined,
+            pickupNote: orderMode === 'TAKEAWAY' ? pickupNote.trim() || undefined : undefined,
+            packagingNote: orderMode === 'TAKEAWAY' ? packagingNote.trim() || undefined : undefined,
             sendToKitchen: true,
           })
         ).data as LocalOrder;
         orderId = updated.id;
         orderCode = updated.code;
+        takeawayCode = updated.takeawayCode || takeawayCode;
       } else {
-        const created = (
-          await api.post('/orders', {
-            clientId: uuid(),
-            storeId,
-            customerId: customerId || undefined,
-            promotionId: promoId || undefined,
-            discount: totalDiscount,
-            tableId: selectedTable?.id || undefined,
-            tableName,
-            note: note || undefined,
-            sendToKitchen: true,
-            items: mapCartItemsPayload(),
-          })
-        ).data as LocalOrder;
+        const created = (await api.post('/orders', buildOrderPayload(true))).data as LocalOrder;
         orderId = created.id;
         orderCode = created.code;
+        takeawayCode = created.takeawayCode;
       }
 
-      if (!wasExisting && selectedTable) {
+      if (!wasExisting && orderMode === 'DINE_IN' && selectedTable) {
         alertTableEvent({
           kind: 'opened',
           tableId: selectedTable.id,
@@ -553,7 +842,10 @@ export default function Pos() {
         orderId,
         orderCode,
         total: grandTotalWithExisting,
-        tableName,
+        tableName: orderMode === 'TAKEAWAY' ? `Mang về #${takeawayCode || orderCode}` : tableName,
+        orderType: orderMode,
+        takeawayCode,
+        recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
         actorName: user?.name || user?.phone,
         itemCount: addedCount,
         isAddItems: wasExisting,
@@ -561,7 +853,13 @@ export default function Pos() {
 
       printKitchenTicket({
         code: orderCode,
-        tableName,
+        tableName: orderMode === 'TAKEAWAY' ? `Mang về #${takeawayCode || orderCode}` : tableName,
+        orderType: orderMode,
+        takeawayCode,
+        recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
+        recipientPhone: orderMode === 'TAKEAWAY' ? recipientPhone.trim() || undefined : undefined,
+        pickupNote: orderMode === 'TAKEAWAY' ? pickupNote.trim() || undefined : undefined,
+        packagingNote: orderMode === 'TAKEAWAY' ? packagingNote.trim() || undefined : undefined,
         createdAt: new Date().toISOString(),
         cashier: user?.name || user?.email,
         note: note || undefined,
@@ -573,12 +871,22 @@ export default function Pos() {
         })),
       });
 
-      toast.success(`🍳 Đã lưu & gửi bếp ${tableName} (#${orderCode})`, { skipNotif: true });
+      toast.success(
+        orderMode === 'TAKEAWAY'
+          ? `🛍️ Đã lưu đơn Mang về #${takeawayCode || orderCode} & in phiếu bếp!`
+          : `🍳 Đã lưu & gửi bếp ${tableName} (#${orderCode})`,
+        { skipNotif: true },
+      );
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
       qc.invalidateQueries({ queryKey: ['inventory'] });
       resetCart();
-      if (selectedTable) nav('/tables');
+      if (orderMode === 'TAKEAWAY') {
+        nav('/tables?tab=takeaway');
+      } else if (selectedTable) {
+        nav('/tables');
+      }
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
@@ -587,7 +895,7 @@ export default function Pos() {
   };
 
   const openPayModal = (m: PayMethod = 'CASH') => {
-    if (!cart.length && !existingTableOrder) return toast.info('Giỏ hàng đang trống');
+    if (!cart.length && !existingActiveOrder) return toast.info('Giỏ hàng đang trống');
     setMethod(m);
     setCashGiven(grandTotalWithExisting);
     setQrOrder(null);
@@ -615,7 +923,12 @@ export default function Pos() {
       debt: Math.max(0, total - paidAmt),
       promotionId: promoId || null,
       tableName,
-      note: note || undefined,
+      note:
+        orderMode === 'TAKEAWAY'
+          ? [recipientName && `Khách: ${recipientName}`, recipientPhone, pickupNote, packagingNote, note]
+              .filter(Boolean)
+              .join(' | ')
+          : note || undefined,
       payments: paidAmt > 0 ? [{ method: payMethod, amount: Math.min(total, paidAmt) }] : [],
       createdAt: new Date().toISOString(),
     });
@@ -627,7 +940,7 @@ export default function Pos() {
   };
 
   const handleCheckout = async () => {
-    if (!cart.length && !existingTableOrder) return;
+    if (!cart.length && !existingActiveOrder) return;
     if (method === 'DEBT' && !customerId) {
       return toast.error('Vui lòng chọn khách hàng để ghi công nợ');
     }
@@ -645,33 +958,31 @@ export default function Pos() {
     try {
       let targetOrderId = '';
       let targetOrderCode = '';
+      let takeawayCode = existingTakeawayOrder?.takeawayCode;
 
-      if (existingTableOrder) {
+      if (existingActiveOrder) {
         if (cart.length > 0) {
-          await api.post(`/orders/${existingTableOrder.id}/items`, {
-            items: mapCartItemsPayload(),
-            note: note || undefined,
-          });
+          const updated = (
+            await api.post(`/orders/${existingActiveOrder.id}/items`, {
+              items: mapCartItemsPayload(),
+              note: note || undefined,
+              recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
+              recipientPhone: orderMode === 'TAKEAWAY' ? recipientPhone.trim() || undefined : undefined,
+              pickupNote: orderMode === 'TAKEAWAY' ? pickupNote.trim() || undefined : undefined,
+              packagingNote: orderMode === 'TAKEAWAY' ? packagingNote.trim() || undefined : undefined,
+            })
+          ).data as LocalOrder;
+          takeawayCode = updated.takeawayCode || takeawayCode;
         }
-        targetOrderId = existingTableOrder.id;
-        targetOrderCode = existingTableOrder.code;
+        targetOrderId = existingActiveOrder.id;
+        targetOrderCode = existingActiveOrder.code;
       } else {
-        const orderPayload = {
-          clientId: uuid(),
-          storeId,
-          customerId: customerId || undefined,
-          promotionId: promoId || undefined,
-          discount: totalDiscount,
-          tableId: selectedTable?.id || undefined,
-          tableName,
-          note: note || undefined,
-          items: mapCartItemsPayload(),
-        };
-        const created = (await api.post('/orders', orderPayload)).data as { id: string; code: string };
+        const created = (await api.post('/orders', buildOrderPayload(false))).data as LocalOrder;
         targetOrderId = created.id;
         targetOrderCode = created.code;
+        takeawayCode = created.takeawayCode;
 
-        if (selectedTable) {
+        if (orderMode === 'DINE_IN' && selectedTable) {
           alertTableEvent({
             kind: 'opened',
             tableId: selectedTable.id,
@@ -685,9 +996,12 @@ export default function Pos() {
           orderId: targetOrderId,
           orderCode: targetOrderCode,
           total: payTargetTotal,
-          tableName,
+          tableName: orderMode === 'TAKEAWAY' ? `Mang về #${takeawayCode || targetOrderCode}` : tableName,
+          orderType: orderMode,
+          takeawayCode,
+          recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
           actorName: user?.name || user?.phone,
-          itemCount: cart.reduce((s, i) => s + i.qty, 0),
+          itemCount: cart.reduce((s, i) => s + (i.isTimed ? 1 : i.qty), 0),
         });
       }
 
@@ -704,7 +1018,7 @@ export default function Pos() {
         await api.post(`/orders/${targetOrderId}/pay`, { method, amount: Math.min(payTargetTotal, paidAmt) });
       }
 
-      const rec = buildReceipt(targetOrderCode, paidAmt, method);
+      const rec = buildReceipt(targetOrderCode, paidAmt, method, false, takeawayCode);
       setLastReceipt(rec);
       if (autoPrint) printReceipt(rec);
       announcePayment(payTargetTotal);
@@ -713,12 +1027,13 @@ export default function Pos() {
         orderCode: targetOrderCode,
         amount: payTargetTotal,
         method,
-        tableName,
+        tableName: orderMode === 'TAKEAWAY' ? `Mang về #${takeawayCode || targetOrderCode}` : tableName,
         bankAccountNo: getLocalDefaultBankAccountNo(),
         actorName: user?.name || user?.phone,
       });
       toast.success(`Thanh toán thành công đơn ${targetOrderCode}`, { skipNotif: true });
       qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['inventory'] });
       qc.invalidateQueries({ queryKey: ['shift-current'] });
@@ -757,6 +1072,7 @@ export default function Pos() {
       });
       toast.success(`Đã nhận ${money(payAmt)} chuyển khoản VietQR — đơn ${qrOrder.code}`, { skipNotif: true });
       qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['inventory'] });
       qc.invalidateQueries({ queryKey: ['shift-current'] });
@@ -781,13 +1097,20 @@ export default function Pos() {
     .filter((v, idx, arr) => v >= payTargetTotal && arr.indexOf(v) === idx)
     .slice(0, 4);
 
+  const activePackagingParts = packagingNote
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+
   return (
-    <div className="grid min-h-[calc(100vh-6rem)] grid-cols-1 gap-4 pb-16 lg:h-[calc(100vh-5.5rem)] lg:grid-cols-12 lg:pb-0">
-      {/* Left: Product catalog */}
+    <div className="grid min-h-[calc(100vh-7.5rem)] grid-cols-1 gap-4 pb-16 lg:h-[calc(100vh-7.5rem)] lg:grid-cols-12 lg:pb-0">
+      {/* Left: Ultra-Fast Product Catalog */}
       <div className="flex min-h-0 flex-col lg:col-span-7 xl:col-span-8">
         {scanMode && (
           <div className="mb-2 flex items-center justify-between rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">
-            <span>📷 <b>Chế độ Quét mã vạch đang bật</b> — Quét barcode hoặc gõ mã (VD: 8936100100011) rồi nhấn Enter</span>
+            <span>
+              📷 <b>Chế độ Quét mã vạch đang bật</b> — Quét barcode hoặc gõ mã rồi nhấn Enter
+            </span>
             <button
               type="button"
               className="font-semibold underline"
@@ -801,20 +1124,45 @@ export default function Pos() {
           </div>
         )}
 
-        <form onSubmit={handleBarcodeSubmit} className="mb-3 flex gap-2">
-          <input
-            ref={searchRef}
-            className="input flex-1"
-            placeholder="Quét mã vạch (Enter) hoặc tìm tên món / SKU..."
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            autoFocus
-          />
-          <button type="submit" className="btn-outline whitespace-nowrap">📷 Quét / Tìm</button>
+        {/* Instant Search + Quick Custom Entry Trigger */}
+        <form onSubmit={handleSearchSubmit} className="mb-2 flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[200px] flex-1">
+            <input
+              ref={searchRef}
+              className="input pr-20"
+              placeholder='Tìm nhanh không dấu ("bc", "lau") + Enter thêm ngay...'
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              autoFocus
+            />
+            {q && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQ('');
+                  searchRef.current?.focus();
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-500 hover:bg-slate-200"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setQuickOpen((v) => !v)}
+            className={`btn whitespace-nowrap text-xs font-bold shadow-sm ${
+              quickOpen
+                ? 'bg-brand-600 text-white'
+                : 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+            }`}
+          >
+            ⚡ Nhập món nhanh
+          </button>
           {lastReceipt && (
             <button
               type="button"
-              className="btn-outline whitespace-nowrap"
+              className="btn-outline whitespace-nowrap px-2.5 text-xs"
               onClick={() => printReceipt(lastReceipt)}
               title="In lại hoá đơn vừa bán"
             >
@@ -823,12 +1171,115 @@ export default function Pos() {
           )}
         </form>
 
-        {/* Category pills */}
-        <div className="mb-3 flex gap-1.5 overflow-x-auto pb-1">
+        {/* ⚡ Quick Custom Item Entry Bar (2-second entry!) */}
+        {quickOpen && (
+          <form
+            onSubmit={handleQuickItemSubmit}
+            className="mb-2.5 rounded-xl border border-brand-200 bg-gradient-to-r from-brand-50/80 via-white to-amber-50/70 p-2.5 shadow-sm"
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-bold text-brand-700">
+                ⚡ Nhập món nhanh / Món cân ký / Món ngoài thực đơn (Enter để thêm ngay)
+              </span>
+              <button
+                type="button"
+                onClick={() => setQuickOpen(false)}
+                className="text-xs font-semibold text-slate-400 hover:text-slate-700"
+              >
+                Đóng ✕
+              </button>
+            </div>
+            <div className="grid grid-cols-12 gap-2">
+              <input
+                ref={quickNameRef}
+                className="input col-span-12 py-1.5 text-xs sm:col-span-5"
+                placeholder="Tên món (VD: Ba chỉ thêm 0.5kg, Thịt nướng...)"
+                value={quickName}
+                onChange={(e) => setQuickName(e.target.value)}
+              />
+              <input
+                type="number"
+                min={1000}
+                step={1000}
+                className="input col-span-6 py-1.5 text-xs font-bold text-brand-700 sm:col-span-3"
+                placeholder="Đơn giá (đ)"
+                value={quickPrice}
+                onChange={(e) => setQuickPrice(e.target.value)}
+              />
+              <div className="col-span-3 flex items-center gap-1 sm:col-span-2">
+                <button
+                  type="button"
+                  className="h-8 w-7 rounded-lg border bg-white text-xs font-bold hover:bg-slate-100"
+                  onClick={() => setQuickQty((v) => Math.max(1, v - 1))}
+                >
+                  −
+                </button>
+                <input
+                  type="number"
+                  min={1}
+                  className="input h-8 px-1 text-center text-xs font-bold"
+                  value={quickQty}
+                  onChange={(e) => setQuickQty(Math.max(1, Number(e.target.value) || 1))}
+                />
+                <button
+                  type="button"
+                  className="h-8 w-7 rounded-lg border bg-white text-xs font-bold hover:bg-slate-100"
+                  onClick={() => setQuickQty((v) => v + 1)}
+                >
+                  +
+                </button>
+              </div>
+              <button type="submit" className="btn-primary col-span-3 py-1.5 text-xs font-bold sm:col-span-2">
+                ➕ Thêm
+              </button>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-slate-500">Giá nhanh:</span>
+              {QUICK_PRICES.map((chip) => (
+                <button
+                  key={chip.value}
+                  type="button"
+                  onClick={() => setQuickPrice(String(chip.value))}
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold transition ${
+                    Number(quickPrice) === chip.value
+                      ? 'bg-brand-600 text-white shadow-sm'
+                      : 'border border-brand-200 bg-white text-brand-700 hover:bg-brand-50'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+          </form>
+        )}
+
+        {/* Search Top-Match Hint */}
+        {q.trim() && filteredProducts.length > 0 && (
+          <div className="mb-2 flex items-center justify-between rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-800 border border-emerald-200">
+            <span>
+              ⏎ Nhấn <b>Enter</b> để thêm nhanh: <b>{filteredProducts[0].name}</b> ({money(filteredProducts[0].price)})
+            </span>
+            <span className="text-emerald-600">{filteredProducts.length} kết quả</span>
+          </div>
+        )}
+
+        {/* Category Pills with ⭐ Phổ biến / Bán chạy at the front */}
+        <div className="mb-2.5 flex gap-1.5 overflow-x-auto pb-1">
+          <button
+            type="button"
+            className={`whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+              catId === POPULAR_CAT_ID
+                ? 'bg-amber-500 text-white shadow-sm'
+                : 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+            }`}
+            onClick={() => setCatId(catId === POPULAR_CAT_ID ? '' : POPULAR_CAT_ID)}
+          >
+            ⭐ Phổ biến
+          </button>
           <button
             type="button"
             className={`whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-              !catId ? 'bg-brand-500 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+              !catId ? 'bg-brand-600 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
             }`}
             onClick={() => setCatId('')}
           >
@@ -839,7 +1290,7 @@ export default function Pos() {
               key={c.id}
               type="button"
               className={`whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-                catId === c.id ? 'bg-brand-500 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                catId === c.id ? 'bg-brand-600 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
               }`}
               onClick={() => setCatId(c.id)}
             >
@@ -848,97 +1299,287 @@ export default function Pos() {
           ))}
         </div>
 
-        {/* Product grid */}
+        {/* 1-Tap Product Grid with crimson qty badge + inline -/+ stepper + ⚙️ customize */}
         <div className="grid flex-1 grid-cols-2 content-start gap-2.5 overflow-y-auto pr-1 sm:grid-cols-3 xl:grid-cols-4">
-          {filteredProducts.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => handleProductClick(p)}
-              className="group relative flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3 text-left shadow-sm transition hover:border-brand-400 hover:shadow active:scale-[0.98]"
-            >
-              <div>
-                {p.imageUrl ? (
-                  <img src={p.imageUrl} alt={p.name} className="mb-2 h-24 w-full rounded-lg object-cover" />
-                ) : (
-                  <div className="mb-2 flex h-14 w-full items-center justify-center rounded-lg bg-gradient-to-br from-brand-50 to-orange-50 text-2xl">
-                    {p.isTimed ? '⏱️' : p.categoryId === 'cat-drink' ? '🍺' : p.categoryId === 'cat-hotpot' ? '🍲' : p.categoryId === 'cat-side' ? '🥗' : '🥩'}
-                  </div>
+          {filteredProducts.map((p) => {
+            const inCartQty = cartQtyByProductId.get(p.id) || 0;
+            return (
+              <div
+                key={p.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => handleCardQuickAdd(p)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleCardQuickAdd(p);
+                  }
+                }}
+                className={`group relative flex cursor-pointer select-none flex-col justify-between rounded-xl border-2 p-2.5 text-left transition active:scale-[0.98] ${
+                  inCartQty > 0
+                    ? 'border-brand-500 bg-brand-50/40 shadow-md'
+                    : 'border-slate-200 bg-white shadow-sm hover:border-brand-300 hover:shadow'
+                }`}
+              >
+                {/* Prominent crimson qty badge when selected */}
+                {inCartQty > 0 && (
+                  <span className="absolute -right-1.5 -top-1.5 z-10 flex h-6 min-w-[1.6rem] items-center justify-center rounded-full bg-brand-600 px-1.5 text-xs font-extrabold text-white shadow ring-2 ring-white">
+                    x{inCartQty}
+                  </span>
                 )}
-                <div className="line-clamp-2 text-sm font-semibold text-slate-800 group-hover:text-brand-700">{p.name}</div>
-                <div className="mt-1 flex flex-wrap items-center gap-1">
-                  {p.sku && <span className="text-[10px] text-slate-400">{p.sku}</span>}
-                  {p.isTimed && (
-                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                      Tính giờ
-                    </span>
+
+                {/* Small ⚙️ button for Topping / Note / Timed customization */}
+                <button
+                  type="button"
+                  title={p.isTimed ? 'Chỉnh giờ & làm tròn' : 'Chọn Topping / Ghi chú bếp'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleCardCustomize(p);
+                  }}
+                  className="absolute left-2 top-2 z-10 flex h-6 w-6 items-center justify-center rounded-lg border border-slate-200/80 bg-white/90 text-xs text-slate-600 shadow-sm transition hover:border-brand-400 hover:bg-brand-50 hover:text-brand-700"
+                >
+                  ⚙️
+                </button>
+
+                <div>
+                  {p.imageUrl ? (
+                    <img src={p.imageUrl} alt={p.name} className="mb-2 h-20 w-full rounded-lg object-cover" />
+                  ) : (
+                    <div className="mb-1.5 flex h-12 w-full items-center justify-center rounded-lg bg-gradient-to-br from-brand-50 to-amber-50 text-2xl">
+                      {p.isTimed
+                        ? '⏱️'
+                        : p.categoryId === 'cat-drink'
+                          ? '🍺'
+                          : p.categoryId === 'cat-hotpot'
+                            ? '🍲'
+                            : p.categoryId === 'cat-side'
+                              ? '🥗'
+                              : '🥩'}
+                    </div>
                   )}
-                  {!!p.modifiers?.length && (
-                    <span className="rounded bg-brand-50 px-1.5 py-0.5 text-[10px] font-medium text-brand-700">
-                      +Topping
-                    </span>
+                  <div className="line-clamp-2 text-xs font-bold leading-snug text-slate-800 group-hover:text-brand-700 sm:text-sm">
+                    {p.name}
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-1">
+                    {p.sku && <span className="text-[10px] text-slate-400">{p.sku}</span>}
+                    {p.isTimed && (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.2 text-[10px] font-bold text-amber-800">
+                        Tính giờ
+                      </span>
+                    )}
+                    {!!p.modifiers?.length && (
+                      <span className="rounded bg-brand-50 px-1.5 py-0.2 text-[10px] font-medium text-brand-700">
+                        +Topping
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Price + Inline - / qty / + stepper when in cart */}
+                <div className="mt-2 flex items-center justify-between gap-1 pt-1">
+                  <div>
+                    <span className="text-sm font-extrabold text-brand-600">{money(p.price)}</span>
+                    <span className="text-[10px] text-slate-400">/{p.unit || 'Đĩa'}</span>
+                  </div>
+
+                  {inCartQty > 0 && (
+                    <div
+                      className="flex items-center gap-1 rounded-lg bg-white p-0.5 shadow-sm ring-1 ring-brand-200"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => decrementProductInCart(p.id)}
+                        className="flex h-6 w-6 items-center justify-center rounded-md bg-brand-50 text-sm font-extrabold text-brand-700 hover:bg-brand-100"
+                      >
+                        −
+                      </button>
+                      <span className="min-w-[1.25rem] text-center text-xs font-extrabold text-brand-700">
+                        {inCartQty}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCardQuickAdd(p)}
+                        className="flex h-6 w-6 items-center justify-center rounded-md bg-brand-600 text-sm font-extrabold text-white hover:bg-brand-700"
+                      >
+                        +
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
-              <div className="mt-2 flex items-baseline justify-between">
-                <span className="font-bold text-brand-600">{money(p.price)}</span>
-                <span className="text-[11px] text-slate-400">/{p.unit || 'Đĩa'}</span>
-              </div>
-            </button>
-          ))}
+            );
+          })}
           {!filteredProducts.length && (
             <div className="col-span-full py-12 text-center text-sm text-slate-400">
-              Không tìm thấy món nào
+              <div>Không tìm thấy món nào khớp &ldquo;{q}&rdquo;</div>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickName(q);
+                  setQuickOpen(true);
+                }}
+                className="btn-primary mt-2 text-xs"
+              >
+                ⚡ Thêm &ldquo;{q || 'món mới'}&rdquo; bằng Nhập món nhanh
+              </button>
             </div>
           )}
         </div>
       </div>
 
-      {/* Right: Cart & Checkout */}
+      {/* Right: Cart, 2-Tab Dine-In / Takeaway & Checkout */}
       <div className="card flex min-h-0 flex-col p-3 lg:col-span-5 xl:col-span-4">
+        {/* Prominent 2-Tab Segmented Toggle: 🍽️ Ăn tại bàn vs 🛍️ Mang về */}
+        <div className="mb-2 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => {
+              setOrderMode('DINE_IN');
+              setActiveTakeawayOrderId('');
+            }}
+            className={`rounded-lg py-2 text-xs font-extrabold transition ${
+              orderMode === 'DINE_IN'
+                ? 'bg-brand-600 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            🍽️ Ăn tại bàn
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOrderMode('TAKEAWAY');
+              setSelectedTableId('');
+            }}
+            className={`rounded-lg py-2 text-xs font-extrabold transition ${
+              orderMode === 'TAKEAWAY'
+                ? 'bg-amber-500 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            🛍️ Mang về
+          </button>
+        </div>
+
+        {/* Cart Header */}
         <div className="mb-2 flex items-center justify-between gap-2 border-b pb-2">
-          <h2 className="font-bold text-slate-800">
-            Đơn hàng ({cart.reduce((s, i) => s + (i.isTimed ? 1 : i.qty), 0)})
+          <h2 className="text-sm font-bold text-slate-800">
+            {orderMode === 'TAKEAWAY'
+              ? `🛍️ Đơn Mang về (${cart.reduce((s, i) => s + (i.isTimed ? 1 : i.qty), 0)})`
+              : `🍽️ Đơn tại bàn (${cart.reduce((s, i) => s + (i.isTimed ? 1 : i.qty), 0)})`}
           </h2>
           <div className="flex items-center gap-2">
-            <select
-              className="input w-36 py-1 text-xs font-semibold text-slate-700"
-              value={selectedTableId}
-              onChange={(e) => setSelectedTableId(e.target.value)}
-              title="Chọn bàn / phòng phục vụ"
-            >
-              <option value="">🛍️ Mang về</option>
-              {tables.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.status === 'OCCUPIED' ? '🔴 ' : '🟢 '}
-                  {t.name} ({t.area})
-                </option>
-              ))}
-            </select>
+            {orderMode === 'DINE_IN' && (
+              <select
+                className="input w-40 py-1 text-xs font-semibold text-slate-700"
+                value={selectedTableId}
+                onChange={(e) => setSelectedTableId(e.target.value)}
+                title="Chọn bàn / phòng phục vụ"
+              >
+                <option value="">-- Chọn bàn --</option>
+                {tables.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.status === 'OCCUPIED' ? '🔴 ' : '🟢 '}
+                    {t.name} ({t.area})
+                  </option>
+                ))}
+              </select>
+            )}
+            {orderMode === 'TAKEAWAY' && (
+              <button
+                type="button"
+                onClick={() => nav('/tables?tab=takeaway')}
+                className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
+              >
+                DS chờ ({(takeawayOrdersData || []).length})
+              </button>
+            )}
             {cart.length > 0 && (
-              <button type="button" className="whitespace-nowrap text-xs text-red-600 hover:underline" onClick={() => setCart([])}>
+              <button
+                type="button"
+                className="whitespace-nowrap text-xs font-medium text-red-600 hover:underline"
+                onClick={() => setCart([])}
+              >
                 Xoá
               </button>
             )}
           </div>
         </div>
 
-        {/* Existing Table Order Banner */}
-        {existingTableOrder && (
-          <div className="mb-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs">
+        {/* Dedicated Takeaway Info Inputs */}
+        {orderMode === 'TAKEAWAY' && (
+          <div className="mb-2 space-y-1.5 rounded-xl border border-amber-200 bg-amber-50/60 p-2">
+            <div className="grid grid-cols-2 gap-1.5">
+              <input
+                className="input bg-white py-1 text-xs"
+                placeholder="👤 Tên người nhận..."
+                value={recipientName}
+                onChange={(e) => setRecipientName(e.target.value)}
+              />
+              <input
+                className="input bg-white py-1 text-xs"
+                placeholder="📞 SĐT người nhận..."
+                inputMode="tel"
+                value={recipientPhone}
+                onChange={(e) => setRecipientPhone(e.target.value)}
+              />
+            </div>
+            <input
+              className="input bg-white py-1 text-xs"
+              placeholder="🕒 Giờ lấy / Địa chỉ giao (tùy chọn)..."
+              value={pickupNote}
+              onChange={(e) => setPickupNote(e.target.value)}
+            />
+            <input
+              className="input bg-white py-1 text-xs"
+              placeholder="📦 Ghi chú đóng gói..."
+              value={packagingNote}
+              onChange={(e) => setPackagingNote(e.target.value)}
+            />
+            <div className="flex flex-wrap gap-1">
+              {PACKAGING_CHIPS.map((chip) => {
+                const picked = activePackagingParts.includes(chip.toLowerCase());
+                return (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => togglePackagingChip(chip)}
+                    className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                      picked
+                        ? 'bg-amber-600 text-white'
+                        : 'border border-amber-300 bg-white text-amber-900 hover:bg-amber-100'
+                    }`}
+                  >
+                    {picked ? '✓ ' : '+ '}
+                    {chip}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Existing Open Order Banner (for Adding Items to Table OR Takeaway #MV01) */}
+        {existingActiveOrder && (
+          <div className="mb-2 rounded-xl border border-amber-200 bg-amber-50 p-2 text-xs">
             <div className="flex items-center justify-between font-bold text-amber-900">
-              <span>🍽️ {selectedTable?.name} • #{existingTableOrder.code}</span>
-              <span className="text-brand-700">{money(existingTableOrder.total)}</span>
+              <span>
+                {orderMode === 'TAKEAWAY'
+                  ? `🛍️ Mang về #${existingActiveOrder.takeawayCode || existingActiveOrder.code}`
+                  : `🍽️ ${selectedTable?.name} • #${existingActiveOrder.code}`}
+              </span>
+              <span className="text-brand-700">{money(existingActiveOrder.total)}</span>
             </div>
             <div className="mt-0.5 text-amber-700">
-              Đang có {existingTableOrder.items.length} món đã gọi. Món mới thêm sẽ gộp vào đơn này!
+              Đang có {existingActiveOrder.items.length} món đã gọi. Món mới thêm sẽ gộp vào đơn này!
             </div>
           </div>
         )}
 
         {/* Customer & Promo */}
-        <div className="mb-2 grid grid-cols-2 gap-2">
-          <select className="input py-1.5 text-xs" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+        <div className="mb-2 grid grid-cols-2 gap-1.5">
+          <select className="input py-1 text-xs" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
             <option value="">Khách lẻ</option>
             {(customers || []).map((c) => (
               <option key={c.id} value={c.id}>
@@ -946,35 +1587,43 @@ export default function Pos() {
               </option>
             ))}
           </select>
-          <select className="input py-1.5 text-xs" value={promoId} onChange={(e) => setPromoId(e.target.value)}>
+          <select className="input py-1 text-xs" value={promoId} onChange={(e) => setPromoId(e.target.value)}>
             <option value="">-- Khuyến mãi --</option>
             {(promotions || []).map((p) => (
-              <option key={p.id} value={p.id}>{p.name}</option>
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
             ))}
           </select>
         </div>
 
-        {/* Cart items */}
+        {/* Cart items with quick qty chips (+1, +2, +5, click qty to type) */}
         <div className="flex-1 space-y-2 overflow-y-auto pr-1">
           {!cart.length && (
-            <div className="flex h-full flex-col items-center justify-center py-8 text-center text-sm text-slate-400">
-              <div>Chọn món bên trái để thêm vào đơn</div>
-              {existingTableOrder && (
+            <div className="flex h-full flex-col items-center justify-center py-6 text-center text-xs text-slate-400">
+              <div>Chạm 1 lần vào món bên trái hoặc dùng ⚡ Nhập món nhanh</div>
+              {existingActiveOrder && (
                 <button
                   type="button"
                   className="mt-2 text-xs font-semibold text-brand-600 hover:underline"
                   onClick={() => openPayModal('CASH')}
                 >
-                  Hoặc thanh toán ngay đơn #{existingTableOrder.code} ({money(existingTableOrder.total)})
+                  Hoặc thanh toán ngay đơn #{existingActiveOrder.takeawayCode || existingActiveOrder.code} (
+                  {money(existingActiveOrder.total)})
                 </button>
               )}
             </div>
           )}
           {cart.map((item, idx) => (
-            <div key={item.key} className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-sm">
+            <div key={item.key} className="rounded-xl border border-slate-200 bg-slate-50/70 p-2 text-sm">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
-                  <div className="font-semibold text-slate-800">
+                  <div className="text-xs font-bold text-slate-800 sm:text-sm">
+                    {item.product.isCustom && (
+                      <span className="mr-1 rounded bg-amber-100 px-1 py-0.2 text-[10px] font-bold text-amber-800">
+                        ⚡Nhanh
+                      </span>
+                    )}
                     {item.product.name}
                     {item.isTimed && (
                       <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
@@ -987,22 +1636,20 @@ export default function Pos() {
                       + {item.modifiers.map((m) => (m.price > 0 ? `${m.name} (+${money(m.price)})` : m.name)).join(', ')}
                     </div>
                   )}
-                  {item.note && (
-                    <div className="mt-0.5 text-[11px] italic text-slate-500">📝 {item.note}</div>
-                  )}
+                  {item.note && <div className="mt-0.5 text-[11px] italic text-slate-500">📝 {item.note}</div>}
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
                     className="rounded border bg-white px-1.5 py-0.5 text-xs text-slate-600 hover:border-brand-400 hover:text-brand-600"
                     onClick={() => openEditCartItem(item)}
                     title={item.isTimed ? 'Chỉnh giờ / làm tròn' : 'Chọn topping & ghi chú bếp'}
                   >
-                    {item.isTimed ? '⏱️' : '📝'}
+                    {item.isTimed ? '⏱️' : '⚙️'}
                   </button>
                   <button
                     type="button"
-                    className="text-slate-400 hover:text-red-600"
+                    className="px-1 text-slate-400 hover:text-red-600"
                     onClick={() => setCart((c) => c.filter((_, i) => i !== idx))}
                   >
                     ✕
@@ -1010,7 +1657,7 @@ export default function Pos() {
                 </div>
               </div>
 
-              <div className="mt-2 flex items-center justify-between gap-2">
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
                 {item.isTimed ? (
                   <button
                     type="button"
@@ -1037,11 +1684,12 @@ export default function Pos() {
                     <input
                       type="number"
                       min={1}
-                      className="w-11 rounded border bg-white py-0.5 text-center text-xs font-semibold"
+                      onFocus={(e) => e.target.select()}
+                      className="w-11 rounded border border-brand-200 bg-white py-0.5 text-center text-xs font-extrabold text-brand-700"
                       value={item.qty}
                       onChange={(e) =>
                         setCart((c) =>
-                          c.map((x, i) => (i === idx ? { ...x, qty: Math.max(1, Number(e.target.value)) } : x)),
+                          c.map((x, i) => (i === idx ? { ...x, qty: Math.max(1, Number(e.target.value) || 1) } : x)),
                         )
                       }
                     />
@@ -1052,10 +1700,22 @@ export default function Pos() {
                     >
                       +
                     </button>
+                    {/* Quick quantity chips (+1, +2, +5) */}
+                    {[1, 2, 5].map((step) => (
+                      <button
+                        key={step}
+                        type="button"
+                        onClick={() =>
+                          setCart((c) => c.map((x, i) => (i === idx ? { ...x, qty: x.qty + step } : x)))
+                        }
+                        className="rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-brand-700 ring-1 ring-slate-200 hover:bg-brand-50 hover:ring-brand-300"
+                      >
+                        +{step}
+                      </button>
+                    ))}
                   </div>
                 )}
-                <span className="text-xs text-slate-500">{money(itemUnitPrice(item))}</span>
-                <span className="w-24 text-right font-bold text-slate-900">
+                <span className="ml-auto text-right text-xs font-extrabold text-slate-900 sm:text-sm">
                   {money(itemLineTotal(item))}
                 </span>
               </div>
@@ -1064,15 +1724,15 @@ export default function Pos() {
         </div>
 
         {/* Totals & Action Buttons */}
-        <div className="mt-2 space-y-1.5 border-t pt-2 text-sm">
+        <div className="mt-2 space-y-1.5 border-t pt-2 text-xs sm:text-sm">
           <div className="flex justify-between text-slate-600">
             <span>Món mới thêm</span>
             <span>{money(subtotal)}</span>
           </div>
-          {existingTableOrder && (
+          {existingActiveOrder && (
             <div className="flex justify-between text-amber-700">
-              <span>Đã gọi trước ({selectedTable?.name})</span>
-              <span>{money(existingTableOrder.total)}</span>
+              <span>Đã gọi trước</span>
+              <span>{money(existingActiveOrder.total)}</span>
             </div>
           )}
           {promoDiscount > 0 && (
@@ -1086,36 +1746,36 @@ export default function Pos() {
             <input
               type="number"
               min={0}
-              className="input w-28 py-1 text-right text-xs"
+              className="input w-24 py-0.5 text-right text-xs"
               value={manualDiscount}
               onChange={(e) => setManualDiscount(Math.max(0, Number(e.target.value)))}
             />
           </div>
-          <div className="flex justify-between pt-1 text-lg font-extrabold text-slate-900">
+          <div className="flex justify-between pt-0.5 text-base font-extrabold text-slate-900 sm:text-lg">
             <span>TỔNG CỘNG</span>
             <span className="text-brand-600">{money(grandTotalWithExisting)}</span>
           </div>
           <input
-            className="input py-1.5 text-xs"
+            className="input py-1 text-xs"
             placeholder="Ghi chú chung cho bếp / thu ngân..."
             value={note}
             onChange={(e) => setNote(e.target.value)}
           />
 
-          {/* Primary mSeller Actions: Save & Send Kitchen OR Pay Now */}
+          {/* Primary Actions */}
           <div className="grid grid-cols-2 gap-2 pt-1">
             <button
               type="button"
-              className="btn bg-amber-500 py-2.5 text-sm font-bold text-white hover:bg-amber-600"
+              className="btn bg-amber-500 py-2.5 text-xs font-extrabold text-white hover:bg-amber-600 sm:text-sm"
               disabled={!cart.length || submitting}
               onClick={handleSaveAndSendKitchen}
             >
-              🍳 Lưu &amp; Gửi bếp
+              {orderMode === 'TAKEAWAY' ? '🍳 Lưu Mang về (Chờ)' : '🍳 Lưu & Gửi bếp'}
             </button>
             <button
               type="button"
-              className="btn-primary py-2.5 text-sm font-bold"
-              disabled={(!cart.length && !existingTableOrder) || submitting}
+              className="btn-primary py-2.5 text-xs font-extrabold sm:text-sm"
+              disabled={(!cart.length && !existingActiveOrder) || submitting}
               onClick={() => openPayModal('CASH')}
             >
               💳 Thanh toán ngay
@@ -1123,8 +1783,8 @@ export default function Pos() {
           </div>
           <button
             type="button"
-            className="btn w-full bg-indigo-600 py-2 text-sm font-bold text-white hover:bg-indigo-700"
-            disabled={(!cart.length && !existingTableOrder) || submitting}
+            className="btn w-full bg-indigo-600 py-2 text-xs font-bold text-white hover:bg-indigo-700 sm:text-sm"
+            disabled={(!cart.length && !existingActiveOrder) || submitting}
             onClick={() => openPayModal('VIETQR')}
           >
             📱 Quét VietQR (Động / Tĩnh) — MB Bank
@@ -1136,10 +1796,12 @@ export default function Pos() {
       <Modal
         open={!!modModal}
         onClose={() => setModModal(null)}
-        title={modModal ? `📝 Tùy chọn & Ghi chú — ${modModal.product.name}` : ''}
+        title={modModal ? `⚙️ Tùy chọn & Ghi chú — ${modModal.product.name}` : ''}
         footer={
           <>
-            <button type="button" className="btn-outline" onClick={() => setModModal(null)}>Huỷ</button>
+            <button type="button" className="btn-outline" onClick={() => setModModal(null)}>
+              Huỷ
+            </button>
             <button type="button" className="btn-primary" onClick={confirmModifierModal}>
               {modModal?.editKey ? 'Cập nhật món' : 'Thêm vào đơn'}
             </button>
@@ -1149,7 +1811,9 @@ export default function Pos() {
         {modModal && (
           <div className="space-y-4">
             <div className="flex items-center justify-between rounded-lg bg-slate-50 p-3 text-sm">
-              <span>Giá gốc: <b>{money(modModal.product.price)}</b></span>
+              <span>
+                Giá gốc: <b>{money(modModal.product.price)}</b>
+              </span>
               <div className="flex items-center gap-2">
                 <span className="text-xs text-slate-500">Số lượng:</span>
                 <button
@@ -1195,7 +1859,10 @@ export default function Pos() {
                             : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                         }`}
                       >
-                        <span>{picked ? '✓ ' : ''}{mod.name}</span>
+                        <span>
+                          {picked ? '✓ ' : ''}
+                          {mod.name}
+                        </span>
                         {mod.price > 0 && <span className="text-brand-600">+{money(mod.price)}</span>}
                       </button>
                     );
@@ -1234,7 +1901,9 @@ export default function Pos() {
         title={timedModal ? `⏱️ Dịch vụ tính giờ — ${timedModal.product.name}` : ''}
         footer={
           <>
-            <button type="button" className="btn-outline" onClick={() => setTimedModal(null)}>Huỷ</button>
+            <button type="button" className="btn-outline" onClick={() => setTimedModal(null)}>
+              Huỷ
+            </button>
             <button type="button" className="btn-primary" onClick={confirmTimedModal}>
               {timedModal?.editKey ? 'Cập nhật thời gian' : 'Bắt đầu / Thêm vào đơn'}
             </button>
@@ -1243,12 +1912,14 @@ export default function Pos() {
       >
         {timedModal && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between rounded-xl bg-amber-50 p-3 border border-amber-200">
+            <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 p-3">
               <div>
                 <div className="text-sm font-bold text-amber-900">{timedModal.product.name}</div>
-                <div className="text-xs text-amber-700">Đơn giá: <b>{money(timedModal.product.price)} / giờ</b></div>
+                <div className="text-xs text-amber-700">
+                  Đơn giá: <b>{money(timedModal.product.price)} / giờ</b>
+                </div>
               </div>
-              <label className="flex cursor-pointer items-center gap-2 rounded-full bg-white px-3 py-1 text-xs font-semibold text-amber-800 border">
+              <label className="flex cursor-pointer items-center gap-2 rounded-full border bg-white px-3 py-1 text-xs font-semibold text-amber-800">
                 <input
                   type="checkbox"
                   className="accent-brand-500"
@@ -1374,7 +2045,7 @@ export default function Pos() {
               ))}
             </div>
 
-            <div className="flex items-center justify-between rounded-xl bg-brand-50 p-3 border border-brand-200">
+            <div className="flex items-center justify-between rounded-xl border border-brand-200 bg-brand-50 p-3">
               <span className="text-sm font-medium text-slate-700">Tổng thanh toán</span>
               <span className="text-2xl font-extrabold text-brand-600">{money(payTargetTotal)}</span>
             </div>
@@ -1406,7 +2077,8 @@ export default function Pos() {
 
             {method === 'VIETQR' && (
               <div className="rounded-lg bg-indigo-50 p-3 text-sm text-indigo-800">
-                Hỗ trợ cả <b>VietQR Động</b> (tự điền số tiền + nội dung <b>QT&lt;mã đơn&gt;</b>) và <b>VietQR Tĩnh</b> (MB Bank <b>6522082003 — BUI VAN DAT</b>). Khi nhận tiền, Loa Heo Vàng tự động phát tiếng <b>TING!</b> và đọc số tiền!
+                Hỗ trợ cả <b>VietQR Động</b> (tự điền số tiền + nội dung <b>QT&lt;mã đơn&gt;</b>) và <b>VietQR Tĩnh</b> (MB Bank{' '}
+                <b>6522082003 — BUI VAN DAT</b>). Khi nhận tiền, Loa Heo Vàng tự động phát tiếng <b>TING!</b> và đọc số tiền!
               </div>
             )}
 
@@ -1423,7 +2095,9 @@ export default function Pos() {
             )}
 
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" className="btn-outline" onClick={() => setPayOpen(false)}>Huỷ</button>
+              <button type="button" className="btn-outline" onClick={() => setPayOpen(false)}>
+                Huỷ
+              </button>
               <button
                 type="button"
                 className="btn-primary px-6"

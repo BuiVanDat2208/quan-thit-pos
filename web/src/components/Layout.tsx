@@ -1,10 +1,17 @@
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
 import { Role, Store, useAuth, User, useSettings } from '../store/auth';
-import { NotificationType, useNotifications } from '../store/notifications';
-import { connectSocket, disconnectSocket, OrderCreatedEvent, PaymentReceived } from '../lib/socket';
+import { AppNotification, NotificationType, useMoneySync, useNotifications } from '../store/notifications';
+import {
+  connectSocket,
+  disconnectSocket,
+  NotificationPushEvent,
+  OrderCreatedEvent,
+  PaymentReceived,
+  SyncMoneyEvent,
+} from '../lib/socket';
 import { getLocalDefaultBankAccountNo, getLocalDemoSession, handleLocalRequest } from '../lib/localDb';
 import { playNotificationChime, RealtimeEventPayload, subscribeLocalEvent } from '../lib/realtimeBus';
 import {
@@ -12,11 +19,12 @@ import {
   alertPaymentReceived,
   alertTableEvent,
   getNotificationPermission,
+  HeadsUpCategory,
   pushPhoneAlert,
   requestBrowserNotificationPermission,
 } from '../lib/notify';
 import { announcePayment } from '../lib/speech';
-import { dt } from '../lib/format';
+import { dt, money } from '../lib/format';
 import { onQueueChange, pendingCount, startAutoSync, syncNow } from '../lib/offline';
 import Modal from './Modal';
 import { toast } from './Toast';
@@ -61,6 +69,7 @@ export default function Layout() {
   const { user, storeId, stores, setStores, setStoreId, setSession, accessToken, logoutLocal, refreshToken, standaloneMode } = useAuth();
   const { speakerEnabled, toggleSpeaker } = useSettings();
   const { items: notifications, markRead, markAllRead, clear: clearNotifications } = useNotifications();
+  const moneySync = useMoneySync();
   const nav = useNavigate();
   const qc = useQueryClient();
 
@@ -134,6 +143,41 @@ export default function Layout() {
     };
   }, []);
 
+  const hydrateRealtimeState = useCallback(async () => {
+    if (!accessToken || !storeId) return;
+    try {
+      const res = await api.get('/sync/realtime-state', { params: { storeId } });
+      const d = res.data as SyncMoneyEvent & {
+        money?: SyncMoneyEvent;
+        notifications?: AppNotification[];
+      };
+      const m: SyncMoneyEvent | undefined = d?.money || d;
+      if (m) {
+        useMoneySync.getState().setSnapshot({
+          storeId,
+          todayRevenue: Number(m.todayRevenue ?? m.revenue ?? 0),
+          todayCash: Number(m.todayCash ?? m.cash ?? 0),
+          todayVietQr: Number(m.todayVietQr ?? m.vietqr ?? 0),
+          todayCard: Number(m.todayCard ?? m.card ?? 0),
+          todayOrderCount: Number(m.todayOrderCount ?? m.orderCount ?? 0),
+          provisionalTotal: Number(m.provisionalTotal ?? 0),
+          activeTableCount: Number(m.activeTableCount ?? 0),
+          pendingTakeawayCount: Number(m.pendingTakeawayCount ?? 0),
+          updatedAt: m.updatedAt || m.at || new Date().toISOString(),
+        });
+      }
+      if (Array.isArray(d?.notifications) && d.notifications.length > 0) {
+        useNotifications.getState().hydrate(d.notifications);
+      }
+    } catch {
+      /* ignore hydration errors when backend/offline unavailable */
+    }
+  }, [accessToken, storeId]);
+
+  useEffect(() => {
+    void hydrateRealtimeState();
+  }, [hydrateRealtimeState]);
+
   useEffect(() => {
     if (!accessToken) return;
 
@@ -146,6 +190,68 @@ export default function Layout() {
       return false;
     };
 
+    const handleSyncMoney = (p: SyncMoneyEvent | RealtimeEventPayload) => {
+      if (p.storeId && storeId && p.storeId !== storeId) return;
+      const snap = p as SyncMoneyEvent;
+      useMoneySync.getState().setSnapshot({
+        storeId: snap.storeId || storeId || undefined,
+        todayRevenue: snap.todayRevenue ?? snap.revenue,
+        todayCash: snap.todayCash ?? snap.cash,
+        todayVietQr: snap.todayVietQr ?? snap.vietqr,
+        todayCard: snap.todayCard ?? snap.card,
+        todayOrderCount: snap.todayOrderCount ?? snap.orderCount,
+        provisionalTotal: snap.provisionalTotal,
+        activeTableCount: snap.activeTableCount,
+        pendingTakeawayCount: snap.pendingTakeawayCount,
+        lastPaymentAmount: snap.lastPaymentAmount,
+        lastPaymentMethod: snap.lastPaymentMethod,
+        lastOrderCode: snap.lastOrderCode,
+        updatedAt: snap.updatedAt || snap.at || new Date().toISOString(),
+      });
+      qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
+      qc.invalidateQueries({ queryKey: ['tables'] });
+      qc.invalidateQueries({ queryKey: ['reports'] });
+      qc.invalidateQueries({ queryKey: ['report-summary'] });
+      qc.invalidateQueries({ queryKey: ['shift-current'] });
+    };
+
+    const handleNotificationPush = (p: NotificationPushEvent | RealtimeEventPayload) => {
+      const dedupId = p.id || `${p.title || ''}:${p.orderCode || p.orderId || ''}:${p.amount || ''}`;
+      if (isDuplicate('notification.push', dedupId)) return;
+
+      const title = p.title || 'Thông báo mới';
+      const body = p.body || p.message || '';
+      const category: HeadsUpCategory =
+        p.category ||
+        (p.type === 'payment' ? 'payment' : p.type === 'order' ? 'order' : 'info');
+      const actor = 'actorName' in p ? p.actorName : 'createdByName' in p ? p.createdByName : undefined;
+      const amount = Number(p.amount ?? 0);
+
+      // Voice announcement for payment notifications on ALL devices (Owner, Manager & Staff)
+      if (category === 'payment' && amount > 0 && p.method !== 'DEBT') {
+        if (!isDuplicate('voice.payment', `${p.orderId || p.orderCode || dedupId}:${Math.round(amount)}`)) {
+          announcePayment(amount, p.speechText);
+        }
+      }
+
+      pushPhoneAlert({
+        id: p.id,
+        title,
+        body,
+        extraDetail: actor ? `Thực hiện bởi: ${actor}` : p.tableName ? `Vị trí: ${p.tableName}` : undefined,
+        category,
+        timestamp: p.createdAt || p.at,
+        dedupKey:
+          category === 'payment' && (p.orderId || p.orderCode)
+            ? `pay:${p.orderId || p.orderCode}:${Math.round(amount)}`
+            : category === 'order' && (p.orderId || p.orderCode)
+              ? `ord:${p.orderId || p.orderCode}`
+              : `np:${dedupId}`,
+        skipBroadcast: true,
+      });
+    };
+
     const handleOrderCreated = (p: OrderCreatedEvent | RealtimeEventPayload) => {
       if (isDuplicate('order.created', p.orderId || p.orderCode)) return;
       const amountVal = Number(p.total ?? p.amount ?? 0);
@@ -154,10 +260,15 @@ export default function Layout() {
         orderCode: p.orderCode || '',
         total: amountVal,
         tableName: p.tableName,
+        orderType: p.orderType,
+        takeawayCode: p.takeawayCode,
+        recipientName: p.recipientName,
         actorName: p.createdByName || 'Nhân viên',
         skipBroadcast: true,
       });
+      void hydrateRealtimeState();
       qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['reports'] });
       qc.invalidateQueries({ queryKey: ['report-summary'] });
@@ -167,7 +278,15 @@ export default function Layout() {
     const handlePaymentReceived = (p: PaymentReceived | RealtimeEventPayload) => {
       if (isDuplicate('payment.received', p.orderId || p.orderCode)) return;
       const amt = Number(p.amount ?? ('total' in p ? p.total : 0) ?? 0);
-      announcePayment(amt, p.speechText);
+      if (!isDuplicate('voice.payment', `${p.orderId || p.orderCode || ''}:${Math.round(amt)}`)) {
+        announcePayment(amt, p.speechText);
+      }
+      useMoneySync.getState().applyPaymentDelta({
+        amount: amt,
+        method: p.method,
+        orderCode: p.orderCode,
+        storeId: 'storeId' in p ? p.storeId : storeId || undefined,
+      });
       alertPaymentReceived({
         orderId: p.orderId,
         orderCode: p.orderCode || '',
@@ -179,7 +298,9 @@ export default function Layout() {
         skipBroadcast: true,
       });
       window.dispatchEvent(new CustomEvent('payment.received', { detail: p }));
+      void hydrateRealtimeState();
       qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['reports'] });
       qc.invalidateQueries({ queryKey: ['report-summary'] });
@@ -211,6 +332,7 @@ export default function Layout() {
         actorName: p.createdByName,
         skipBroadcast: true,
       });
+      void hydrateRealtimeState();
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['orders'] });
     };
@@ -223,16 +345,21 @@ export default function Layout() {
       toast.info(message, { skipNotif: true });
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
     };
 
     const handleTableUpdated = () => {
+      void hydrateRealtimeState();
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
     };
 
     const handleInv = () => qc.invalidateQueries({ queryKey: ['inventory'] });
     const handleOrderUpdated = () => {
+      void hydrateRealtimeState();
       qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['reports'] });
       qc.invalidateQueries({ queryKey: ['report-summary'] });
@@ -240,7 +367,9 @@ export default function Layout() {
 
     // 1) Local BroadcastChannel / storage listener (zero-delay cross-tab even in Offline mode)
     const unsubLocal = subscribeLocalEvent((eventName, payload) => {
-      if (eventName === 'order.created') handleOrderCreated(payload);
+      if (eventName === 'sync.money') handleSyncMoney(payload);
+      else if (eventName === 'notification.push') handleNotificationPush(payload);
+      else if (eventName === 'order.created') handleOrderCreated(payload);
       else if (eventName === 'payment.received') handlePaymentReceived(payload);
       else if (eventName === 'table.created') handleTableCreated(payload);
       else if (eventName === 'table.opened') handleTableOpened(payload);
@@ -258,6 +387,10 @@ export default function Layout() {
     }
 
     const s = connectSocket(accessToken, storeId);
+    const onConnect = () => void hydrateRealtimeState();
+    s.on('connect', onConnect);
+    s.on('sync.money', handleSyncMoney);
+    s.on('notification.push', handleNotificationPush);
     s.on('order.created', handleOrderCreated);
     s.on('payment.received', handlePaymentReceived);
     s.on('table.created', handleTableCreated);
@@ -268,6 +401,9 @@ export default function Layout() {
     s.on('order.updated', handleOrderUpdated);
     return () => {
       unsubLocal();
+      s.off('connect', onConnect);
+      s.off('sync.money', handleSyncMoney);
+      s.off('notification.push', handleNotificationPush);
       s.off('order.created', handleOrderCreated);
       s.off('payment.received', handlePaymentReceived);
       s.off('table.created', handleTableCreated);
@@ -277,7 +413,7 @@ export default function Layout() {
       s.off('inventory.updated', handleInv);
       s.off('order.updated', handleOrderUpdated);
     };
-  }, [accessToken, storeId, standaloneMode, qc]);
+  }, [accessToken, storeId, standaloneMode, qc, hydrateRealtimeState]);
 
   const handleEnableSystemNotifications = async () => {
     const res = await requestBrowserNotificationPermission();
@@ -429,14 +565,24 @@ export default function Layout() {
       <aside
         className={`hidden md:flex ${collapsed ? 'w-16' : 'w-60'} shrink-0 flex-col bg-stone-950 text-stone-200 transition-all`}
       >
-        <div className="flex items-center justify-between border-b border-stone-800 px-4 py-3.5">
-          {!collapsed && (
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-lg font-extrabold tracking-tight text-white">
-                <span>🔥</span>
-                <span>Quan Thit</span>
+        <div className="flex items-center justify-between border-b border-stone-800 px-3 py-3">
+          {collapsed ? (
+            <img
+              src="/logo.jpg"
+              alt="Quán Thịt"
+              className="mx-auto h-9 w-9 rounded-xl bg-white p-0.5 object-contain shadow-sm"
+            />
+          ) : (
+            <div className="flex min-w-0 items-center gap-2.5">
+              <img
+                src="/logo.jpg"
+                alt="Quán Thịt"
+                className="h-10 w-10 shrink-0 rounded-xl bg-white p-0.5 object-contain shadow-sm"
+              />
+              <div className="min-w-0">
+                <div className="truncate text-base font-extrabold tracking-tight text-white">QUÁN THỊT</div>
+                <div className="truncate text-[10px] font-semibold tracking-wider text-red-300/90">SINCE 2020 • POS</div>
               </div>
-              <div className="truncate text-[10px] text-orange-300/90">Bán nhanh – Thu chuẩn – Quản gọn</div>
             </div>
           )}
           <button
@@ -478,7 +624,14 @@ export default function Layout() {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex flex-wrap items-center gap-2 border-b bg-white px-3 py-2 shadow-sm sm:px-4">
           {/* Mobile Brand Mark */}
-          <span className="font-extrabold text-brand-600 md:hidden">🔥 Quan Thit</span>
+          <div className="flex items-center gap-1.5 md:hidden">
+            <img
+              src="/logo.jpg"
+              alt="Quán Thịt"
+              className="h-7 w-7 rounded-lg bg-white p-0.5 object-contain shadow-sm ring-1 ring-slate-200"
+            />
+            <span className="font-extrabold tracking-tight text-brand-600">Quán Thịt</span>
+          </div>
 
           <select
             className="input w-44 py-1.5 text-xs font-medium sm:w-56 sm:text-sm"
@@ -653,6 +806,53 @@ export default function Layout() {
           </div>
         </header>
 
+        {/* Live Synchronized Money Bar (Owner, Manager & Staff) */}
+        {storeId && (
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-brand-100 bg-gradient-to-r from-brand-50/90 via-white to-emerald-50/70 px-3 py-1.5 text-xs sm:px-4">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+                <span>Hôm nay:</span>
+                <b className="text-sm font-extrabold text-brand-600">{money(moneySync.todayRevenue)}</b>
+              </span>
+              <span className="text-slate-300">|</span>
+              <span className="text-slate-700">
+                💵 Tiền mặt: <b className="text-emerald-700">{money(moneySync.todayCash)}</b>
+              </span>
+              <span className="text-slate-300">|</span>
+              <span className="text-slate-700">
+                📱 VietQR: <b className="text-indigo-700">{money(moneySync.todayVietQr)}</b>
+              </span>
+              {moneySync.todayCard > 0 && (
+                <>
+                  <span className="hidden text-slate-300 sm:inline">|</span>
+                  <span className="hidden text-slate-700 sm:inline">
+                    💳 Thẻ: <b>{money(moneySync.todayCard)}</b>
+                  </span>
+                </>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {moneySync.pendingTakeawayCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => nav('/tables?tab=takeaway')}
+                  className="inline-flex items-center gap-1 rounded-full bg-brand-600 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-sm transition hover:bg-brand-700"
+                >
+                  🛍️ {moneySync.pendingTakeawayCount} Mang về chờ
+                </button>
+              )}
+              <span className="hidden rounded-full bg-white/90 px-2 py-0.5 text-[11px] font-medium text-slate-500 ring-1 ring-slate-200 sm:inline-block">
+                {user?.role === 'OWNER'
+                  ? '👑 Đồng bộ Chủ quán'
+                  : user?.role === 'MANAGER'
+                    ? '🛡️ Đồng bộ Quản lý'
+                    : '👤 Đồng bộ Ca nhân viên'}
+              </span>
+            </div>
+          </div>
+        )}
+
         <main className="flex-1 overflow-auto p-3 sm:p-4">
           {storeId ? (
             <Outlet />
@@ -702,10 +902,17 @@ export default function Layout() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-3 flex items-center justify-between border-b pb-2">
-              <div>
-                <div className="font-bold text-slate-900">🔥 Quan Thit — Danh mục tính năng</div>
-                <div className="text-xs text-slate-500">
-                  {user?.name || user?.phone} ({ROLE_BADGE[user?.role || 'OWNER']?.label})
+              <div className="flex items-center gap-2">
+                <img
+                  src="/logo.jpg"
+                  alt="Quán Thịt"
+                  className="h-9 w-9 rounded-xl bg-white p-0.5 object-contain shadow-sm ring-1 ring-slate-200"
+                />
+                <div>
+                  <div className="font-bold text-slate-900">Quán Thịt — Danh mục tính năng</div>
+                  <div className="text-xs text-slate-500">
+                    {user?.name || user?.phone} ({ROLE_BADGE[user?.role || 'OWNER']?.label})
+                  </div>
                 </div>
               </div>
               <button type="button" className="text-xl text-slate-400" onClick={() => setMoreOpen(false)}>

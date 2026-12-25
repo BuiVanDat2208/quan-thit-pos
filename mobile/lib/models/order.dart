@@ -191,6 +191,11 @@ class Order {
   final String? customerId;
   final String? customerName;
   final String status; // DRAFT | PENDING_PAYMENT | PAID | CANCELLED | REFUNDED
+  final String orderType; // DINE_IN | TAKEAWAY
+  final String? takeawayCode;
+  final String? recipientName;
+  final String? recipientPhone;
+  final String? packagingNote;
   final int subtotal;
   final int discount;
   final int total;
@@ -212,6 +217,11 @@ class Order {
     this.customerId,
     this.customerName,
     required this.status,
+    this.orderType = 'DINE_IN',
+    this.takeawayCode,
+    this.recipientName,
+    this.recipientPhone,
+    this.packagingNote,
     required this.subtotal,
     this.discount = 0,
     required this.total,
@@ -227,6 +237,22 @@ class Order {
     this.payments = const [],
   });
 
+  bool get isTakeaway => orderType.toUpperCase() == 'TAKEAWAY';
+
+  int get totalItemCount => items.fold<int>(0, (s, e) => s + e.qty);
+
+  String get displayTarget {
+    if (isTakeaway) {
+      final tag = (takeawayCode != null && takeawayCode!.trim().isNotEmpty)
+          ? takeawayCode!.trim()
+          : code;
+      return 'Mang về • $tag';
+    }
+    return (tableName != null && tableName!.trim().isNotEmpty)
+        ? tableName!.trim()
+        : 'Tại bàn';
+  }
+
   factory Order.fromJson(Map<String, dynamic> j, {bool offlinePending = false}) {
     final cust = j['customer'] is Map ? asMap(j['customer']) : null;
     final rawItems = unwrapList(j['items']);
@@ -235,6 +261,16 @@ class Order {
         rawPayments.map((e) => Payment.fromJson(asMap(e))).toList();
     final inferredMethod = asStr(j['paymentMethod']) ??
         (parsedPayments.isNotEmpty ? parsedPayments.first.method : null);
+    final rawTableName = asStr(j['tableName']);
+    final rawTakeawayCode = asStr(j['takeawayCode']);
+    final rawOrderType = asStr(j['orderType'])?.toUpperCase();
+    final normalizedOrderType = (rawOrderType == 'TAKEAWAY' ||
+            (rawOrderType == null &&
+                ((rawTakeawayCode != null && rawTakeawayCode.isNotEmpty) ||
+                    (rawTableName != null &&
+                        searchKey(rawTableName).contains('mang ve')))))
+        ? 'TAKEAWAY'
+        : 'DINE_IN';
     return Order(
       id: asStr(j['id']) ?? asStr(j['clientId']) ?? '',
       code: asStr(j['code']) ?? 'QT-${(asStr(j['clientId']) ?? '').take(6)}',
@@ -242,13 +278,18 @@ class Order {
       customerId: asStr(j['customerId']) ?? asStr(cust?['id']),
       customerName: asStr(j['customerName']) ?? asStr(cust?['name']),
       status: asStr(j['status']) ?? (offlinePending ? 'PAID' : 'DRAFT'),
+      orderType: normalizedOrderType,
+      takeawayCode: rawTakeawayCode,
+      recipientName: asStr(j['recipientName']),
+      recipientPhone: asStr(j['recipientPhone']),
+      packagingNote: asStr(j['packagingNote']),
       subtotal: asInt(j['subtotal']),
       discount: asInt(j['discount']),
       total: asInt(j['total']),
       paid: asInt(j['paid']),
       debt: asInt(j['debt']),
       clientId: asStr(j['clientId']),
-      tableName: asStr(j['tableName']),
+      tableName: rawTableName,
       note: asStr(j['note']),
       paymentMethod: inferredMethod,
       createdAt: asStr(j['createdAt']),
@@ -257,6 +298,88 @@ class Order {
       payments: parsedPayments,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'code': code,
+        if (storeId != null) 'storeId': storeId,
+        if (customerId != null) 'customerId': customerId,
+        if (customerName != null) 'customerName': customerName,
+        'status': status,
+        'orderType': orderType,
+        if (takeawayCode != null && takeawayCode!.isNotEmpty)
+          'takeawayCode': takeawayCode,
+        if (recipientName != null && recipientName!.isNotEmpty)
+          'recipientName': recipientName,
+        if (recipientPhone != null && recipientPhone!.isNotEmpty)
+          'recipientPhone': recipientPhone,
+        if (packagingNote != null && packagingNote!.isNotEmpty)
+          'packagingNote': packagingNote,
+        'subtotal': subtotal,
+        'discount': discount,
+        'total': total,
+        'paid': paid,
+        'debt': debt,
+        if (clientId != null) 'clientId': clientId,
+        if (tableName != null) 'tableName': tableName,
+        if (note != null) 'note': note,
+        if (paymentMethod != null) 'paymentMethod': paymentMethod,
+        if (createdAt != null) 'createdAt': createdAt,
+        'items': items.map((e) => e.toJson()).toList(),
+      };
+
+  Order copyWith({
+    String? id,
+    String? code,
+    String? storeId,
+    String? customerId,
+    String? customerName,
+    String? status,
+    String? orderType,
+    String? takeawayCode,
+    String? recipientName,
+    String? recipientPhone,
+    String? packagingNote,
+    int? subtotal,
+    int? discount,
+    int? total,
+    int? paid,
+    int? debt,
+    String? clientId,
+    String? tableName,
+    String? note,
+    String? paymentMethod,
+    String? createdAt,
+    bool? isOfflinePending,
+    List<OrderItem>? items,
+    List<Payment>? payments,
+  }) =>
+      Order(
+        id: id ?? this.id,
+        code: code ?? this.code,
+        storeId: storeId ?? this.storeId,
+        customerId: customerId ?? this.customerId,
+        customerName: customerName ?? this.customerName,
+        status: status ?? this.status,
+        orderType: orderType ?? this.orderType,
+        takeawayCode: takeawayCode ?? this.takeawayCode,
+        recipientName: recipientName ?? this.recipientName,
+        recipientPhone: recipientPhone ?? this.recipientPhone,
+        packagingNote: packagingNote ?? this.packagingNote,
+        subtotal: subtotal ?? this.subtotal,
+        discount: discount ?? this.discount,
+        total: total ?? this.total,
+        paid: paid ?? this.paid,
+        debt: debt ?? this.debt,
+        clientId: clientId ?? this.clientId,
+        tableName: tableName ?? this.tableName,
+        note: note ?? this.note,
+        paymentMethod: paymentMethod ?? this.paymentMethod,
+        createdAt: createdAt ?? this.createdAt,
+        isOfflinePending: isOfflinePending ?? this.isOfflinePending,
+        items: items ?? this.items,
+        payments: payments ?? this.payments,
+      );
 
   String get effectivePaymentMethod {
     if (paymentMethod != null && paymentMethod!.isNotEmpty) {

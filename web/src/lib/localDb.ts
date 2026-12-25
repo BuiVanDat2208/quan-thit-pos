@@ -200,6 +200,12 @@ export interface LocalOrder {
   clientId?: string;
   code: string;
   storeId: string;
+  orderType?: 'DINE_IN' | 'TAKEAWAY';
+  takeawayCode?: string;
+  recipientName?: string;
+  recipientPhone?: string;
+  pickupNote?: string;
+  packagingNote?: string;
   customerId?: string | null;
   customer?: { id: string; name: string; phone?: string } | null;
   user?: { id: string; name: string; email: string };
@@ -217,6 +223,23 @@ export interface LocalOrder {
   kitchenSentAt?: string;
   items: LocalOrderItem[];
   payments: LocalPayment[];
+  createdAt: string;
+}
+
+export interface LocalNotification {
+  id: string;
+  storeId: string;
+  title: string;
+  message: string;
+  type: 'order' | 'payment' | 'product' | 'info' | 'error';
+  category: 'payment' | 'order' | 'table' | 'staff' | 'info';
+  read: boolean;
+  actorName?: string;
+  orderId?: string;
+  orderCode?: string;
+  tableName?: string;
+  amount?: number;
+  method?: string;
   createdAt: string;
 }
 
@@ -347,6 +370,114 @@ interface LocalDbSchema {
   bankAccounts: LocalBankAccount[];
   einvoiceConfig: LocalEInvoiceConfig;
   einvoices: LocalEInvoice[];
+  notifications: LocalNotification[];
+}
+
+function makeTakeawayCode(db: LocalDbSchema, storeId: string): string {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const existing = db.orders.filter(
+    (o) =>
+      o.storeId === storeId &&
+      (o.orderType === 'TAKEAWAY' || Boolean(o.takeawayCode)) &&
+      (o.createdAt || '').slice(0, 10) === todayStr,
+  );
+  let maxNum = 0;
+  existing.forEach((o) => {
+    const m = (o.takeawayCode || '').match(/(\d+)$/);
+    if (m) maxNum = Math.max(maxNum, Number(m[1]));
+  });
+  return `MV${String(maxNum + 1).padStart(2, '0')}`;
+}
+
+function computeStoreMoneySnapshot(db: LocalDbSchema, storeId: string) {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const storeOrders = db.orders.filter((o) => !storeId || o.storeId === storeId);
+  const paidToday = storeOrders.filter(
+    (o) => o.status === 'PAID' && (o.createdAt || '').slice(0, 10) === todayStr,
+  );
+  let todayCash = 0;
+  let todayVietQr = 0;
+  let todayCard = 0;
+  paidToday.forEach((o) => {
+    (o.payments || []).forEach((p) => {
+      const m = (p.method || '').toUpperCase();
+      if (m === 'CASH') todayCash += Number(p.amount || 0);
+      else if (m === 'VIETQR') todayVietQr += Number(p.amount || 0);
+      else if (m === 'CARD') todayCard += Number(p.amount || 0);
+    });
+  });
+  const todayRevenue = paidToday.reduce((s, o) => s + Number(o.total || 0), 0);
+  const storeTables = db.tables.filter((t) => !storeId || t.storeId === storeId);
+  const activeTables = storeTables.filter(
+    (t) =>
+      t.activeOrderId &&
+      storeOrders.some((o) => o.id === t.activeOrderId && o.status === 'PENDING_PAYMENT'),
+  );
+  const pendingOrders = storeOrders.filter((o) => o.status === 'PENDING_PAYMENT');
+  const provisionalTotal = pendingOrders.reduce((s, o) => s + Number(o.total || 0), 0);
+  const pendingTakeawayCount = pendingOrders.filter(
+    (o) => o.orderType === 'TAKEAWAY' || (!o.tableId && (o.tableName === 'Mang về' || Boolean(o.takeawayCode))),
+  ).length;
+
+  return {
+    storeId,
+    todayRevenue,
+    todayCash,
+    todayVietQr,
+    todayCard,
+    todayOrderCount: paidToday.length,
+    provisionalTotal,
+    activeTableCount: activeTables.length,
+    pendingTakeawayCount,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function recordNotificationAndSync(
+  db: LocalDbSchema,
+  storeId: string,
+  notif?: Omit<LocalNotification, 'id' | 'storeId' | 'read' | 'createdAt'>,
+  extraMoney?: { lastPaymentAmount?: number; lastPaymentMethod?: string; lastOrderCode?: string },
+) {
+  const moneySnap = { ...computeStoreMoneySnapshot(db, storeId), ...extraMoney };
+  let savedNotif: LocalNotification | null = null;
+  if (notif) {
+    savedNotif = {
+      id: genId('ntf'),
+      storeId,
+      read: false,
+      createdAt: new Date().toISOString(),
+      ...notif,
+    };
+    db.notifications.unshift(savedNotif);
+    if (db.notifications.length > 100) db.notifications = db.notifications.slice(0, 100);
+  }
+  saveDb(db);
+
+  broadcastLocalEvent('sync.money', {
+    ...moneySnap,
+    at: moneySnap.updatedAt,
+  });
+
+  if (savedNotif) {
+    broadcastLocalEvent('notification.push', {
+      id: savedNotif.id,
+      storeId: savedNotif.storeId,
+      title: savedNotif.title,
+      message: savedNotif.message,
+      body: savedNotif.message,
+      type: savedNotif.type,
+      category: savedNotif.category,
+      createdByName: savedNotif.actorName,
+      orderId: savedNotif.orderId,
+      orderCode: savedNotif.orderCode,
+      tableName: savedNotif.tableName,
+      amount: savedNotif.amount,
+      method: savedNotif.method,
+      createdAt: savedNotif.createdAt,
+      at: savedNotif.createdAt,
+    });
+  }
 }
 
 function genId(prefix: string): string {
@@ -991,7 +1122,72 @@ function createSeedDb(): LocalDbSchema {
     createdAt: daysAgo(h.day, 3),
   }));
 
+  const openTakeaway1: LocalOrder = {
+    id: 'ord-live-mv1',
+    code: 'QT261295',
+    storeId: 'store-1',
+    orderType: 'TAKEAWAY',
+    takeawayCode: 'MV01',
+    recipientName: 'Chị Hương',
+    recipientPhone: '0918223344',
+    pickupNote: '18:30 ghé lấy',
+    packagingNote: 'Đóng hộp riêng, Nhiều rau, Kèm đũa thìa',
+    customerId: null,
+    customer: null,
+    user: { id: cashier.id, name: cashier.name, email: cashier.email },
+    tableId: null,
+    tableName: 'Mang về #MV01',
+    createdByName: cashier.name,
+    createdByRole: cashier.role,
+    status: 'PENDING_PAYMENT',
+    subtotal: 0,
+    discount: 0,
+    total: 0,
+    paid: 0,
+    debt: 0,
+    note: 'Khách dặn nước chấm riêng',
+    kitchenSentAt: minsAgo(8),
+    items: [
+      {
+        id: 'oi-mv1-1',
+        productId: 'prod-1',
+        qty: 2,
+        price: 139000,
+        discount: 0,
+        name: 'Ba chỉ bò Mỹ nướng tảng',
+        modifiers: [{ name: 'Thêm rau cuốn', price: 10000 }],
+        sentToKitchen: true,
+        product: { name: 'Ba chỉ bò Mỹ nướng tảng' },
+      },
+      {
+        id: 'oi-mv1-2',
+        productId: 'prod-12',
+        qty: 1,
+        price: 65000,
+        discount: 0,
+        name: 'Cơm rang dưa bò cháy cạnh',
+        sentToKitchen: true,
+        product: { name: 'Cơm rang dưa bò cháy cạnh' },
+      },
+      {
+        id: 'oi-mv1-3',
+        productId: 'prod-10',
+        qty: 2,
+        price: 35000,
+        discount: 0,
+        name: 'Trà đào cam sả tươi',
+        modifiers: [{ name: 'Ít đá', price: 0 }],
+        sentToKitchen: true,
+        product: { name: 'Trà đào cam sả tươi' },
+      },
+    ],
+    payments: [],
+    createdAt: minsAgo(9),
+  };
+  recalcOrder(openTakeaway1);
+
   const orders: LocalOrder[] = [
+    openTakeaway1,
     openOrderGarden1,
     openOrderVip1,
     openOrderTable2,
@@ -1063,6 +1259,40 @@ function createSeedDb(): LocalDbSchema {
     },
   ];
 
+  const notifications: LocalNotification[] = [
+    {
+      id: 'ntf-seed-1',
+      storeId: 'store-1',
+      title: 'Đơn Mang về #MV01',
+      message: `Lê Thu Ngân (Nhân viên) tạo đơn mang về #MV01 (Chị Hương) • ${money(openTakeaway1.total)}`,
+      type: 'order',
+      category: 'order',
+      read: false,
+      actorName: cashier.name,
+      orderId: openTakeaway1.id,
+      orderCode: openTakeaway1.code,
+      tableName: 'Mang về #MV01',
+      amount: openTakeaway1.total,
+      createdAt: minsAgo(9),
+    },
+    {
+      id: 'ntf-seed-2',
+      storeId: 'store-1',
+      title: 'Thanh toán +688.000 đ • Bàn 01',
+      message: 'TK: 6522082003 • ĐH #QT261201 (VietQR)',
+      type: 'payment',
+      category: 'payment',
+      read: true,
+      actorName: owner.name,
+      orderId: paidToday1.id,
+      orderCode: paidToday1.code,
+      tableName: 'Bàn 01',
+      amount: paidToday1.total,
+      method: 'VIETQR',
+      createdAt: minsAgo(95),
+    },
+  ];
+
   return {
     version: 2,
     stores,
@@ -1081,6 +1311,7 @@ function createSeedDb(): LocalDbSchema {
     bankAccounts: [{ ...DEFAULT_BANK_ACCOUNT }],
     einvoiceConfig,
     einvoices,
+    notifications,
   };
 }
 
@@ -1101,6 +1332,9 @@ function loadDb(): LocalDbSchema {
         }
         if (!Array.isArray(parsed.einvoices)) {
           parsed.einvoices = [];
+        }
+        if (!Array.isArray(parsed.notifications)) {
+          parsed.notifications = createSeedDb().notifications;
         }
         if (!Array.isArray(parsed.users) || parsed.users.length === 0) {
           parsed.users = createSeedDb().users;
@@ -1269,7 +1503,7 @@ function parsePathAndParams(config: AxiosRequestConfig): {
 
 function adjustStock(db: LocalDbSchema, storeId: string, productId: string, delta: number) {
   const prod = db.products.find((p) => p.id === productId);
-  if (prod && prod.trackStock === false) return null;
+  if (!prod || prod.trackStock === false) return null;
   let row = db.inventory.find((i) => i.storeId === storeId && i.productId === productId);
   if (!row) {
     row = { id: genId('inv'), storeId, productId, qty: 0 };
@@ -1529,7 +1763,15 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
         occupiedSince: null,
       };
       db.tables.push(item);
-      saveDb(db);
+      const tblActor = resolveCurrentUser(db, config);
+      recordNotificationAndSync(db, item.storeId, {
+        title: `Tạo bàn mới • ${item.name}`,
+        message: `Khu vực: ${item.area} • ${item.seats} ghế`,
+        type: 'order',
+        category: 'table',
+        actorName: tblActor.name,
+        tableName: item.name,
+      });
       broadcastLocalEvent('table.created', {
         storeId: item.storeId,
         tableId: item.id,
@@ -2293,7 +2535,55 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
     }
   }
 
+  // ---------------- NOTIFICATIONS ----------------
+  if (path === '/notifications' && method === 'GET') {
+    const list = db.notifications.filter((n) => !activeStoreId || !n.storeId || n.storeId === activeStoreId);
+    return makeResponse(paginate(list, page, limit), config);
+  }
+  if (path === '/notifications/read-all' && (method === 'POST' || method === 'PATCH')) {
+    db.notifications.forEach((n) => {
+      if (!activeStoreId || n.storeId === activeStoreId) n.read = true;
+    });
+    saveDb(db);
+    return makeResponse({ ok: true }, config);
+  }
+  const notifReadMatch = path.match(/^\/notifications\/([^/]+)\/read$/);
+  if (notifReadMatch && (method === 'POST' || method === 'PATCH')) {
+    const target = db.notifications.find((n) => n.id === notifReadMatch[1]);
+    if (target) {
+      target.read = true;
+      saveDb(db);
+    }
+    return makeResponse({ ok: true }, config);
+  }
+
   // ---------------- ORDERS ----------------
+  if (path === '/orders/takeaway' && method === 'GET') {
+    const includeAll = params.status === 'ALL';
+    let list = db.orders.filter((o) => {
+      if (activeStoreId && o.storeId !== activeStoreId) return false;
+      const isTakeaway =
+        o.orderType === 'TAKEAWAY' ||
+        Boolean(o.takeawayCode) ||
+        (!o.tableId && (o.tableName || '').toLowerCase().includes('mang về'));
+      if (!isTakeaway) return false;
+      if (includeAll) return true;
+      if (params.status) return o.status === params.status;
+      return o.status === 'PENDING_PAYMENT' || o.status === 'DRAFT';
+    });
+    if (q) {
+      const term = q.trim().toLowerCase();
+      list = list.filter(
+        (o) =>
+          o.code.toLowerCase().includes(term) ||
+          (o.takeawayCode && o.takeawayCode.toLowerCase().includes(term)) ||
+          (o.recipientName && o.recipientName.toLowerCase().includes(term)) ||
+          (o.recipientPhone && o.recipientPhone.toLowerCase().includes(term)),
+      );
+    }
+    return makeResponse(paginate(list, page, limit), config);
+  }
+
   if (path === '/orders') {
     if (method === 'GET') {
       let list = db.orders.filter((o) => !activeStoreId || o.storeId === activeStoreId);
@@ -2314,6 +2604,7 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
       const rawItems = Array.isArray(body.items)
         ? (body.items as {
             productId: string;
+            name?: string;
             qty: number;
             price: number;
             discount?: number;
@@ -2328,7 +2619,7 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
         : [];
       const items: LocalOrderItem[] = rawItems.map((i) => {
         const p = prodMap.get(i.productId);
-        const name = p?.name || i.productId;
+        const name = (i.name && String(i.name).trim()) || p?.name || i.productId;
         return {
           id: genId('oi'),
           productId: i.productId,
@@ -2352,7 +2643,22 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
       const actor = resolveCurrentUser(db, config);
       const tableId = body.tableId ? String(body.tableId) : null;
       const targetTable = tableId ? db.tables.find((t) => t.id === tableId) : null;
-      const tableName = targetTable?.name || (body.tableName ? String(body.tableName) : 'Mang về');
+      const orderType: 'DINE_IN' | 'TAKEAWAY' =
+        body.orderType === 'TAKEAWAY' || (!targetTable && !tableId)
+          ? 'TAKEAWAY'
+          : 'DINE_IN';
+      const takeawayCode =
+        orderType === 'TAKEAWAY'
+          ? String(body.takeawayCode || makeTakeawayCode(db, orderStoreId))
+          : undefined;
+      const recipientName = body.recipientName ? String(body.recipientName).trim() : undefined;
+      const recipientPhone = body.recipientPhone ? String(body.recipientPhone).trim() : undefined;
+      const pickupNote = body.pickupNote ? String(body.pickupNote).trim() : undefined;
+      const packagingNote = body.packagingNote ? String(body.packagingNote).trim() : undefined;
+      const tableName =
+        orderType === 'TAKEAWAY'
+          ? `Mang về #${takeawayCode}`
+          : targetTable?.name || (body.tableName ? String(body.tableName) : 'Mang về');
       const createdByName = body.createdByName ? String(body.createdByName) : actor.name;
       const createdByRole = body.createdByRole ? String(body.createdByRole) : actor.role;
 
@@ -2361,10 +2667,16 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
         clientId: body.clientId ? String(body.clientId) : undefined,
         code: makeOrderCode(),
         storeId: orderStoreId,
+        orderType,
+        takeawayCode,
+        recipientName,
+        recipientPhone,
+        pickupNote,
+        packagingNote,
         customerId: cust?.id ?? null,
         customer: cust ? { id: cust.id, name: cust.name, phone: cust.phone } : null,
         user: { id: actor.id, name: actor.name, email: actor.email },
-        tableId: targetTable?.id ?? null,
+        tableId: orderType === 'TAKEAWAY' ? null : (targetTable?.id ?? null),
         tableName,
         createdByName,
         createdByRole,
@@ -2385,13 +2697,29 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
       items.forEach((it) => adjustStock(db, orderStoreId, it.productId, -it.qty));
       db.orders.unshift(order);
 
-      const wasTableEmpty = Boolean(targetTable && !targetTable.activeOrderId);
-      if (targetTable) {
+      const wasTableEmpty = Boolean(orderType === 'DINE_IN' && targetTable && !targetTable.activeOrderId);
+      if (orderType === 'DINE_IN' && targetTable) {
         targetTable.activeOrderId = order.id;
         targetTable.occupiedSince = order.createdAt;
       }
 
-      saveDb(db);
+      const orderNotifTitle =
+        order.orderType === 'TAKEAWAY'
+          ? `Đơn Mang về #${order.takeawayCode || order.code}`
+          : `Đơn mới #${order.code} • ${order.tableName}`;
+      const orderNotifMsg = `${order.createdByName || actor.name} tạo đơn${order.recipientName ? ` (${order.recipientName})` : ''} • ${items.length} món • ${money(order.total)}`;
+      recordNotificationAndSync(db, order.storeId, {
+        title: orderNotifTitle,
+        message: orderNotifMsg,
+        type: 'order',
+        category: 'order',
+        actorName: order.createdByName || actor.name,
+        orderId: order.id,
+        orderCode: order.code,
+        tableName: order.tableName,
+        amount: order.total,
+      });
+
       if (targetTable && wasTableEmpty) {
         broadcastLocalEvent('table.opened', {
           storeId: order.storeId,
@@ -2408,6 +2736,9 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
       broadcastLocalEvent('order.created', {
         orderId: order.id,
         orderCode: order.code,
+        orderType: order.orderType,
+        takeawayCode: order.takeawayCode,
+        recipientName: order.recipientName,
         storeId: order.storeId,
         tableId: order.tableId || undefined,
         tableName: order.tableName,
@@ -2415,7 +2746,7 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
         amount: order.total,
         createdByName: order.createdByName,
         createdByRole: order.createdByRole,
-        message: `${order.createdByName || actor.name} vừa tạo đơn #${order.code}${order.tableName ? ` (${order.tableName})` : ''} — ${money(order.total)}`,
+        message: orderNotifMsg,
         at: order.createdAt,
       });
       if (body.sendToKitchen) {
@@ -2442,6 +2773,7 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
     const rawItems = Array.isArray(body.items)
       ? (body.items as {
           productId: string;
+          name?: string;
           qty: number;
           price: number;
           discount?: number;
@@ -2455,7 +2787,7 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
       : [];
     const added: LocalOrderItem[] = rawItems.map((i) => {
       const p = prodMap.get(i.productId);
-      const name = p?.name || i.productId;
+      const name = (i.name && String(i.name).trim()) || p?.name || i.productId;
       return {
         id: genId('oi'),
         productId: i.productId,
@@ -2480,6 +2812,10 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
     if (body.discount !== undefined) {
       order.discount = Math.max(0, Math.round(Number(body.discount || 0)));
     }
+    if (body.recipientName !== undefined) order.recipientName = String(body.recipientName || '').trim() || order.recipientName;
+    if (body.recipientPhone !== undefined) order.recipientPhone = String(body.recipientPhone || '').trim() || order.recipientPhone;
+    if (body.pickupNote !== undefined) order.pickupNote = String(body.pickupNote || '').trim() || order.pickupNote;
+    if (body.packagingNote !== undefined) order.packagingNote = String(body.packagingNote || '').trim() || order.packagingNote;
     if (body.note) {
       order.note = order.note ? `${order.note} | ${String(body.note)}` : String(body.note);
     }
@@ -2487,7 +2823,18 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
       order.kitchenSentAt = new Date().toISOString();
     }
     recalcOrder(order);
-    saveDb(db);
+    const addActor = resolveCurrentUser(db, config);
+    recordNotificationAndSync(db, order.storeId, {
+      title: `Gọi thêm món • ${order.tableName || `#${order.code}`}`,
+      message: `${addActor.name} thêm ${added.length} món • Tổng ${money(order.total)}`,
+      type: 'order',
+      category: 'order',
+      actorName: addActor.name,
+      orderId: order.id,
+      orderCode: order.code,
+      tableName: order.tableName,
+      amount: order.total,
+    });
     broadcastLocalEvent('order.updated', {
       orderId: order.id,
       orderCode: order.code,
@@ -2599,22 +2946,59 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
           openShift.orderCount += 1;
         }
       }
-      saveDb(db);
       const actor = resolveCurrentUser(db, config);
       const defaultBank = db.bankAccounts.find((b) => b.isDefault) || db.bankAccounts[0] || DEFAULT_BANK_ACCOUNT;
+      const placeLabel =
+        order.orderType === 'TAKEAWAY'
+          ? `Mang về #${order.takeawayCode || order.code}`
+          : order.tableName || 'Mang về';
+      const methodLabel =
+        payMethod === 'CASH'
+          ? 'Tiền mặt'
+          : payMethod === 'VIETQR'
+            ? 'VietQR'
+            : payMethod === 'CARD'
+              ? 'Thẻ'
+              : 'Ghi nợ';
+      recordNotificationAndSync(
+        db,
+        order.storeId,
+        {
+          title:
+            payMethod === 'DEBT'
+              ? `Ghi công nợ ${money(amount)} • ${placeLabel}`
+              : `Thanh toán +${money(amount)} • ${placeLabel}`,
+          message: `TK: ${defaultBank.accountNo} • ĐH #${order.code} (${methodLabel})`,
+          type: 'payment',
+          category: 'payment',
+          actorName: actor.name,
+          orderId: order.id,
+          orderCode: order.code,
+          tableName: placeLabel,
+          amount,
+          method: payMethod,
+        },
+        {
+          lastPaymentAmount: amount,
+          lastPaymentMethod: payMethod,
+          lastOrderCode: order.code,
+        },
+      );
       broadcastLocalEvent('payment.received', {
         orderId: order.id,
         orderCode: order.code,
+        orderType: order.orderType,
+        takeawayCode: order.takeawayCode,
         storeId: order.storeId,
         tableId: order.tableId || undefined,
-        tableName: order.tableName,
+        tableName: placeLabel,
         amount,
         method: payMethod,
         total: order.total,
         bankAccountNo: defaultBank.accountNo,
         createdByName: actor.name,
         createdByRole: actor.role,
-        message: `Đã nhận ${money(amount)} (${payMethod}) — đơn #${order.code}${order.tableName ? ` (${order.tableName})` : ''}`,
+        message: `Đã nhận ${money(amount)} (${methodLabel}) — đơn #${order.code} (${placeLabel})`,
         at: new Date().toISOString(),
       });
       return makeResponse(order, config);
@@ -2895,6 +3279,22 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
     });
     saveDb(db);
     return makeResponse({ synced: incoming.length }, config);
+  }
+
+  if (path === '/sync/realtime-state' && method === 'GET') {
+    const moneySnap = computeStoreMoneySnapshot(db, activeStoreId);
+    const notifs = db.notifications
+      .filter((n) => !activeStoreId || !n.storeId || n.storeId === activeStoreId)
+      .slice(0, 50);
+    return makeResponse(
+      {
+        ...moneySnap,
+        money: moneySnap,
+        notifications: notifs,
+        serverTime: new Date().toISOString(),
+      },
+      config,
+    );
   }
 
   if (path === '/sync/pull' && method === 'GET') {

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
@@ -9,11 +8,14 @@ import '../core/vietqr_local.dart';
 import '../models/models.dart';
 import '../providers/app_providers.dart';
 import '../providers/einvoice_provider.dart';
+import '../providers/live_money_provider.dart';
 import '../providers/notification_provider.dart';
 import '../providers/pos_provider.dart';
 import '../providers/tables_provider.dart';
 import '../widgets/barcode_scanner_dialog.dart';
 import '../widgets/vietqr_payment_dialog.dart';
+
+const String _bestSellerCategory = '⭐ Bán chạy';
 
 class PosScreen extends ConsumerStatefulWidget {
   const PosScreen({super.key});
@@ -24,8 +26,13 @@ class PosScreen extends ConsumerStatefulWidget {
 
 class _PosScreenState extends ConsumerState<PosScreen> {
   final _searchCtrl = TextEditingController();
-  Timer? _debounce;
+  final _recipientNameCtrl = TextEditingController();
+  final _recipientPhoneCtrl = TextEditingController();
+  final _packagingNoteCtrl = TextEditingController();
+  String _searchQuery = '';
   String _selectedCategory = 'Tất cả';
+  bool _takeawayBarExpanded = false;
+  bool _savingTakeaway = false;
 
   @override
   void initState() {
@@ -34,21 +41,354 @@ class _PosScreenState extends ConsumerState<PosScreen> {
       ref.read(productsProvider.notifier).load();
       ref.read(customersProvider.notifier).load();
       ref.read(tablesProvider.notifier).load();
+      ref.read(takeawayOrdersProvider.notifier).load();
     });
   }
 
   @override
   void dispose() {
-    _debounce?.cancel();
     _searchCtrl.dispose();
+    _recipientNameCtrl.dispose();
+    _recipientPhoneCtrl.dispose();
+    _packagingNoteCtrl.dispose();
     super.dispose();
   }
 
+  void _syncTakeawayControllers(CartState cart) {
+    if (_recipientNameCtrl.text != cart.recipientName) {
+      _recipientNameCtrl.text = cart.recipientName;
+    }
+    if (_recipientPhoneCtrl.text != cart.recipientPhone) {
+      _recipientPhoneCtrl.text = cart.recipientPhone;
+    }
+    if (_packagingNoteCtrl.text != cart.packagingNote) {
+      _packagingNoteCtrl.text = cart.packagingNote;
+    }
+  }
+
   void _onSearchChanged(String q) {
-    _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 300), () {
-      ref.read(productsProvider.notifier).load(query: q);
-    });
+    setState(() => _searchQuery = q);
+  }
+
+  List<Product> _filterProducts(List<Product> all) {
+    final q = _searchQuery.trim();
+    List<Product> base;
+    if (_selectedCategory == 'Tất cả') {
+      base = all;
+    } else if (_selectedCategory == _bestSellerCategory) {
+      final nonTimed = all.where((p) => !p.isTimed).toList();
+      final preferred = nonTimed.where((p) {
+        final k = searchKey('${p.name} ${p.sku ?? ''}');
+        return k.contains('bbq') ||
+            k.contains('ba chi') ||
+            k.contains('nam bo') ||
+            k.contains('suon sun') ||
+            k.contains('lau thai') ||
+            k.contains('khoai tay') ||
+            k.contains('tiger') ||
+            k.contains('coca');
+      }).toList();
+      base = preferred.isNotEmpty
+          ? preferred
+          : nonTimed.take(8).toList();
+    } else {
+      base = all.where((p) => p.categoryName == _selectedCategory).toList();
+    }
+
+    if (q.isEmpty) return base;
+
+    final scored = <(Product, int)>[];
+    for (final p in base) {
+      final score = fastSearchScore(
+        q,
+        name: p.name,
+        sku: p.sku,
+        barcode: p.barcode,
+        category: p.categoryName,
+      );
+      if (score >= 0) {
+        scored.add((p, score));
+      }
+    }
+    // Nếu đang ở tab danh mục hẹp mà không khớp, tự tìm trên toàn bộ thực đơn
+    if (scored.isEmpty && _selectedCategory != 'Tất cả') {
+      for (final p in all) {
+        final score = fastSearchScore(
+          q,
+          name: p.name,
+          sku: p.sku,
+          barcode: p.barcode,
+          category: p.categoryName,
+        );
+        if (score >= 0) {
+          scored.add((p, score));
+        }
+      }
+    }
+    scored.sort((a, b) => b.$2.compareTo(a.$2));
+    return scored.map((e) => e.$1).toList();
+  }
+
+  void _onSearchSubmitted(String q, List<Product> visible) {
+    if (q.trim().isEmpty || visible.isEmpty) return;
+    final top = visible.first;
+    if (top.isTimed) {
+      _openItemCustomization(top);
+    } else {
+      ref.read(posCartProvider.notifier).addProduct(top);
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          duration: const Duration(milliseconds: 1400),
+          content: Text('+1 ${top.name} (${fmtMoney(top.price)})'),
+        ),
+      );
+    }
+    _searchCtrl.clear();
+    setState(() => _searchQuery = '');
+  }
+
+  /// Bottom sheet ⚡ Nhập món nhanh (Quick Dish) — tên món + giá (chip 1 chạm) + số lượng.
+  Future<void> _openQuickCustomDishSheet() async {
+    final nameCtrl = TextEditingController();
+    final priceCtrl = TextEditingController();
+    final noteCtrl = TextEditingController();
+    int qty = 1;
+    String? errText;
+    const quickPrices = <int>[10000, 20000, 50000, 100000, 150000, 200000];
+
+    final added = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) {
+          final parsedPrice = parseMoneyInput(priceCtrl.text);
+          final previewTotal = parsedPrice * qty;
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              14,
+              16,
+              MediaQuery.of(ctx).viewInsets.bottom + 16,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.bolt_rounded,
+                        color: Theme.of(ctx).colorScheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      const Expanded(
+                        child: Text(
+                          '⚡ Nhập món nhanh',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.of(ctx).pop(false),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: nameCtrl,
+                    autofocus: true,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      labelText: 'Tên món (VD: Bò tơ thêm, Khăn ướt, Phụ thu...)',
+                      prefixIcon: Icon(Icons.restaurant_menu_outlined),
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: priceCtrl,
+                    keyboardType: TextInputType.number,
+                    onChanged: (_) => setDlg(() => errText = null),
+                    decoration: const InputDecoration(
+                      labelText: 'Đơn giá (VND)',
+                      hintText: 'VD: 50000',
+                      prefixIcon: Icon(Icons.payments_outlined),
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: quickPrices.map((p) {
+                      final label = '${p ~/ 1000}k';
+                      final sel = parsedPrice == p;
+                      return ChoiceChip(
+                        label: Text(
+                          label,
+                          style: TextStyle(
+                            fontWeight:
+                                sel ? FontWeight.bold : FontWeight.w500,
+                          ),
+                        ),
+                        selected: sel,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) {
+                          priceCtrl.text = '$p';
+                          setDlg(() => errText = null);
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      const Text(
+                        'Số lượng:',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        icon: const Icon(Icons.remove_circle_outline),
+                        onPressed: qty > 1 ? () => setDlg(() => qty--) : null,
+                      ),
+                      Text(
+                        '$qty',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.add_circle_outline),
+                        onPressed: () => setDlg(() => qty++),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: noteCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Ghi chú bếp (tùy chọn)',
+                      prefixIcon: Icon(Icons.edit_note),
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  if (errText != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      errText!,
+                      style: TextStyle(
+                        color: Theme.of(ctx).colorScheme.error,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  FilledButton.icon(
+                    onPressed: () {
+                      final dishName = nameCtrl.text.trim();
+                      final price = parseMoneyInput(priceCtrl.text);
+                      if (dishName.isEmpty) {
+                        setDlg(() => errText = 'Vui lòng nhập tên món');
+                        return;
+                      }
+                      if (price <= 0) {
+                        setDlg(() => errText = 'Vui lòng nhập hoặc chọn giá hợp lệ');
+                        return;
+                      }
+                      final customProd = Product(
+                        id: 'custom-${DateTime.now().millisecondsSinceEpoch}',
+                        name: dishName,
+                        unit: 'Phần',
+                        price: price,
+                        trackStock: false,
+                        categoryName: 'Món nhanh',
+                      );
+                      ref.read(posCartProvider.notifier).addProduct(
+                            customProd,
+                            qty: qty,
+                            note: noteCtrl.text.trim(),
+                          );
+                      Navigator.of(ctx).pop(true);
+                    },
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                    ),
+                    icon: const Icon(Icons.add_shopping_cart_rounded),
+                    label: Text(
+                      previewTotal > 0
+                          ? 'Thêm ngay (${fmtMoney(previewTotal)})'
+                          : 'Thêm ngay vào đơn',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+
+    nameCtrl.dispose();
+    priceCtrl.dispose();
+    noteCtrl.dispose();
+
+    if (added == true && mounted) {
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          duration: Duration(milliseconds: 1600),
+          content: Text('⚡ Đã thêm món nhanh vào giỏ hàng'),
+        ),
+      );
+    }
+  }
+
+  /// Lưu nhanh đơn Mang về (Gửi bếp) trực tiếp từ thanh giỏ hàng POS.
+  Future<void> _quickSaveTakeaway() async {
+    final cart = ref.read(posCartProvider);
+    if (cart.items.isEmpty || _savingTakeaway) return;
+    setState(() => _savingTakeaway = true);
+    try {
+      final saved = await ref
+          .read(takeawayOrdersProvider.notifier)
+          .saveTakeawayOrder(cart: cart, orderNote: cart.note);
+      final settings = ref.read(settingsProvider);
+      if (settings.printerMac != null) {
+        await ref.read(printerServiceProvider).printTakeawayKitchenTicket(
+              order: saved,
+              paper80: settings.paper80,
+              macAddress: settings.printerMac,
+            );
+      }
+      ref.read(posCartProvider.notifier).clear();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.deepOrange.shade700,
+            content: Text(
+              '🛍️ Đã lưu đơn Mang về ${saved.takeawayCode ?? saved.code} & gửi bếp!',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _savingTakeaway = false);
+    }
   }
 
   Future<void> _scanBarcode() async {
@@ -389,43 +729,115 @@ class _PosScreenState extends ConsumerState<PosScreen> {
     final cart = ref.watch(posCartProvider);
     final cs = Theme.of(context).colorScheme;
 
-    final categories = <String>{'Tất cả'};
+    _syncTakeawayControllers(cart);
+
+    final categories = <String>{_bestSellerCategory, 'Tất cả'};
     for (final p in products.items) {
       if (p.categoryName != null && p.categoryName!.trim().isNotEmpty) {
         categories.add(p.categoryName!.trim());
       }
     }
     final catList = categories.toList();
-    final visibleProducts = _selectedCategory == 'Tất cả'
-        ? products.items
-        : products.items
-            .where((p) => p.categoryName == _selectedCategory)
-            .toList();
+    final visibleProducts = _filterProducts(products.items);
 
     return Column(
       children: [
-        // Thanh tìm kiếm + Quét mã vạch
+        // Chuyển đổi nhanh 2 chế độ: 🍽️ Tại bàn vs 🛍️ Mang về
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: SegmentedButton<String>(
+                  style: SegmentedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    selectedBackgroundColor: cs.primary,
+                    selectedForegroundColor: Colors.white,
+                  ),
+                  segments: const [
+                    ButtonSegment<String>(
+                      value: 'DINE_IN',
+                      label: Text(
+                        '🍽️ Tại bàn',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    ButtonSegment<String>(
+                      value: 'TAKEAWAY',
+                      label: Text(
+                        '🛍️ Mang về',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ],
+                  selected: {cart.orderType},
+                  onSelectionChanged: (sel) {
+                    ref.read(posCartProvider.notifier).setOrderType(sel.first);
+                    if (sel.first == 'TAKEAWAY') {
+                      setState(() => _takeawayBarExpanded = true);
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              // Nút ⚡ Nhập món nhanh (Quick Dish)
+              FilledButton.tonalIcon(
+                onPressed: _openQuickCustomDishSheet,
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 10,
+                  ),
+                ),
+                icon: Icon(Icons.bolt_rounded, size: 18, color: cs.primary),
+                label: Text(
+                  'Món nhanh',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12.5,
+                    color: cs.primary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // Thanh tìm kiếm không dấu + viết tắt (VD: "bc" -> Ba chỉ, "lau" -> Lẩu) + Quét mã
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
           child: Row(
             children: [
               Expanded(
                 child: TextField(
                   controller: _searchCtrl,
+                  textInputAction: TextInputAction.search,
                   onChanged: _onSearchChanged,
+                  onSubmitted: (q) => _onSearchSubmitted(q, visibleProducts),
                   decoration: InputDecoration(
-                    hintText: 'Tìm món nướng, lẩu, đồ uống, SKU...',
-                    prefixIcon: const Icon(Icons.search),
-                    suffixIcon: _searchCtrl.text.isNotEmpty
+                    hintText: 'Tìm nhanh: "bc", "lau", tên món... (Enter thêm)',
+                    prefixIcon: const Icon(Icons.search, size: 20),
+                    suffixIcon: _searchQuery.isNotEmpty
                         ? IconButton(
-                            icon: const Icon(Icons.clear),
+                            icon: const Icon(Icons.clear, size: 18),
                             onPressed: () {
                               _searchCtrl.clear();
-                              ref.read(productsProvider.notifier).load();
+                              setState(() => _searchQuery = '');
                             },
                           )
                         : null,
                     isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 10,
+                    ),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -433,75 +845,234 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              FilledButton.tonalIcon(
+              IconButton.filledTonal(
+                tooltip: 'Quét mã vạch',
                 onPressed: _scanBarcode,
-                icon: const Icon(Icons.qr_code_scanner),
-                label: const Text('Quét'),
+                icon: const Icon(Icons.qr_code_scanner_rounded),
               ),
             ],
           ),
         ),
 
-        // Banner chọn bàn đang phục vụ
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: InkWell(
-            onTap: _pickTableForPos,
-            borderRadius: BorderRadius.circular(10),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-              decoration: BoxDecoration(
-                color: cart.activeTableId != null
-                    ? cs.primary.withOpacity(0.1)
-                    : Colors.grey.shade100,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
+        // Banner Tại bàn HOẶC Thanh thông tin Mang về (có thể thu gọn/mở rộng)
+        if (!cart.isTakeaway)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: InkWell(
+              onTap: _pickTableForPos,
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                decoration: BoxDecoration(
                   color: cart.activeTableId != null
-                      ? cs.primary.withOpacity(0.45)
-                      : Colors.grey.shade300,
+                      ? cs.primary.withOpacity(0.1)
+                      : Colors.grey.shade100,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: cart.activeTableId != null
+                        ? cs.primary.withOpacity(0.45)
+                        : Colors.grey.shade300,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.table_restaurant_rounded,
+                      size: 18,
+                      color: cart.activeTableId != null
+                          ? cs.primary
+                          : Colors.grey.shade700,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Đang gọi món: ${cart.tableName}',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                          color: cart.activeTableId != null
+                              ? cs.primary
+                              : Colors.grey.shade800,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      'Đổi bàn',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: cs.primary,
+                      ),
+                    ),
+                    Icon(Icons.chevron_right, size: 18, color: cs.primary),
+                  ],
                 ),
               ),
-              child: Row(
+            ),
+          )
+        else
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Container(
+              decoration: BoxDecoration(
+                color: cs.primary.withOpacity(0.07),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: cs.primary.withOpacity(0.35)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Icon(
-                    Icons.table_restaurant_rounded,
-                    size: 18,
-                    color: cart.activeTableId != null
-                        ? cs.primary
-                        : Colors.grey.shade700,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Đang gọi món: ${cart.tableName}',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
-                        color: cart.activeTableId != null
-                            ? cs.primary
-                            : Colors.grey.shade800,
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => setState(
+                      () => _takeawayBarExpanded = !_takeawayBarExpanded,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.takeout_dining_rounded,
+                            size: 18,
+                            color: cs.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '🛍️ Mang về (${cart.takeawayCode ?? 'MV'})'
+                              '${cart.recipientName.isNotEmpty ? ' • ${cart.recipientName}' : ''}'
+                              '${cart.recipientPhone.isNotEmpty ? ' (${cart.recipientPhone})' : ''}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 12.5,
+                                color: cs.primary,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            _takeawayBarExpanded ? 'Thu gọn' : 'Người nhận / Đóng gói',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: cs.primary,
+                            ),
+                          ),
+                          Icon(
+                            _takeawayBarExpanded
+                                ? Icons.expand_less
+                                : Icons.expand_more,
+                            size: 18,
+                            color: cs.primary,
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  Text(
-                    'Đổi bàn',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: cs.primary,
+                  if (_takeawayBarExpanded)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _recipientNameCtrl,
+                                  onChanged: (v) => ref
+                                      .read(posCartProvider.notifier)
+                                      .setTakeawayInfo(recipientName: v),
+                                  decoration: const InputDecoration(
+                                    labelText: 'Tên người nhận',
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: Colors.white,
+                                    border: OutlineInputBorder(),
+                                    contentPadding: EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 8,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: TextField(
+                                  controller: _recipientPhoneCtrl,
+                                  keyboardType: TextInputType.phone,
+                                  onChanged: (v) => ref
+                                      .read(posCartProvider.notifier)
+                                      .setTakeawayInfo(recipientPhone: v),
+                                  decoration: const InputDecoration(
+                                    labelText: 'SĐT nhận hàng',
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: Colors.white,
+                                    border: OutlineInputBorder(),
+                                    contentPadding: EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 8,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: _packagingNoteCtrl,
+                            onChanged: (v) => ref
+                                .read(posCartProvider.notifier)
+                                .setTakeawayInfo(packagingNote: v),
+                            decoration: const InputDecoration(
+                              labelText: 'Ghi chú đóng gói',
+                              hintText: 'VD: Đóng hộp riêng, nhiều rau...',
+                              isDense: true,
+                              filled: true,
+                              fillColor: Colors.white,
+                              border: OutlineInputBorder(),
+                              contentPadding: EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: quickPackagingTags.map((tag) {
+                              final selected = cart.packagingNote.contains(tag);
+                              return FilterChip(
+                                label: Text(
+                                  tag,
+                                  style: const TextStyle(fontSize: 11.5),
+                                ),
+                                selected: selected,
+                                visualDensity: VisualDensity.compact,
+                                onSelected: (_) => ref
+                                    .read(posCartProvider.notifier)
+                                    .togglePackagingTag(tag),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  Icon(Icons.chevron_right, size: 18, color: cs.primary),
                 ],
               ),
             ),
           ),
-        ),
 
-        // Lọc nhóm thực đơn
+        // Lọc nhóm thực đơn (⭐ Bán chạy đứng đầu tiên)
         if (catList.length > 1)
           SizedBox(
-            height: 44,
+            height: 42,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
@@ -511,7 +1082,16 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                 final cat = catList[i];
                 final sel = _selectedCategory == cat;
                 return ChoiceChip(
-                  label: Text(cat),
+                  label: Text(
+                    cat,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight:
+                          sel || cat == _bestSellerCategory
+                              ? FontWeight.w700
+                              : FontWeight.normal,
+                    ),
+                  ),
                   selected: sel,
                   visualDensity: VisualDensity.compact,
                   onSelected: (_) => setState(() => _selectedCategory = cat),
@@ -526,24 +1106,34 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             color: Colors.amber.shade50,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
             child: const Text(
-              'Chế độ Offline (SQLite) — Lưu bàn & bán hàng mượt 100%, tự đồng bộ khi có mạng.',
+              'Chế độ Offline (SQLite) — Chọn món 1 chạm mượt 100%, tự đồng bộ khi có mạng.',
               style: TextStyle(fontSize: 11),
             ),
           ),
 
-        // Lưới thực đơn
+        // Lưới thực đơn chọn nhanh 1 chạm (Badge x2 + nút - / + trực tiếp + icon tune)
         Expanded(
           child: RefreshIndicator(
-            onRefresh: () => ref
-                .read(productsProvider.notifier)
-                .load(query: _searchCtrl.text),
+            onRefresh: () => ref.read(productsProvider.notifier).load(),
             child: products.loading && products.items.isEmpty
                 ? const Center(child: CircularProgressIndicator())
                 : visibleProducts.isEmpty
                     ? Center(
-                        child: Text(
-                          products.error ?? 'Chưa có món nào trong danh mục này',
-                          textAlign: TextAlign.center,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              products.error ??
+                                  'Không tìm thấy món phù hợp',
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 10),
+                            FilledButton.tonalIcon(
+                              onPressed: _openQuickCustomDishSheet,
+                              icon: const Icon(Icons.bolt_rounded),
+                              label: const Text('⚡ Nhập món nhanh'),
+                            ),
+                          ],
                         ),
                       )
                     : GridView.builder(
@@ -553,7 +1143,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                           crossAxisCount: 2,
                           mainAxisSpacing: 8,
                           crossAxisSpacing: 8,
-                          childAspectRatio: 1.12,
+                          childAspectRatio: 1.0,
                         ),
                         itemCount: visibleProducts.length,
                         itemBuilder: (_, i) {
@@ -573,14 +1163,17 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                             onLongPress: () => _openItemCustomization(p),
                             child: Card(
                               margin: EdgeInsets.zero,
+                              color: inCart > 0
+                                  ? cs.primary.withOpacity(0.05)
+                                  : Colors.white,
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12),
                                 side: inCart > 0
-                                    ? BorderSide(color: cs.primary, width: 1.8)
+                                    ? BorderSide(color: cs.primary, width: 1.9)
                                     : BorderSide(color: cs.outlineVariant),
                               ),
                               child: Padding(
-                                padding: const EdgeInsets.all(10),
+                                padding: const EdgeInsets.all(9),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
@@ -594,72 +1187,49 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                                             maxLines: 2,
                                             overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(
-                                              fontWeight: FontWeight.w600,
+                                              fontWeight: FontWeight.w700,
                                               fontSize: 13.5,
                                             ),
                                           ),
                                         ),
-                                        if (inCart > 0)
-                                          CircleAvatar(
-                                            radius: 12,
-                                            backgroundColor: cs.primary,
-                                            child: Text(
-                                              '$inCart',
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Row(
-                                      children: [
-                                        if (p.isTimed)
+                                        if (inCart > 0) ...[
+                                          const SizedBox(width: 4),
                                           Container(
                                             padding: const EdgeInsets.symmetric(
-                                              horizontal: 5,
-                                              vertical: 1,
+                                              horizontal: 7,
+                                              vertical: 2,
                                             ),
                                             decoration: BoxDecoration(
-                                              color: Colors.deepPurple.shade50,
+                                              color: cs.primary,
                                               borderRadius:
-                                                  BorderRadius.circular(4),
+                                                  BorderRadius.circular(999),
                                             ),
                                             child: Text(
-                                              'Tính giờ ${p.roundingMinutes}p',
-                                              style: TextStyle(
-                                                fontSize: 10,
-                                                color:
-                                                    Colors.deepPurple.shade700,
-                                                fontWeight: FontWeight.w600,
+                                              'x$inCart',
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w800,
                                               ),
                                             ),
-                                          )
-                                        else if (p.categoryName != null)
-                                          Text(
-                                            p.categoryName!,
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              color: cs.onSurfaceVariant,
-                                            ),
                                           ),
+                                        ],
                                       ],
                                     ),
-                                    const Spacer(),
+                                    const SizedBox(height: 3),
                                     Row(
                                       children: [
                                         Expanded(
                                           child: Text(
                                             p.isTimed
-                                                ? '${fmtNum(p.price)}đ/h'
+                                                ? '${fmtNum(p.price)}đ/h (${p.roundingMinutes}p)'
                                                 : fmtMoney(p.price),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
                                               color: cs.primary,
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 14,
+                                              fontWeight: FontWeight.w800,
+                                              fontSize: 13.5,
                                             ),
                                           ),
                                         ),
@@ -672,12 +1242,12 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                                             padding: const EdgeInsets.all(4),
                                             decoration: BoxDecoration(
                                               color: cs.primaryContainer
-                                                  .withOpacity(0.6),
+                                                  .withOpacity(0.55),
                                               borderRadius:
                                                   BorderRadius.circular(8),
                                             ),
                                             child: Icon(
-                                              Icons.tune_rounded,
+                                              Icons.tune,
                                               size: 16,
                                               color: cs.primary,
                                             ),
@@ -685,6 +1255,124 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                                         ),
                                       ],
                                     ),
+                                    const Spacer(),
+                                    if (inCart > 0 && !p.isTimed)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: cs.primary.withOpacity(0.1),
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                        ),
+                                        child: Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            InkWell(
+                                              onTap: () => ref
+                                                  .read(posCartProvider.notifier)
+                                                  .decrementProduct(p.id),
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.all(4),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.white,
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: Icon(
+                                                  Icons.remove,
+                                                  size: 16,
+                                                  color: cs.primary,
+                                                ),
+                                              ),
+                                            ),
+                                            Text(
+                                              'x$inCart',
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.w800,
+                                                fontSize: 13.5,
+                                                color: cs.primary,
+                                              ),
+                                            ),
+                                            InkWell(
+                                              onTap: () => ref
+                                                  .read(posCartProvider.notifier)
+                                                  .addProduct(p),
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.all(4),
+                                                decoration: BoxDecoration(
+                                                  color: cs.primary,
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: const Icon(
+                                                  Icons.add,
+                                                  size: 16,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      )
+                                    else
+                                      Row(
+                                        children: [
+                                          if (p.isTimed)
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 5,
+                                                vertical: 1,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color:
+                                                    Colors.deepPurple.shade50,
+                                                borderRadius:
+                                                    BorderRadius.circular(4),
+                                              ),
+                                              child: Text(
+                                                'Tính giờ ${p.roundingMinutes}p',
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  color: Colors
+                                                      .deepPurple.shade700,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            )
+                                          else if (p.categoryName != null)
+                                            Expanded(
+                                              child: Text(
+                                                p.categoryName!,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: cs.onSurfaceVariant,
+                                                ),
+                                              ),
+                                            ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            'Chạm +1',
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: cs.primary.withOpacity(0.8),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                   ],
                                 ),
                               ),
@@ -695,10 +1383,10 @@ class _PosScreenState extends ConsumerState<PosScreen> {
           ),
         ),
 
-        // Thanh giỏ hàng dưới cùng
+        // Thanh giỏ hàng dưới cùng (hỗ trợ cả Tại bàn và Lưu Mang về / Thanh toán ngay)
         if (cart.items.isNotEmpty)
           Container(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
             decoration: BoxDecoration(
               color: cs.primaryContainer,
               border: Border(top: BorderSide(color: cs.outlineVariant)),
@@ -706,31 +1394,77 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             child: Row(
               children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${cart.itemCount} món • ${cart.tableName}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: cs.onPrimaryContainer,
+                  child: InkWell(
+                    onTap: _openCartSheet,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${cart.itemCount} món • ${cart.effectiveTableName}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onPrimaryContainer,
+                          ),
                         ),
-                      ),
-                      Text(
-                        fmtMoney(cart.total),
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: cs.onPrimaryContainer,
+                        Text(
+                          fmtMoney(cart.total),
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: cs.onPrimaryContainer,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
+                if (cart.isTakeaway) ...[
+                  OutlinedButton(
+                    onPressed: _savingTakeaway ? null : _quickSaveTakeaway,
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 10,
+                      ),
+                    ),
+                    child: _savingTakeaway
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text(
+                            'Lưu Mang về',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 FilledButton.icon(
                   onPressed: _openCartSheet,
-                  icon: const Icon(Icons.shopping_cart_checkout),
-                  label: const Text('Xem đơn / Thanh toán'),
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                  ),
+                  icon: const Icon(Icons.shopping_cart_checkout, size: 18),
+                  label: Text(
+                    cart.isTakeaway ? 'Thanh toán ngay' : 'Xem đơn / TT',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -815,10 +1549,52 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
     }
   }
 
+  /// Lưu đơn Mang về (Gửi bếp) từ bottom sheet.
+  Future<void> _saveTakeawayAndSendKitchen() async {
+    final cart = ref.read(posCartProvider);
+    if (cart.items.isEmpty) return;
+
+    setState(() => _submitting = true);
+    try {
+      final saved = await ref
+          .read(takeawayOrdersProvider.notifier)
+          .saveTakeawayOrder(
+            cart: cart,
+            orderNote: _orderNoteCtrl.text.trim(),
+          );
+      final settings = ref.read(settingsProvider);
+      if (settings.printerMac != null) {
+        await ref.read(printerServiceProvider).printTakeawayKitchenTicket(
+              order: saved,
+              paper80: settings.paper80,
+              macAddress: settings.printerMac,
+            );
+      }
+      ref.read(posCartProvider.notifier).clear();
+      if (mounted) {
+        Navigator.of(context).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.deepOrange.shade700,
+            content: Text(
+              '🛍️ Đã lưu Mang về ${saved.takeawayCode ?? saved.code} & gửi bếp (${saved.totalItemCount} món)',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
   /// Lưu bàn / Gửi bếp (lưu xuống SQLite bảng `dining_tables`).
   Future<void> _saveToTableAndSendKitchen() async {
     final cart = ref.read(posCartProvider);
     if (cart.items.isEmpty) return;
+    if (cart.isTakeaway) {
+      await _saveTakeawayAndSendKitchen();
+      return;
+    }
 
     final tablesState = ref.read(tablesProvider);
     DiningTable? targetTable = cart.activeTableId != null
@@ -891,7 +1667,11 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
     }
   }
 
-  Future<void> _postPaymentCleanup(Order paidOrder, String? activeTableId) async {
+  Future<void> _postPaymentCleanup(
+    Order paidOrder,
+    String? activeTableId,
+    String? activeTakeawayOrderId,
+  ) async {
     // Tự động phát hành HĐĐT nếu đã bật NĐ70 autoIssue
     if (ref.read(einvoiceProvider).config.autoIssue) {
       await ref.read(einvoiceProvider.notifier).issueForOrder(paidOrder);
@@ -899,6 +1679,12 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
     if (activeTableId != null) {
       await ref.read(tablesProvider.notifier).clearTable(activeTableId);
     }
+    if (activeTakeawayOrderId != null) {
+      await ref
+          .read(takeawayOrdersProvider.notifier)
+          .removeTakeawayOrder(activeTakeawayOrderId);
+    }
+    await ref.read(liveMoneyProvider.notifier).refresh();
   }
 
   Future<void> _checkoutOfflineOrStandalone({
@@ -957,7 +1743,11 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
         ),
       );
       if (paidOk == true && mounted) {
-        await _postPaymentCleanup(localOrder, cart.activeTableId);
+        await _postPaymentCleanup(
+          localOrder,
+          cart.activeTableId,
+          cart.activeTakeawayOrderId,
+        );
         ref.read(posCartProvider.notifier).clear();
         if (mounted) Navigator.of(context).pop();
       }
@@ -965,22 +1755,23 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
     }
 
     final staffName = ref.read(authProvider).user?.name ?? 'Nhân viên';
+    final targetLabel = cart.effectiveTableName;
     await ref.read(notificationProvider.notifier).notify(
-          'Đơn hàng mới #${localOrder.code} (${cart.tableName})',
-          '$staffName vừa tạo đơn #${localOrder.code} (${cart.tableName}) • ${fmtMoney(cart.total)} • $_methodLabel',
+          'Đơn hàng mới #${localOrder.code} ($targetLabel)',
+          '$staffName vừa tạo đơn #${localOrder.code} ($targetLabel) • ${fmtMoney(cart.total)} • $_methodLabel',
           type: 'order',
         );
     await SystemNotificationService.instance.showOrderAlert(
       orderCode: localOrder.code,
       total: cart.total,
-      tableName: cart.tableName,
+      tableName: targetLabel,
       staffName: staffName,
     );
     if (_method != 'DEBT' && payAmount > 0) {
       await SystemNotificationService.instance.showPaymentAlert(
         amount: payAmount,
         orderCode: localOrder.code,
-        tableName: cart.tableName,
+        tableName: targetLabel,
         method: _methodLabel,
       );
     }
@@ -994,7 +1785,11 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
           );
     }
 
-    await _postPaymentCleanup(localOrder, cart.activeTableId);
+    await _postPaymentCleanup(
+      localOrder,
+      cart.activeTableId,
+      cart.activeTakeawayOrderId,
+    );
     ref.read(posCartProvider.notifier).clear();
     if (mounted) {
       Navigator.of(context).pop();
@@ -1035,7 +1830,16 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       'clientId': clientId,
       if (storeId != null) 'storeId': storeId,
       if (cart.customer != null) 'customerId': cart.customer!.id,
-      'tableName': cart.tableName,
+      'orderType': cart.orderType,
+      if (cart.isTakeaway && (cart.takeawayCode ?? '').isNotEmpty)
+        'takeawayCode': cart.takeawayCode,
+      if (cart.isTakeaway && cart.recipientName.trim().isNotEmpty)
+        'recipientName': cart.recipientName.trim(),
+      if (cart.isTakeaway && cart.recipientPhone.trim().isNotEmpty)
+        'recipientPhone': cart.recipientPhone.trim(),
+      if (cart.isTakeaway && cart.packagingNote.trim().isNotEmpty)
+        'packagingNote': cart.packagingNote.trim(),
+      'tableName': cart.effectiveTableName,
       'discount': cart.discount,
       'note': _orderNoteCtrl.text.trim(),
       'items': cart.items.map((e) => e.toOrderItem().toJson()).toList(),
@@ -1095,7 +1899,11 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
           builder: (_) => VietQrPaymentDialog(order: order, dynamicQr: qr),
         );
         if (paidOk == true && mounted) {
-          await _postPaymentCleanup(order, cart.activeTableId);
+          await _postPaymentCleanup(
+            order,
+            cart.activeTableId,
+            cart.activeTakeawayOrderId,
+          );
           ref.read(posCartProvider.notifier).clear();
           if (mounted) Navigator.of(context).pop();
         }
@@ -1110,22 +1918,23 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       }
 
       final staffName = ref.read(authProvider).user?.name ?? 'Nhân viên';
+      final targetLabel = cart.effectiveTableName;
       await ref.read(notificationProvider.notifier).notify(
-            'Đơn hàng mới #${order.code} (${cart.tableName})',
-            '$staffName vừa tạo đơn #${order.code} (${cart.tableName}) • ${fmtMoney(order.total)} • $_methodLabel',
+            'Đơn hàng mới #${order.code} ($targetLabel)',
+            '$staffName vừa tạo đơn #${order.code} ($targetLabel) • ${fmtMoney(order.total)} • $_methodLabel',
             type: 'order',
           );
       await SystemNotificationService.instance.showOrderAlert(
         orderCode: order.code,
         total: order.total,
-        tableName: cart.tableName,
+        tableName: targetLabel,
         staffName: staffName,
       );
       if (_method != 'DEBT' && payAmount > 0) {
         await SystemNotificationService.instance.showPaymentAlert(
           amount: payAmount,
           orderCode: order.code,
-          tableName: cart.tableName,
+          tableName: targetLabel,
           method: _methodLabel,
         );
       }
@@ -1139,7 +1948,11 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
             );
       }
 
-      await _postPaymentCleanup(order, cart.activeTableId);
+      await _postPaymentCleanup(
+        order,
+        cart.activeTableId,
+        cart.activeTakeawayOrderId,
+      );
       ref.read(posCartProvider.notifier).clear();
       if (mounted) {
         Navigator.of(context).pop();
@@ -1217,48 +2030,110 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
               controller: scrollCtrl,
               padding: const EdgeInsets.all(14),
               children: [
-                // Chọn bàn
-                Row(
-                  children: [
-                    const Icon(Icons.table_restaurant_outlined, size: 18),
-                    const SizedBox(width: 6),
-                    const Text(
-                      'Bàn / Phòng:',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        value: currentTableVal,
-                        isDense: true,
-                        decoration: const InputDecoration(
-                          border: OutlineInputBorder(),
-                          contentPadding: EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 8,
-                          ),
-                        ),
-                        items: dropdownOptions
-                            .map(
-                              (t) => DropdownMenuItem<String>(
-                                value: t,
-                                child: Text(t),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (val) {
-                          if (val == null) return;
-                          final tbl =
-                              ref.read(tablesProvider).findByName(val);
-                          ref
-                              .read(posCartProvider.notifier)
-                              .setTable(val, tableId: tbl?.id);
-                        },
+                // Thông tin Mang về (khi chọn chế độ Mang về)
+                if (cart.isTakeaway) ...[
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context)
+                          .colorScheme
+                          .primary
+                          .withOpacity(0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withOpacity(0.35),
                       ),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.takeout_dining_rounded,
+                              size: 18,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              '🛍️ ĐƠN MANG VỀ • ${cart.takeawayCode ?? 'MV'}',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (cart.recipientName.isNotEmpty ||
+                            cart.recipientPhone.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'Người nhận: ${cart.recipientName.isEmpty ? 'Khách lẻ' : cart.recipientName}'
+                            '${cart.recipientPhone.isNotEmpty ? ' • ${cart.recipientPhone}' : ''}',
+                            style: const TextStyle(fontSize: 12.5),
+                          ),
+                        ],
+                        if (cart.packagingNote.isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            'Đóng gói: ${cart.packagingNote}',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ] else ...[
+                  // Chọn bàn
+                  Row(
+                    children: [
+                      const Icon(Icons.table_restaurant_outlined, size: 18),
+                      const SizedBox(width: 6),
+                      const Text(
+                        'Bàn / Phòng:',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: currentTableVal,
+                          isDense: true,
+                          decoration: const InputDecoration(
+                            border: OutlineInputBorder(),
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                          ),
+                          items: dropdownOptions
+                              .map(
+                                (t) => DropdownMenuItem<String>(
+                                  value: t,
+                                  child: Text(t),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: (val) {
+                            if (val == null) return;
+                            final tbl =
+                                ref.read(tablesProvider).findByName(val);
+                            ref
+                                .read(posCartProvider.notifier)
+                                .setTable(val, tableId: tbl?.id);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                ],
                 // Khách hàng
                 ListTile(
                   shape: RoundedRectangleBorder(
@@ -1484,7 +2359,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
             ),
           ),
 
-          // Nút Lưu bàn / Gửi bếp + Thanh toán ngay
+          // Nút Lưu bàn / Lưu Mang về (Gửi bếp) + Thanh toán ngay
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
             child: Row(
@@ -1495,10 +2370,21 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 14),
                     ),
-                    icon: const Icon(Icons.soup_kitchen_outlined, size: 18),
-                    label: const Text(
-                      'Lưu bàn / Gửi bếp',
-                      style: TextStyle(fontWeight: FontWeight.w600),
+                    icon: Icon(
+                      cart.isTakeaway
+                          ? Icons.takeout_dining_outlined
+                          : Icons.soup_kitchen_outlined,
+                      size: 18,
+                    ),
+                    label: Text(
+                      cart.isTakeaway
+                          ? 'Lưu Mang về (Gửi bếp)'
+                          : 'Lưu bàn / Gửi bếp',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12.5,
+                      ),
                     ),
                   ),
                 ),
@@ -1522,9 +2408,9 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                         : Text(
                             _method == 'VIETQR'
                                 ? 'VietQR (${fmtMoney(cart.total)})'
-                                : 'Thanh toán (${fmtMoney(cart.total)})',
+                                : 'Thanh toán ngay (${fmtMoney(cart.total)})',
                             style: const TextStyle(
-                              fontSize: 15,
+                              fontSize: 14.5,
                               fontWeight: FontWeight.bold,
                             ),
                           ),

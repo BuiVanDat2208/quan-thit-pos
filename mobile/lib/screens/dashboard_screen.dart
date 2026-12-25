@@ -5,6 +5,7 @@ import '../core/utils.dart';
 import '../models/models.dart';
 import '../providers/app_providers.dart';
 import '../providers/einvoice_provider.dart';
+import '../providers/live_money_provider.dart';
 import '../providers/pos_provider.dart';
 import '../providers/tables_provider.dart';
 import '../widgets/barcode_scanner_dialog.dart';
@@ -35,7 +36,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
   Future<void> _load() async {
     setState(() => _loading = true);
-    await ref.read(tablesProvider.notifier).load();
+    await Future.wait([
+      ref.read(tablesProvider.notifier).load(),
+      ref.read(takeawayOrdersProvider.notifier).load(),
+      ref.read(liveMoneyProvider.notifier).refresh(),
+    ]);
 
     final localRaw = await ref.read(localDbProvider).getAllLocalOrders();
     final localOrders =
@@ -103,17 +108,31 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final einv = ref.watch(einvoiceProvider);
     final auth = ref.watch(authProvider);
     final store = ref.watch(currentStoreProvider);
+    final liveMoney = ref.watch(liveMoneyProvider);
+    final takeaways = ref.watch(takeawayOrdersProvider);
     final isManagerOrOwner = auth.user?.isManagerOrOwner ?? false;
 
-    final todayRevenue =
+    final fallbackRevenue =
         _todayOrders.fold<int>(0, (sum, o) => sum + o.total);
-    final cashRevenue = _todayOrders
+    final fallbackCash = _todayOrders
         .where((o) => o.effectivePaymentMethod == 'CASH')
         .fold<int>(0, (sum, o) => sum + o.total);
-    final qrRevenue = _todayOrders
+    final fallbackQr = _todayOrders
         .where((o) => o.effectivePaymentMethod == 'VIETQR')
         .fold<int>(0, (sum, o) => sum + o.total);
-    final otherRevenue = todayRevenue - cashRevenue - qrRevenue;
+
+    final useLive = liveMoney.isLiveSynced || liveMoney.todayRevenue > 0;
+    final todayRevenue = useLive ? liveMoney.todayRevenue : fallbackRevenue;
+    final cashRevenue = useLive ? liveMoney.cashTotal : fallbackCash;
+    final qrRevenue = useLive ? liveMoney.vietqrTotal : fallbackQr;
+    final otherRevenue = useLive
+        ? (liveMoney.cardTotal + liveMoney.debtTotal)
+        : (fallbackRevenue - fallbackCash - fallbackQr);
+    final ordersCount =
+        useLive && liveMoney.ordersCount > 0 ? liveMoney.ordersCount : _todayOrders.length;
+    final activeTakeawayCount = takeaways.orders.isNotEmpty
+        ? takeaways.orders.length
+        : liveMoney.activeTakeawayCount;
 
     final cashRatio = todayRevenue > 0
         ? (cashRevenue / todayRevenue).clamp(0.0, 1.0).toDouble()
@@ -123,13 +142,16 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         : 0.5;
 
     final activeTables = tables.tables.where((t) => t.isOccupied).toList();
+    final updatedTime = liveMoney.updatedAt != null
+        ? '${liveMoney.updatedAt!.hour.toString().padLeft(2, '0')}:${liveMoney.updatedAt!.minute.toString().padLeft(2, '0')}'
+        : null;
 
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
         children: [
-          // Header banner Quan Thit
+          // Header banner QUÁN THỊT — SINCE 2020 với Logo chính thức & Live Sync
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
@@ -138,13 +160,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 end: Alignment.bottomRight,
                 colors: [
                   cs.primary,
-                  Colors.deepOrange.shade500,
+                  const Color(0xFF8E1418),
                 ],
               ),
               borderRadius: BorderRadius.circular(18),
               boxShadow: [
                 BoxShadow(
-                  color: cs.primary.withOpacity(0.25),
+                  color: cs.primary.withOpacity(0.28),
                   blurRadius: 12,
                   offset: const Offset(0, 4),
                 ),
@@ -155,21 +177,69 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               children: [
                 Row(
                   children: [
-                    const Icon(
-                      Icons.local_fire_department_rounded,
-                      color: Colors.amberAccent,
-                      size: 26,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        store?.name ?? 'Quan Thit POS',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 17,
-                          fontWeight: FontWeight.bold,
+                    Container(
+                      width: 46,
+                      height: 46,
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.16),
+                            blurRadius: 6,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.asset(
+                          'assets/images/logo.jpg',
+                          fit: BoxFit.contain,
                         ),
-                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            store?.name ?? 'QUÁN THỊT — SINCE 2020',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              _PulsingLiveDot(
+                                active: liveMoney.isLiveSynced ||
+                                    !settings.standaloneMode,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  liveMoney.isLiveSynced
+                                      ? 'Đồng bộ trực tiếp${updatedTime != null ? ' • $updatedTime' : ''}'
+                                      : (settings.standaloneMode
+                                          ? 'Offline SQLite${updatedTime != null ? ' • $updatedTime' : ''}'
+                                          : 'Trực tuyến${updatedTime != null ? ' • $updatedTime' : ''}'),
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
                     Container(
@@ -194,7 +264,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ),
                 const SizedBox(height: 14),
                 const Text(
-                  'Doanh thu hôm nay',
+                  'Tổng thu hôm nay (Đồng bộ Chủ quán & Nhân viên)',
                   style: TextStyle(color: Colors.white70, fontSize: 12),
                 ),
                 const SizedBox(height: 2),
@@ -211,7 +281,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         ),
                       ),
                     ),
-                    if (_loading)
+                    if (_loading || liveMoney.loading)
                       const SizedBox(
                         width: 18,
                         height: 18,
@@ -223,18 +293,22 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                Row(
+                Wrap(
+                  spacing: 14,
+                  runSpacing: 6,
                   children: [
                     _bannerStat(
                       Icons.receipt_long,
-                      '${_todayOrders.length} đơn',
+                      '$ordersCount đơn',
                     ),
-                    const SizedBox(width: 14),
                     _bannerStat(
                       Icons.table_restaurant,
-                      '${tables.occupiedCount}/${tables.tables.length} bàn đang ngồi',
+                      '${tables.occupiedCount}/${tables.tables.length} bàn',
                     ),
-                    const SizedBox(width: 14),
+                    _bannerStat(
+                      Icons.takeout_dining,
+                      '$activeTakeawayCount mang về',
+                    ),
                     _bannerStat(
                       Icons.description_outlined,
                       '${einv.records.length} HĐĐT',
@@ -246,46 +320,64 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           ),
           const SizedBox(height: 14),
 
-          // 4 chỉ số tổng quan nhanh
+          // 4 chỉ số dòng tiền trực tiếp đồng bộ (hiển thị cho cả Chủ quán, Quản lý & Nhân viên)
+          Row(
+            children: [
+              const _PulsingLiveDot(active: true),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'Dòng tiền trực tiếp hôm nay',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () =>
+                    ref.read(liveMoneyProvider.notifier).refresh(),
+                icon: const Icon(Icons.sync, size: 16),
+                label: const Text('Cập nhật', style: TextStyle(fontSize: 12)),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
           GridView.count(
             crossAxisCount: 2,
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             mainAxisSpacing: 8,
             crossAxisSpacing: 8,
-            childAspectRatio: 1.9,
+            childAspectRatio: 1.85,
             children: [
               _kpiCard(
                 context,
-                title: 'Đơn hôm nay',
-                value: '${_todayOrders.length} đơn',
-                icon: Icons.shopping_bag_outlined,
-                color: Colors.blue.shade700,
-              ),
-              _kpiCard(
-                context,
-                title: 'Bàn đang phục vụ',
-                value: '${tables.occupiedCount} / ${tables.tables.length}',
-                icon: Icons.table_restaurant_outlined,
+                title: 'Tổng thu hôm nay',
+                value: fmtMoney(todayRevenue),
+                icon: Icons.payments_outlined,
                 color: cs.primary,
               ),
               _kpiCard(
                 context,
-                title: 'Tạm tính tại bàn',
-                value: fmtMoney(tables.totalProvisionalRevenue),
-                icon: Icons.hourglass_bottom_rounded,
-                color: Colors.orange.shade800,
+                title: 'Tiền mặt',
+                value: fmtMoney(cashRevenue),
+                icon: Icons.account_balance_wallet_outlined,
+                color: Colors.green.shade700,
               ),
               _kpiCard(
                 context,
-                title: 'Loa Heo Vàng',
-                value: settings.speakerEnabled ? 'Đang bật' : 'Đang tắt',
-                icon: settings.speakerEnabled
-                    ? Icons.volume_up_rounded
-                    : Icons.volume_off_rounded,
-                color: settings.speakerEnabled
-                    ? Colors.amber.shade800
-                    : Colors.grey.shade600,
+                title: 'VietQR / Chuyển khoản',
+                value: fmtMoney(qrRevenue),
+                icon: Icons.qr_code_2_rounded,
+                color: Colors.indigo.shade700,
+              ),
+              _kpiCard(
+                context,
+                title: 'Đơn mang về',
+                value: '$activeTakeawayCount đơn chờ',
+                icon: Icons.takeout_dining_outlined,
+                color: Colors.deepOrange.shade700,
               ),
             ],
           ),
@@ -302,11 +394,25 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     children: [
                       Icon(Icons.pie_chart_outline, size: 18, color: cs.primary),
                       const SizedBox(width: 6),
-                      const Text(
-                        'Phân bổ Tiền mặt vs VietQR',
+                      const Expanded(
+                        child: Text(
+                          'Phân bổ Tiền mặt vs VietQR',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 15,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        settings.speakerEnabled
+                            ? 'Loa: Bật'
+                            : 'Loa: Tắt',
                         style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 15,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: settings.speakerEnabled
+                              ? Colors.amber.shade900
+                              : Colors.grey.shade600,
                         ),
                       ),
                     ],
@@ -363,10 +469,27 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           ),
           const SizedBox(height: 14),
 
-          // Lối tắt nghiệp vụ
-          const Text(
-            'Thao tác nhanh',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          // Lối tắt nghiệp vụ (gồm nút + Đặt Mang về nổi bật)
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Thao tác nhanh',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+              ),
+              FilledButton.icon(
+                onPressed: () {
+                  ref.read(posCartProvider.notifier).startNewTakeaway();
+                  ref.read(homeTabIndexProvider.notifier).state = 2;
+                },
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(Icons.takeout_dining_rounded, size: 18),
+                label: const Text('+ Đặt Mang về'),
+              ),
+            ],
           ),
           const SizedBox(height: 10),
           GridView.count(
@@ -379,9 +502,20 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             children: [
               _quickTile(
                 context,
+                icon: Icons.takeout_dining_rounded,
+                label: '+ Đặt Mang về',
+                color: cs.primary,
+                badge: activeTakeawayCount > 0 ? '$activeTakeawayCount' : null,
+                onTap: () {
+                  ref.read(posCartProvider.notifier).startNewTakeaway();
+                  ref.read(homeTabIndexProvider.notifier).state = 2;
+                },
+              ),
+              _quickTile(
+                context,
                 icon: Icons.table_restaurant_rounded,
                 label: 'Sơ đồ bàn',
-                color: cs.primary,
+                color: Colors.orange.shade800,
                 badge: tables.occupiedCount > 0 ? '${tables.occupiedCount}' : null,
                 onTap: () => ref.read(homeTabIndexProvider.notifier).state = 1,
               ),
@@ -459,6 +593,70 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ),
             ],
           ),
+
+          // Đơn Mang về đang chờ
+          if (takeaways.orders.isNotEmpty) ...[
+            const SizedBox(height: 18),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  '🛍️ Đơn Mang về đang chờ (${takeaways.orders.length})',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                TextButton(
+                  onPressed: () {
+                    ref.read(tablesProvider.notifier).selectArea('🛍️ Mang về');
+                    ref.read(homeTabIndexProvider.notifier).state = 1;
+                  },
+                  child: const Text('Quản lý'),
+                ),
+              ],
+            ),
+            ...takeaways.orders.take(3).map(
+                  (o) => Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      leading: CircleAvatar(
+                        backgroundColor: Colors.deepOrange.withOpacity(0.14),
+                        child: Icon(
+                          Icons.takeout_dining_rounded,
+                          color: cs.primary,
+                        ),
+                      ),
+                      title: Text(
+                        '${o.takeawayCode ?? o.code}'
+                        '${(o.recipientName ?? '').isNotEmpty ? ' • ${o.recipientName}' : ''}',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      subtitle: Text(
+                        '${o.totalItemCount} món'
+                        '${(o.recipientPhone ?? '').isNotEmpty ? ' • ${o.recipientPhone}' : ''}'
+                        '${(o.packagingNote ?? '').isNotEmpty ? ' • ${o.packagingNote}' : ''}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Text(
+                        fmtMoney(o.total),
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: cs.primary,
+                          fontSize: 14,
+                        ),
+                      ),
+                      onTap: () {
+                        ref
+                            .read(tablesProvider.notifier)
+                            .selectArea('🛍️ Mang về');
+                        ref.read(homeTabIndexProvider.notifier).state = 1;
+                      },
+                    ),
+                  ),
+                ),
+          ],
 
           // Bàn đang phục vụ
           if (activeTables.isNotEmpty) ...[
@@ -697,6 +895,61 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _PulsingLiveDot extends StatefulWidget {
+  const _PulsingLiveDot({required this.active});
+  final bool active;
+
+  @override
+  State<_PulsingLiveDot> createState() => _PulsingLiveDotState();
+}
+
+class _PulsingLiveDotState extends State<_PulsingLiveDot>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1100),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final baseColor =
+        widget.active ? const Color(0xFF22C55E) : Colors.amber.shade400;
+    return AnimatedBuilder(
+      animation: _ctrl,
+      builder: (_, __) {
+        final glow = (0.25 + (_ctrl.value * 0.55)).clamp(0.0, 1.0).toDouble();
+        return Container(
+          width: 10,
+          height: 10,
+          decoration: BoxDecoration(
+            color: baseColor,
+            shape: BoxShape.circle,
+            boxShadow: [
+              BoxShadow(
+                color: baseColor.withOpacity(glow),
+                blurRadius: 6,
+                spreadRadius: 2 * _ctrl.value,
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

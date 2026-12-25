@@ -4,8 +4,8 @@ import 'providers/app_providers.dart';
 import 'screens/home_shell.dart';
 import 'screens/login_screen.dart';
 
-/// Thương hiệu màu đỏ cam ấm hiện đại của Quan Thit POS.
-const Color quanThitPrimary = Color(0xFFD9381E);
+/// Thương hiệu màu đỏ thẫm chuẩn logo QUÁN THỊT — SINCE 2020.
+const Color quanThitPrimary = Color(0xFFC41E22);
 
 class QuanThitApp extends ConsumerStatefulWidget {
   const QuanThitApp({super.key});
@@ -71,15 +71,30 @@ class _QuanThitAppState extends ConsumerState<QuanThitApp> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Container(
-                      padding: const EdgeInsets.all(16),
+                      width: 104,
+                      height: 104,
+                      padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color: quanThitPrimary.withOpacity(0.12),
-                        shape: BoxShape.circle,
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(24),
+                        border: Border.all(
+                          color: quanThitPrimary.withOpacity(0.22),
+                          width: 1.5,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: quanThitPrimary.withOpacity(0.18),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
                       ),
-                      child: const Icon(
-                        Icons.local_fire_department_rounded,
-                        size: 52,
-                        color: quanThitPrimary,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(16),
+                        child: Image.asset(
+                          'assets/images/logo.jpg',
+                          fit: BoxFit.contain,
+                        ),
                       ),
                     ),
                     const SizedBox(height: 16),

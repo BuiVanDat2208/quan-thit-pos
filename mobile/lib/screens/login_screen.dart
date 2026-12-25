@@ -318,27 +318,30 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   children: [
                     Center(
                       child: Container(
-                        padding: const EdgeInsets.all(18),
+                        width: 118,
+                        height: 118,
+                        padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            colors: [
-                              cs.primary,
-                              Colors.deepOrange.shade400,
-                            ],
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(
+                            color: cs.primary.withOpacity(0.24),
+                            width: 1.5,
                           ),
-                          shape: BoxShape.circle,
                           boxShadow: [
                             BoxShadow(
-                              color: cs.primary.withOpacity(0.28),
-                              blurRadius: 16,
+                              color: cs.primary.withOpacity(0.22),
+                              blurRadius: 18,
                               offset: const Offset(0, 6),
                             ),
                           ],
                         ),
-                        child: const Icon(
-                          Icons.local_fire_department_rounded,
-                          size: 52,
-                          color: Colors.white,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(16),
+                          child: Image.asset(
+                            'assets/images/logo.jpg',
+                            fit: BoxFit.contain,
+                          ),
                         ),
                       ),
                     ),

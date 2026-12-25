@@ -50,6 +50,7 @@ jobs:
         run: |
           flutter create --org vn.quanthit --project-name quan_thit --platforms=android .
           flutter pub get
+          dart run flutter_launcher_icons
 
       - name: Analyze Dart code (fail on errors with annotations)
         working-directory: mobile

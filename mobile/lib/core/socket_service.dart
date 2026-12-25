@@ -13,6 +13,9 @@ class SocketService {
   final _orderCreatedCtrl = StreamController<Map<String, dynamic>>.broadcast();
   final _tableCreatedCtrl = StreamController<Map<String, dynamic>>.broadcast();
   final _inventoryCtrl = StreamController<Map<String, dynamic>>.broadcast();
+  final _moneySyncCtrl = StreamController<Map<String, dynamic>>.broadcast();
+  final _notificationPushCtrl =
+      StreamController<Map<String, dynamic>>.broadcast();
   final _connCtrl = StreamController<bool>.broadcast();
 
   Stream<Map<String, dynamic>> get onPaymentReceived => _paymentCtrl.stream;
@@ -22,6 +25,9 @@ class SocketService {
   Stream<Map<String, dynamic>> get tableCreatedStream =>
       _tableCreatedCtrl.stream;
   Stream<Map<String, dynamic>> get onInventoryUpdated => _inventoryCtrl.stream;
+  Stream<Map<String, dynamic>> get moneySyncStream => _moneySyncCtrl.stream;
+  Stream<Map<String, dynamic>> get notificationPushStream =>
+      _notificationPushCtrl.stream;
   Stream<bool> get onConnectionChanged => _connCtrl.stream;
   bool get isConnected => _connected;
 
@@ -42,8 +48,14 @@ class SocketService {
         .disableAutoConnect()
         .enableReconnection()
         .setReconnectionDelay(3000)
-        .setAuth({'token': accessToken})
-        .setExtraHeaders({'Authorization': 'Bearer $accessToken'})
+        .setAuth({
+          'token': accessToken,
+          if (storeId != null) 'storeId': storeId,
+        })
+        .setExtraHeaders({
+          'Authorization': 'Bearer $accessToken',
+          if (storeId != null) 'X-Store-Id': storeId,
+        })
         .build();
 
     _socket = io.io('$cleanUrl/realtime', opts);
@@ -91,12 +103,23 @@ class SocketService {
       if (map.isNotEmpty) _inventoryCtrl.add(map);
     });
 
+    _socket!.on('sync.money', (data) {
+      final map = asMap(data);
+      if (map.isNotEmpty) _moneySyncCtrl.add(map);
+    });
+
+    _socket!.on('notification.push', (data) {
+      final map = asMap(data);
+      if (map.isNotEmpty) _notificationPushCtrl.add(map);
+    });
+
     _socket!.connect();
   }
 
   void joinStore(String storeId) {
     _currentStoreId = storeId;
     if (_socket != null && _connected) {
+      _socket!.emit('join.store', {'storeId': storeId});
       _socket!.emit('join', {'storeId': storeId, 'room': 'store:$storeId'});
       _socket!.emit('joinStore', storeId);
     }
@@ -118,6 +141,8 @@ class SocketService {
     _orderCreatedCtrl.close();
     _tableCreatedCtrl.close();
     _inventoryCtrl.close();
+    _moneySyncCtrl.close();
+    _notificationPushCtrl.close();
     _connCtrl.close();
   }
 }

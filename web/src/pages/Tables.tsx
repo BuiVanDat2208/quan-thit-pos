@@ -36,9 +36,19 @@ export default function Tables() {
   const { storeId, user } = useAuth();
   const { autoPrint } = useSettings();
 
+  const [viewTab, setViewTab] = useState<'tables' | 'takeaway'>(
+    searchParams.get('tab') === 'takeaway' ? 'takeaway' : 'tables',
+  );
   const [selectedArea, setSelectedArea] = useState('Tất cả');
   const [nowMs, setNowMs] = useState(Date.now());
   const [activeTableId, setActiveTableId] = useState<string | null>(searchParams.get('tableId'));
+
+  // Payment modal for a takeaway order
+  const [takeawayPayOrder, setTakeawayPayOrder] = useState<LocalOrder | null>(null);
+  const [takeawayPayMethod, setTakeawayPayMethod] = useState<PayMethod>('CASH');
+  const [takeawayCashGiven, setTakeawayCashGiven] = useState(0);
+  const [takeawayQrInfo, setTakeawayQrInfo] = useState<VietQrInfo | null>(null);
+  const [takeawayPaying, setTakeawayPaying] = useState(false);
 
   // Add Table / Area modal
   const [addOpen, setAddOpen] = useState(false);
@@ -83,7 +93,13 @@ export default function Tables() {
     },
   });
 
+  const { data: takeawayData, isLoading: takeawayLoading } = useQuery({
+    queryKey: ['takeaway-orders', storeId],
+    queryFn: async () => listOf<LocalOrder>((await api.get('/orders/takeaway')).data),
+  });
+
   const tables = tablesData || [];
+  const takeawayOrders = takeawayData || [];
 
   const areas = useMemo(() => {
     const base = ['Tầng 1', 'Tầng 2', 'Sân vườn', 'Phòng VIP'];
@@ -101,10 +117,17 @@ export default function Tables() {
     [tables, activeTableId],
   );
 
-  // Sync ?tableId query param if opened from Dashboard
+  // Sync ?tableId and ?tab query params if opened from Dashboard / Layout
   useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (tabParam === 'takeaway') {
+      setViewTab('takeaway');
+    } else if (tabParam === 'tables') {
+      setViewTab('tables');
+    }
     const qId = searchParams.get('tableId');
     if (qId && tables.some((t) => t.id === qId)) {
+      setViewTab('tables');
       setActiveTableId(qId);
     }
   }, [searchParams, tables]);
@@ -351,6 +374,117 @@ export default function Tables() {
     }
   };
 
+  const takeawayKitchenMut = useMutation({
+    mutationFn: async (ord: LocalOrder) => (await api.post(`/orders/${ord.id}/kitchen`, {})).data,
+    onSuccess: (_data, ord) => {
+      printKitchenTicket({
+        code: ord.code,
+        tableName: `Mang về #${ord.takeawayCode || ord.code}`,
+        orderType: 'TAKEAWAY',
+        takeawayCode: ord.takeawayCode,
+        recipientName: ord.recipientName,
+        recipientPhone: ord.recipientPhone,
+        pickupNote: ord.pickupNote,
+        packagingNote: ord.packagingNote,
+        createdAt: new Date().toISOString(),
+        cashier: user?.name || user?.email,
+        note: ord.note,
+        items: ord.items.map((it) => ({
+          name: it.product?.name || it.name,
+          qty: it.qty,
+          modifiers: it.modifiers,
+          note: it.note,
+        })),
+      });
+      toast.success(`🍳 Đã in phiếu bếp đơn Mang về #${ord.takeawayCode || ord.code}`);
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
+      qc.invalidateQueries({ queryKey: ['orders'] });
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  });
+
+  const openTakeawayPayModal = (ord: LocalOrder) => {
+    setTakeawayPayOrder(ord);
+    setTakeawayPayMethod('CASH');
+    setTakeawayCashGiven(Math.max(0, ord.total - ord.paid));
+    setTakeawayQrInfo(null);
+  };
+
+  const startTakeawayVietQr = async () => {
+    if (!takeawayPayOrder) return;
+    setTakeawayPaying(true);
+    try {
+      const qr = (await api.post(`/orders/${takeawayPayOrder.id}/vietqr`, {})).data as VietQrInfo;
+      setTakeawayQrInfo(qr);
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setTakeawayPaying(false);
+    }
+  };
+
+  const finishTakeawayPayment = async (methodOverride?: PayMethod) => {
+    const ord = takeawayPayOrder;
+    if (!ord) return;
+    const m = methodOverride || takeawayPayMethod;
+    const remain = Math.max(0, ord.total - ord.paid);
+    const placeLabel = `Mang về #${ord.takeawayCode || ord.code}`;
+    setTakeawayPaying(true);
+    try {
+      await api.post(`/orders/${ord.id}/pay`, { method: m, amount: remain });
+      announcePayment(remain);
+      alertPaymentReceived({
+        orderId: ord.id,
+        orderCode: ord.code,
+        amount: remain,
+        method: m,
+        tableName: placeLabel,
+        bankAccountNo: takeawayQrInfo?.bankAccount?.accountNo || getLocalDefaultBankAccountNo(),
+        actorName: user?.name || user?.phone,
+      });
+      if (autoPrint) {
+        printReceipt({
+          code: ord.code,
+          createdAt: ord.createdAt,
+          cashier: user?.name || user?.email,
+          tableName: placeLabel,
+          orderType: 'TAKEAWAY',
+          takeawayCode: ord.takeawayCode,
+          recipientName: ord.recipientName,
+          recipientPhone: ord.recipientPhone,
+          pickupNote: ord.pickupNote,
+          packagingNote: ord.packagingNote,
+          customerName: ord.customer?.name,
+          items: ord.items.map((it) => ({
+            name: it.product?.name || it.name,
+            qty: it.qty,
+            price: it.price,
+            discount: it.discount,
+            modifiers: it.modifiers,
+            note: it.note,
+          })),
+          subtotal: ord.subtotal,
+          discount: ord.discount,
+          total: ord.total,
+          paid: m === 'CASH' ? Math.max(remain, takeawayCashGiven) : remain,
+          change: m === 'CASH' ? Math.max(0, takeawayCashGiven - remain) : 0,
+          method: m,
+        });
+      }
+      toast.success(`✅ Đã thanh toán & giao khách ${placeLabel} (${money(remain)})!`, { skipNotif: true });
+      setTakeawayPayOrder(null);
+      setTakeawayQrInfo(null);
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
+      qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['shift-current'] });
+      qc.invalidateQueries({ queryKey: ['report-summary'] });
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setTakeawayPaying(false);
+    }
+  };
+
   const handleAddTableSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!newTable.name.trim()) return toast.error('Vui lòng nhập tên bàn / phòng');
@@ -365,15 +499,20 @@ export default function Tables() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">🍽️ Sơ đồ Bàn / Phòng</h1>
+          <h1 className="text-xl font-bold text-slate-900">🍽️ Sơ đồ Bàn &amp; Đơn Mang về</h1>
           <p className="text-xs text-slate-500">
             Đang phục vụ: <b className="text-brand-600">{occupiedCount}</b> / {tables.length} bàn • Trống:{' '}
-            <b className="text-emerald-600">{Math.max(0, tables.length - occupiedCount)}</b>
+            <b className="text-emerald-600">{Math.max(0, tables.length - occupiedCount)}</b> • Mang về chờ lấy:{' '}
+            <b className="text-amber-600">{takeawayOrders.length}</b>
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn-outline" onClick={() => nav('/pos')}>
-            🛍️ Bán mang về
+          <button
+            type="button"
+            className="btn bg-amber-500 font-bold text-white shadow-sm hover:bg-amber-600"
+            onClick={() => nav('/pos?mode=takeaway')}
+          >
+            🛍️ + Đặt Mang về
           </button>
           <button type="button" className="btn-primary" onClick={() => setAddOpen(true)}>
             + Thêm bàn / khu vực
@@ -381,142 +520,334 @@ export default function Tables() {
         </div>
       </div>
 
-      {/* Area Tabs */}
-      <div className="flex gap-1.5 overflow-x-auto pb-1">
-        {areas.map((area) => {
-          const countInArea = area === 'Tất cả' ? tables.length : tables.filter((t) => t.area === area).length;
-          const occInArea =
-            area === 'Tất cả'
-              ? occupiedCount
-              : tables.filter((t) => t.area === area && t.status === 'OCCUPIED').length;
-          const active = selectedArea === area;
-          return (
-            <button
-              key={area}
-              type="button"
-              onClick={() => setSelectedArea(area)}
-              className={`flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-                active
-                  ? 'bg-brand-500 text-white shadow-sm'
-                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              <span>{area}</span>
-              <span
-                className={`rounded-full px-1.5 py-0.2 text-[10px] ${
-                  active ? 'bg-white/25 text-white' : 'bg-slate-100 text-slate-600'
-                }`}
-              >
-                {occInArea}/{countInArea}
-              </span>
-            </button>
-          );
-        })}
+      {/* Primary View Switcher: Sơ đồ bàn vs Đơn Mang về (with live badge!) */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
+        <button
+          type="button"
+          onClick={() => {
+            setViewTab('tables');
+            searchParams.delete('tab');
+            setSearchParams(searchParams, { replace: true });
+          }}
+          className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition ${
+            viewTab === 'tables'
+              ? 'bg-brand-600 text-white shadow-sm'
+              : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <span>🍽️ Sơ đồ Bàn / Phòng</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-xs ${
+              viewTab === 'tables' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+            }`}
+          >
+            {occupiedCount}/{tables.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setViewTab('takeaway');
+            searchParams.set('tab', 'takeaway');
+            setSearchParams(searchParams, { replace: true });
+          }}
+          className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition ${
+            viewTab === 'takeaway'
+              ? 'bg-amber-500 text-white shadow-sm'
+              : 'border border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+          }`}
+        >
+          <span>🛍️ Đơn Mang về</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-xs font-extrabold ${
+              viewTab === 'takeaway'
+                ? 'bg-white text-amber-700'
+                : takeawayOrders.length > 0
+                  ? 'bg-brand-600 text-white'
+                  : 'bg-amber-200/70 text-amber-900'
+            }`}
+          >
+            {takeawayOrders.length}
+          </span>
+        </button>
       </div>
 
-      {/* Legend */}
-      <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-3 w-3 rounded-full border border-emerald-400 bg-emerald-100" /> Bàn trống (Chạm để gọi món)
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-3 w-3 rounded-full bg-brand-500" /> Đang phục vụ (Chạm để quản lý bàn &amp; thanh toán)
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-3 w-3 rounded-full bg-amber-400" /> Phòng VIP tính giờ
-        </span>
-      </div>
-
-      {/* Visual Table Grid */}
-      {isLoading ? (
-        <div className="card py-12 text-center text-sm text-slate-400">Đang tải sơ đồ bàn...</div>
-      ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-          {filteredTables.map((t) => {
-            const occupied = t.status === 'OCCUPIED' && !!t.activeOrder;
-            const ord = t.activeOrder;
-            const itemCount = ord ? ord.items.reduce((s, i) => s + Number(i.qty || 1), 0) : 0;
-            const elapsedMins =
-              occupied && (t.occupiedSince || ord?.createdAt)
-                ? Math.max(1, Math.floor((nowMs - new Date(t.occupiedSince || ord!.createdAt).getTime()) / 60000))
-                : 0;
-            const liveTimedEstimate =
-              occupied && t.isTimedRoom && t.hourlyRate
-                ? Math.round(roundTimedHours(elapsedMins, t.roundMinutes || 15) * t.hourlyRate)
-                : 0;
-
-            return (
+      {viewTab === 'takeaway' ? (
+        /* Dedicated Takeaway Orders View */
+        <div className="space-y-3">
+          {takeawayLoading ? (
+            <div className="card py-12 text-center text-sm text-slate-400">Đang tải danh sách đơn mang về...</div>
+          ) : takeawayOrders.length === 0 ? (
+            <div className="card flex flex-col items-center justify-center py-12 text-center">
+              <div className="text-4xl">🛍️</div>
+              <div className="mt-2 text-base font-bold text-slate-800">Chưa có đơn Mang về nào đang chờ lấy</div>
+              <p className="mt-1 text-xs text-slate-500">
+                Tạo nhanh đơn mang về để in phiếu bếp, theo dõi đóng gói và thanh toán khi khách đến nhận.
+              </p>
               <button
-                key={t.id}
                 type="button"
-                onClick={() => {
-                  if (!occupied) {
-                    nav(`/pos?tableId=${t.id}`);
-                  } else {
-                    setActiveTableId(t.id);
-                  }
-                }}
-                className={`group relative flex flex-col justify-between rounded-2xl border-2 p-3.5 text-left transition active:scale-[0.98] ${
-                  occupied
-                    ? 'border-brand-500 bg-gradient-to-br from-brand-50 via-white to-orange-50 shadow-md hover:shadow-lg'
-                    : 'border-slate-200 bg-white shadow-sm hover:border-emerald-400 hover:bg-emerald-50/30'
-                }`}
+                onClick={() => nav('/pos?mode=takeaway')}
+                className="btn-primary mt-4 px-5 py-2.5 text-sm font-bold"
               >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
+                🛍️ + Tạo đơn Mang về ngay
+              </button>
+            </div>
+          ) : (
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {takeawayOrders.map((ord) => {
+                const mvCode = ord.takeawayCode || ord.code;
+                const itemCount = ord.items.reduce((s, i) => s + Number(i.qty || 1), 0);
+                return (
+                  <div
+                    key={ord.id}
+                    className="flex flex-col justify-between rounded-2xl border-2 border-amber-300 bg-white p-4 shadow-sm transition hover:shadow-md"
+                  >
                     <div>
-                      <div className="text-base font-extrabold text-slate-900">{t.name}</div>
-                      <div className="text-[11px] text-slate-500">
-                        {t.area} • {t.seats} ghế
+                      <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="rounded-lg bg-brand-600 px-2.5 py-0.5 font-mono text-sm font-extrabold text-white shadow-sm">
+                              #{mvCode}
+                            </span>
+                            <span className="font-mono text-xs text-slate-400">#{ord.code}</span>
+                          </div>
+                          <div className="mt-1.5 text-sm font-bold text-slate-900">
+                            👤 {ord.recipientName || ord.customer?.name || 'Khách mang về'}
+                            {(ord.recipientPhone || ord.customer?.phone) && (
+                              <span className="ml-1.5 font-mono text-xs font-semibold text-brand-700">
+                                {ord.recipientPhone || ord.customer?.phone}
+                              </span>
+                            )}
+                          </div>
+                          {ord.pickupNote && (
+                            <div className="mt-0.5 text-xs text-slate-600">🕒 {ord.pickupNote}</div>
+                          )}
+                        </div>
+                        <div className="text-right">
+                          <span className="inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                            ⏱️ {formatElapsed(ord.createdAt, nowMs)}
+                          </span>
+                          <div className="mt-1 text-[11px] font-medium">
+                            {ord.kitchenSentAt ? (
+                              <span className="text-emerald-700">🍳 Đã báo bếp</span>
+                            ) : (
+                              <span className="text-amber-700">⏳ Chưa báo bếp</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {ord.packagingNote && (
+                        <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900">
+                          <b>📦 Đóng gói:</b> {ord.packagingNote}
+                        </div>
+                      )}
+                      {ord.note && (
+                        <div className="mt-1.5 text-xs italic text-slate-500">📝 {ord.note}</div>
+                      )}
+
+                      <div className="mt-2.5 max-h-40 space-y-1.5 overflow-y-auto border-t border-slate-100 pt-2 text-xs">
+                        {ord.items.map((it) => {
+                          const modExtra = (it.modifiers || []).reduce((s, m) => s + Number(m.price || 0), 0);
+                          return (
+                            <div key={it.id} className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <span className="font-bold text-slate-800">
+                                  {it.qty}x {it.product?.name || it.name}
+                                </span>
+                                {!!it.modifiers?.length && (
+                                  <div className="text-[11px] text-slate-500">
+                                    + {it.modifiers.map((m) => m.name).join(', ')}
+                                  </div>
+                                )}
+                                {it.note && <div className="italic text-brand-700">★ {it.note}</div>}
+                              </div>
+                              <span className="whitespace-nowrap font-semibold text-slate-700">
+                                {money(Math.round(it.qty * (it.price + modExtra) - (it.discount || 0)))}
+                              </span>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                        occupied ? 'bg-brand-500 text-white' : 'bg-emerald-100 text-emerald-700'
-                      }`}
-                    >
-                      {occupied ? 'Có khách' : 'Trống'}
-                    </span>
+
+                    <div className="mt-3 border-t border-slate-100 pt-2.5">
+                      <div className="mb-2.5 flex items-center justify-between">
+                        <span className="text-xs text-slate-500">{fmt(itemCount)} món</span>
+                        <span className="text-lg font-extrabold text-brand-600">{money(ord.total)}</span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <button
+                          type="button"
+                          className="btn-outline px-2 py-2 text-xs font-bold"
+                          onClick={() => nav(`/pos?mode=takeaway&orderId=${ord.id}`)}
+                        >
+                          ➕ Thêm món
+                        </button>
+                        <button
+                          type="button"
+                          className="btn bg-amber-500 px-2 py-2 text-xs font-bold text-white hover:bg-amber-600"
+                          disabled={takeawayKitchenMut.isPending}
+                          onClick={() => takeawayKitchenMut.mutate(ord)}
+                        >
+                          🍳 In bếp
+                        </button>
+                        <button
+                          type="button"
+                          className="btn bg-emerald-600 px-2 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                          onClick={() => openTakeawayPayModal(ord)}
+                        >
+                          💳 Giao &amp; Thu
+                        </button>
+                      </div>
+                    </div>
                   </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
+          {/* Area Tabs */}
+          <div className="flex gap-1.5 overflow-x-auto pb-1">
+            {areas.map((area) => {
+              const countInArea = area === 'Tất cả' ? tables.length : tables.filter((t) => t.area === area).length;
+              const occInArea =
+                area === 'Tất cả'
+                  ? occupiedCount
+                  : tables.filter((t) => t.area === area && t.status === 'OCCUPIED').length;
+              const active = selectedArea === area;
+              return (
+                <button
+                  key={area}
+                  type="button"
+                  onClick={() => setSelectedArea(area)}
+                  className={`flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                    active
+                      ? 'bg-brand-600 text-white shadow-sm'
+                      : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <span>{area}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.2 text-[10px] ${
+                      active ? 'bg-white/25 text-white' : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {occInArea}/{countInArea}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
 
-                  {t.isTimedRoom && (
-                    <div className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                      ⏱️ {money(t.hourlyRate || 150000)}/giờ
-                    </div>
-                  )}
-                </div>
+          {/* Legend */}
+          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-3 w-3 rounded-full border border-emerald-400 bg-emerald-100" /> Bàn trống (Chạm để gọi món)
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-3 w-3 rounded-full bg-brand-600" /> Đang phục vụ (Chạm để quản lý bàn &amp; thanh toán)
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-3 w-3 rounded-full bg-amber-400" /> Phòng VIP tính giờ
+            </span>
+          </div>
 
-                {occupied && ord ? (
-                  <div className="mt-3 space-y-1 border-t border-brand-200/70 pt-2">
-                    <div className="flex items-center justify-between text-xs text-slate-600">
-                      <span className="font-mono font-semibold text-brand-700">#{ord.code}</span>
-                      <span>⏱️ {formatElapsed(t.occupiedSince || ord.createdAt, nowMs)}</span>
+          {/* Visual Table Grid */}
+          {isLoading ? (
+            <div className="card py-12 text-center text-sm text-slate-400">Đang tải sơ đồ bàn...</div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+              {filteredTables.map((t) => {
+                const occupied = t.status === 'OCCUPIED' && !!t.activeOrder;
+                const ord = t.activeOrder;
+                const itemCount = ord ? ord.items.reduce((s, i) => s + Number(i.qty || 1), 0) : 0;
+                const elapsedMins =
+                  occupied && (t.occupiedSince || ord?.createdAt)
+                    ? Math.max(1, Math.floor((nowMs - new Date(t.occupiedSince || ord!.createdAt).getTime()) / 60000))
+                    : 0;
+                const liveTimedEstimate =
+                  occupied && t.isTimedRoom && t.hourlyRate
+                    ? Math.round(roundTimedHours(elapsedMins, t.roundMinutes || 15) * t.hourlyRate)
+                    : 0;
+
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      if (!occupied) {
+                        nav(`/pos?tableId=${t.id}`);
+                      } else {
+                        setActiveTableId(t.id);
+                      }
+                    }}
+                    className={`group relative flex flex-col justify-between rounded-2xl border-2 p-3.5 text-left transition active:scale-[0.98] ${
+                      occupied
+                        ? 'border-brand-500 bg-gradient-to-br from-brand-50 via-white to-orange-50 shadow-md hover:shadow-lg'
+                        : 'border-slate-200 bg-white shadow-sm hover:border-emerald-400 hover:bg-emerald-50/30'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-base font-extrabold text-slate-900">{t.name}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {t.area} • {t.seats} ghế
+                          </div>
+                        </div>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            occupied ? 'bg-brand-600 text-white' : 'bg-emerald-100 text-emerald-700'
+                          }`}
+                        >
+                          {occupied ? 'Có khách' : 'Trống'}
+                        </span>
+                      </div>
+
+                      {t.isTimedRoom && (
+                        <div className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                          ⏱️ {money(t.hourlyRate || 150000)}/giờ
+                        </div>
+                      )}
                     </div>
-                    <div className="flex items-center justify-between text-xs text-slate-600">
-                      <span>{fmt(itemCount)} món</span>
-                      <span className={ord.kitchenSentAt ? 'text-emerald-700' : 'text-amber-700 font-medium'}>
-                        {ord.kitchenSentAt ? '🍳 Đã báo bếp' : '⏳ Chưa báo bếp'}
-                      </span>
-                    </div>
-                    <div className="pt-0.5 text-right text-base font-extrabold text-brand-600">
-                      {money(ord.total)}
-                    </div>
-                    {liveTimedEstimate > 0 && (
-                      <div className="text-right text-[10px] text-amber-700">
-                        Giờ phòng hiện tại ~ {money(liveTimedEstimate)}
+
+                    {occupied && ord ? (
+                      <div className="mt-3 space-y-1 border-t border-brand-200/70 pt-2">
+                        <div className="flex items-center justify-between text-xs text-slate-600">
+                          <span className="font-mono font-semibold text-brand-700">#{ord.code}</span>
+                          <span>⏱️ {formatElapsed(t.occupiedSince || ord.createdAt, nowMs)}</span>
+                        </div>
+                        <div className="flex items-center justify-between text-xs text-slate-600">
+                          <span>{fmt(itemCount)} món</span>
+                          <span className={ord.kitchenSentAt ? 'text-emerald-700' : 'text-amber-700 font-medium'}>
+                            {ord.kitchenSentAt ? '🍳 Đã báo bếp' : '⏳ Chưa báo bếp'}
+                          </span>
+                        </div>
+                        <div className="pt-0.5 text-right text-base font-extrabold text-brand-600">
+                          {money(ord.total)}
+                        </div>
+                        {liveTimedEstimate > 0 && (
+                          <div className="text-right text-[10px] text-amber-700">
+                            Giờ phòng hiện tại ~ {money(liveTimedEstimate)}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-2 text-xs text-emerald-700">
+                        <span className="font-medium">Sẵn sàng phục vụ</span>
+                        <span className="font-bold group-hover:translate-x-0.5 transition">Gọi món →</span>
                       </div>
                     )}
-                  </div>
-                ) : (
-                  <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-2 text-xs text-emerald-700">
-                    <span className="font-medium">Sẵn sàng phục vụ</span>
-                    <span className="font-bold group-hover:translate-x-0.5 transition">Gọi món →</span>
-                  </div>
-                )}
-              </button>
-            );
-          })}
-        </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
 
       {/* Occupied Table Action Panel */}
@@ -914,6 +1245,127 @@ export default function Tables() {
             </div>
           )
         )}
+      </Modal>
+
+      {/* Takeaway Payment / Handover Modal */}
+      <Modal
+        open={!!takeawayPayOrder}
+        onClose={() => !takeawayPaying && setTakeawayPayOrder(null)}
+        title={
+          takeawayPayOrder
+            ? takeawayQrInfo
+              ? `VietQR — Mang về #${takeawayPayOrder.takeawayCode || takeawayPayOrder.code}`
+              : `💳 Thanh toán / Giao khách — Mang về #${takeawayPayOrder.takeawayCode || takeawayPayOrder.code}`
+            : ''
+        }
+        width="max-w-lg"
+      >
+        {takeawayPayOrder &&
+          (takeawayQrInfo ? (
+            <VietQrPanel
+              orderCode={takeawayPayOrder.code}
+              amount={Math.max(0, takeawayPayOrder.total - takeawayPayOrder.paid)}
+              qr={takeawayQrInfo}
+              submitting={takeawayPaying}
+              onBack={() => setTakeawayQrInfo(null)}
+              onConfirmPaid={() => finishTakeawayPayment('VIETQR')}
+            />
+          ) : (
+            <div className="space-y-4">
+              {(takeawayPayOrder.recipientName || takeawayPayOrder.packagingNote) && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+                  {takeawayPayOrder.recipientName && (
+                    <div>
+                      👤 <b>{takeawayPayOrder.recipientName}</b>
+                      {takeawayPayOrder.recipientPhone ? ` • ${takeawayPayOrder.recipientPhone}` : ''}
+                    </div>
+                  )}
+                  {takeawayPayOrder.packagingNote && <div className="mt-0.5">📦 {takeawayPayOrder.packagingNote}</div>}
+                </div>
+              )}
+
+              <div className="grid grid-cols-4 gap-2">
+                {([
+                  ['CASH', '💵 Tiền mặt'],
+                  ['VIETQR', '📱 VietQR'],
+                  ['CARD', '💳 Thẻ'],
+                  ['DEBT', '📝 Công nợ'],
+                ] as [PayMethod, string][]).map(([m, label]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setTakeawayPayMethod(m)}
+                    className={`rounded-lg border py-2 text-xs font-semibold transition ${
+                      takeawayPayMethod === m
+                        ? 'border-brand-500 bg-brand-50 text-brand-700'
+                        : 'border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl border border-brand-200 bg-brand-50 p-3">
+                <span className="text-sm font-medium text-slate-700">Khách cần thanh toán</span>
+                <span className="text-2xl font-extrabold text-brand-600">
+                  {money(Math.max(0, takeawayPayOrder.total - takeawayPayOrder.paid))}
+                </span>
+              </div>
+
+              {takeawayPayMethod === 'CASH' && (
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="label">Khách đưa (VND)</label>
+                    <input
+                      type="number"
+                      className="input text-lg font-bold"
+                      value={takeawayCashGiven}
+                      onChange={(e) => setTakeawayCashGiven(Number(e.target.value))}
+                    />
+                  </div>
+                  <div className="flex justify-between rounded-lg bg-emerald-50 p-3 text-sm font-semibold text-emerald-700">
+                    <span>Tiền thừa trả khách:</span>
+                    <span>
+                      {money(Math.max(0, takeawayCashGiven - Math.max(0, takeawayPayOrder.total - takeawayPayOrder.paid)))}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {takeawayPayMethod === 'VIETQR' && (
+                <div className="rounded-lg bg-indigo-50 p-3 text-sm text-indigo-800">
+                  Hỗ trợ cả <b>VietQR Động</b> (tự điền số tiền + nội dung <b>{takeawayPayOrder.code}</b>) và{' '}
+                  <b>VietQR Tĩnh</b> (MB Bank 6522082003 — BUI VAN DAT). Thanh toán xong tự phát Loa Heo Vàng!
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" className="btn-outline" onClick={() => setTakeawayPayOrder(null)}>
+                  Huỷ
+                </button>
+                {takeawayPayMethod === 'VIETQR' ? (
+                  <button
+                    type="button"
+                    className="btn-primary px-5"
+                    disabled={takeawayPaying}
+                    onClick={startTakeawayVietQr}
+                  >
+                    {takeawayPaying ? 'Đang tạo QR...' : '📱 Hiển thị mã VietQR'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn bg-emerald-600 px-5 text-white hover:bg-emerald-700"
+                    disabled={takeawayPaying}
+                    onClick={() => finishTakeawayPayment(takeawayPayMethod)}
+                  >
+                    {takeawayPaying ? 'Đang xử lý...' : '✅ Thanh toán & Giao khách'}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
       </Modal>
 
       {/* Add Table / Area Modal */}

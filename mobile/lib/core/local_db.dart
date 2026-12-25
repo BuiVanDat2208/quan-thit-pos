@@ -15,7 +15,7 @@ class LocalDb {
     final fullPath = p.join(dbPath, 'quan_thit_offline.db');
     _db = await openDatabase(
       fullPath,
-      version: 4,
+      version: 5,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE products (
@@ -92,6 +92,7 @@ class LocalDb {
 
         await _createV3Tables(db);
         await _createV4Tables(db);
+        await _createV5Tables(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -114,6 +115,9 @@ class LocalDb {
         }
         if (oldVersion < 4) {
           await _createV4Tables(db);
+        }
+        if (oldVersion < 5) {
+          await _createV5Tables(db);
         }
       },
     );
@@ -180,6 +184,20 @@ class LocalDb {
       )
     ''');
     await _seedLocalUsersInDb(db);
+  }
+
+  Future<void> _createV5Tables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS takeaway_orders (
+        id TEXT PRIMARY KEY,
+        payloadJson TEXT NOT NULL,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_takeaway_updated ON takeaway_orders(updatedAt)',
+    );
   }
 
   Future<void> _seedLocalUsersInDb(Database db) async {
@@ -671,6 +689,40 @@ class LocalDb {
     await db.delete('notifications');
     await db.delete('dining_tables');
     await db.delete('einvoices');
+    await db.delete('takeaway_orders');
+  }
+
+  // ---------------- Active Takeaway Orders ----------------
+  Future<List<Order>> getTakeawayOrders() async {
+    final db = await database;
+    final rows = await db.query(
+      'takeaway_orders',
+      orderBy: 'updatedAt DESC',
+    );
+    return rows.map((r) {
+      final raw = jsonDecode(r['payloadJson'] as String) as Map<String, dynamic>;
+      return Order.fromJson(raw, offlinePending: true);
+    }).toList();
+  }
+
+  Future<void> upsertTakeawayOrder(Order order) async {
+    final db = await database;
+    final nowIso = DateTime.now().toIso8601String();
+    await db.insert(
+      'takeaway_orders',
+      {
+        'id': order.id,
+        'payloadJson': jsonEncode(order.toJson()),
+        'createdAt': order.createdAt ?? nowIso,
+        'updatedAt': nowIso,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteTakeawayOrder(String id) async {
+    final db = await database;
+    await db.delete('takeaway_orders', where: 'id = ?', whereArgs: [id]);
   }
 
   // ---------------- Local CRUD helpers ----------------

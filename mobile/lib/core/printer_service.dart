@@ -142,6 +142,100 @@ class PrinterService {
     return await PrintBluetoothThermal.writeBytes(bytes);
   }
 
+  /// In phiếu bếp nổi bật cho ĐƠN MANG VỀ kèm SĐT người nhận & ghi chú đóng gói.
+  Future<bool> printTakeawayKitchenTicket({
+    required Order order,
+    required bool paper80,
+    String? macAddress,
+  }) async {
+    final ok = await ensureConnected(macAddress);
+    if (!ok) return false;
+
+    final profile = await CapabilityProfile.load();
+    final gen = Generator(paper80 ? PaperSize.mm80 : PaperSize.mm58, profile);
+    final bytes = <int>[];
+
+    bytes.addAll(gen.text(
+      '*** DON MANG VE ***',
+      styles: const PosStyles(
+        align: PosAlign.center,
+        bold: true,
+        height: PosTextSize.size2,
+        width: PosTextSize.size2,
+      ),
+    ));
+    bytes.addAll(gen.text(
+      'PHIEU CHE BIEN - BEP',
+      styles: const PosStyles(align: PosAlign.center, bold: true),
+    ));
+    final codeTag = (order.takeawayCode != null && order.takeawayCode!.isNotEmpty)
+        ? '${order.takeawayCode} (${order.code})'
+        : order.code;
+    bytes.addAll(gen.text(
+      'Ma: ${removeDiacritics(codeTag)}',
+      styles: const PosStyles(align: PosAlign.center, bold: true),
+    ));
+    bytes.addAll(gen.text(
+      'Gio gui: ${fmtDate(DateTime.now())}',
+      styles: const PosStyles(align: PosAlign.center),
+    ));
+    if (order.recipientName != null && order.recipientName!.trim().isNotEmpty) {
+      bytes.addAll(gen.text(
+        'Nguoi nhan: ${removeDiacritics(order.recipientName!.trim())}',
+        styles: const PosStyles(bold: true),
+      ));
+    }
+    if (order.recipientPhone != null && order.recipientPhone!.trim().isNotEmpty) {
+      bytes.addAll(gen.text(
+        'SDT: ${removeDiacritics(order.recipientPhone!.trim())}',
+        styles: const PosStyles(bold: true),
+      ));
+    }
+    if (order.packagingNote != null && order.packagingNote!.trim().isNotEmpty) {
+      bytes.addAll(gen.text(
+        'Dong goi: ${removeDiacritics(order.packagingNote!.trim())}',
+        styles: const PosStyles(bold: true),
+      ));
+    }
+    if (order.note != null && order.note!.trim().isNotEmpty) {
+      bytes.addAll(gen.text(
+        'Ghi chu: ${removeDiacritics(order.note!.trim())}',
+      ));
+    }
+    bytes.addAll(gen.hr());
+
+    for (final it in order.items) {
+      bytes.addAll(gen.row([
+        PosColumn(
+          text: removeDiacritics(it.productName),
+          width: 9,
+          styles: const PosStyles(bold: true),
+        ),
+        PosColumn(
+          text: 'x${it.qty}',
+          width: 3,
+          styles: const PosStyles(bold: true, align: PosAlign.right),
+        ),
+      ]));
+      if (it.modifiers.isNotEmpty) {
+        final mods = it.modifiers.map((m) => removeDiacritics(m.name)).join(', ');
+        bytes.addAll(gen.text('  + $mods'));
+      }
+      if (it.itemNote != null && it.itemNote!.trim().isNotEmpty) {
+        bytes.addAll(gen.text('  * Ghi chu: ${removeDiacritics(it.itemNote!)}'));
+      }
+    }
+
+    bytes.addAll(gen.hr());
+    bytes.addAll(gen.text(
+      '*** DONG GOI MANG VE ***',
+      styles: const PosStyles(align: PosAlign.center, bold: true),
+    ));
+    bytes.addAll(gen.feed(2));
+    bytes.addAll(gen.cut());
+    return await PrintBluetoothThermal.writeBytes(bytes);
+  }
+
   /// In phiếu tạm tính cho bàn đang phục vụ.
   Future<bool> printProvisionalBill({
     required DiningTable table,
@@ -213,12 +307,45 @@ class PrinterService {
     }
 
     bytes.addAll(gen.hr());
+    if (order.isTakeaway) {
+      bytes.addAll(gen.text(
+        '*** DON MANG VE ***',
+        styles: const PosStyles(
+          align: PosAlign.center,
+          bold: true,
+          height: PosTextSize.size2,
+        ),
+      ));
+    }
     bytes.addAll(gen.text(
       title,
       styles: const PosStyles(align: PosAlign.center, bold: true),
     ));
     bytes.addAll(gen.text('Ma don: ${removeDiacritics(order.code)}'));
-    if (order.tableName != null && order.tableName!.isNotEmpty) {
+    if (order.isTakeaway) {
+      if (order.takeawayCode != null && order.takeawayCode!.trim().isNotEmpty) {
+        bytes.addAll(gen.text(
+          'Ma mang ve: ${removeDiacritics(order.takeawayCode!.trim())}',
+          styles: const PosStyles(bold: true),
+        ));
+      }
+      if (order.recipientName != null && order.recipientName!.trim().isNotEmpty) {
+        bytes.addAll(gen.text(
+          'Nguoi nhan: ${removeDiacritics(order.recipientName!.trim())}',
+        ));
+      }
+      if (order.recipientPhone != null && order.recipientPhone!.trim().isNotEmpty) {
+        bytes.addAll(gen.text(
+          'SDT nhan: ${removeDiacritics(order.recipientPhone!.trim())}',
+        ));
+      }
+      if (order.packagingNote != null && order.packagingNote!.trim().isNotEmpty) {
+        bytes.addAll(gen.text(
+          'Dong goi: ${removeDiacritics(order.packagingNote!.trim())}',
+          styles: const PosStyles(bold: true),
+        ));
+      }
+    } else if (order.tableName != null && order.tableName!.isNotEmpty) {
       bytes.addAll(gen.text('Ban: ${removeDiacritics(order.tableName!)}'));
     }
     bytes.addAll(gen.text('Ngay: ${fmtDate(order.createdAt)}'));

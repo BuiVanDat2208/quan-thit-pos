@@ -6,6 +6,7 @@ import { api, listOf } from '../lib/api';
 import { fmt, isoDate, money } from '../lib/format';
 import { LocalDiningTable, LocalOrder } from '../lib/localDb';
 import { useAuth } from '../store/auth';
+import { useMoneySync } from '../store/notifications';
 
 interface EnrichedTable extends LocalDiningTable {
   status: 'EMPTY' | 'OCCUPIED';
@@ -33,6 +34,7 @@ export default function Dashboard() {
   const [nowMs, setNowMs] = useState(Date.now());
   const store = stores.find((s) => s.id === storeId);
   const isOwnerOrManager = user?.role === 'OWNER' || user?.role === 'MANAGER';
+  const moneySync = useMoneySync();
 
   useEffect(() => {
     const t = window.setInterval(() => setNowMs(Date.now()), 30000);
@@ -56,6 +58,11 @@ export default function Dashboard() {
     },
   });
 
+  const { data: takeawayData } = useQuery({
+    queryKey: ['takeaway-orders', storeId],
+    queryFn: async () => listOf<LocalOrder>((await api.get('/orders/takeaway')).data),
+  });
+
   const { data: salesByDay } = useQuery({
     queryKey: ['report-sales-by-day', storeId, weekStartStr, todayStr],
     queryFn: async () =>
@@ -64,7 +71,10 @@ export default function Dashboard() {
 
   const tables = tablesResp || [];
   const occupiedTables = tables.filter((t) => t.status === 'OCCUPIED' && t.activeOrder);
-  const provisionalTotal = occupiedTables.reduce((s, t) => s + Number(t.activeOrder?.total || 0), 0);
+  const pendingTakeaways = takeawayData || [];
+  const provisionalTotal =
+    occupiedTables.reduce((s, t) => s + Number(t.activeOrder?.total || 0), 0) +
+    pendingTakeaways.reduce((s, o) => s + Number(o.total || 0), 0);
 
   const todayMetrics = useMemo(() => {
     const list = (ordersData || []).filter(
@@ -81,8 +91,15 @@ export default function Dashboard() {
         else other += Number(p.amount || 0);
       });
     });
-    return { revenue, count: list.length, cash, qr, other };
-  }, [ordersData, todayStr]);
+    const useSynced = moneySync.hydrated && moneySync.todayRevenue > revenue;
+    return {
+      revenue: useSynced ? moneySync.todayRevenue : revenue,
+      count: useSynced ? Math.max(list.length, moneySync.todayOrderCount) : list.length,
+      cash: useSynced ? moneySync.todayCash : cash,
+      qr: useSynced ? moneySync.todayVietQr : qr,
+      other,
+    };
+  }, [ordersData, todayStr, moneySync.hydrated, moneySync.todayRevenue, moneySync.todayCash, moneySync.todayVietQr, moneySync.todayOrderCount]);
 
   // Fill all 7 days so chart always shows 7 bars
   const chartData = useMemo(() => {
@@ -103,13 +120,13 @@ export default function Dashboard() {
       : 50;
 
   const quickActions = [
-    { icon: '🍽️', title: 'Sơ đồ bàn', desc: `${occupiedTables.length}/${tables.length} bàn đang dùng`, to: '/tables', color: 'from-brand-500 to-orange-500' },
-    { icon: '🛒', title: 'Bán nhanh POS', desc: 'Tạo đơn mang về / tại bàn', to: '/pos', color: 'from-emerald-500 to-teal-600' },
-    { icon: '📷', title: 'Quét mã vạch', desc: 'Thêm món nhanh bằng barcode', to: '/pos?scan=1', color: 'from-sky-500 to-blue-600' },
+    { icon: '🍽️', title: 'Sơ đồ bàn', desc: `${occupiedTables.length}/${tables.length} bàn đang dùng`, to: '/tables', color: 'from-brand-600 to-brand-500' },
+    { icon: '🛍️', title: 'Đặt Mang về', desc: `${pendingTakeaways.length} đơn đang chờ lấy`, to: '/pos?mode=takeaway', color: 'from-amber-500 to-orange-600' },
+    { icon: '🛒', title: 'Bán nhanh POS', desc: 'Chọn món 1 chạm siêu tốc', to: '/pos', color: 'from-emerald-500 to-teal-600' },
     ...(isOwnerOrManager
       ? [{ icon: '🧾', title: 'Hóa đơn điện tử', desc: 'Nghị định 70 — Máy tính tiền', to: '/einvoice', color: 'from-violet-500 to-purple-600' }]
       : [{ icon: '📋', title: 'Đơn hàng', desc: 'Xem & in lại hóa đơn', to: '/orders', color: 'from-violet-500 to-purple-600' }]),
-    { icon: '🐷', title: 'Loa báo tiền', desc: 'Loa Heo Vàng • MB Bank QR', to: '/settings#speaker', color: 'from-amber-500 to-orange-500' },
+    { icon: '🐷', title: 'Loa báo tiền', desc: 'Loa Heo Vàng • MB Bank QR', to: '/settings#speaker', color: 'from-sky-500 to-blue-600' },
     ...(isOwnerOrManager
       ? [{ icon: '📊', title: 'Báo cáo', desc: 'Doanh thu, lợi nhuận, tồn kho', to: '/reports', color: 'from-rose-500 to-pink-600' }]
       : [{ icon: '⏱️', title: 'Ca làm việc', desc: 'Mở ca / chốt tiền cuối ca', to: '/shifts', color: 'from-rose-500 to-pink-600' }]),
@@ -117,25 +134,39 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-4 pb-16 md:pb-4">
-      {/* Quan Thit Hero Banner */}
-      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-brand-700 via-brand-600 to-orange-500 p-5 text-white shadow-md">
+      {/* Quán Thịt Hero Banner */}
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-brand-800 via-brand-600 to-brand-500 p-5 text-white shadow-md">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-0.5 text-xs font-medium backdrop-blur-sm">
-              🔥 Quan Thit POS • {store?.name || 'Cơ sở 1'}
+          <div className="flex items-center gap-3.5">
+            <img
+              src="/logo.jpg"
+              alt="Quán Thịt — Since 2020"
+              className="h-16 w-16 shrink-0 rounded-2xl bg-white p-1 object-contain shadow-md"
+            />
+            <div>
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-0.5 text-xs font-medium backdrop-blur-sm">
+                QUÁN THỊT — SINCE 2020 • {store?.name || 'Cơ sở 1'}
+              </div>
+              <h1 className="mt-1.5 text-2xl font-extrabold tracking-tight">
+                Xin chào, {user?.name || 'Quản lý'}!
+              </h1>
+              <p className="mt-0.5 text-sm text-red-100">
+                Bán nhanh – Thu chuẩn – Quản gọn • MB Bank VietQR &amp; Đồng bộ tiền thời gian thực
+              </p>
             </div>
-            <h1 className="mt-2 text-2xl font-extrabold tracking-tight">
-              Xin chào, {user?.name || 'Quản lý'}!
-            </h1>
-            <p className="mt-0.5 text-sm text-orange-100">
-              Bán nhanh – Thu chuẩn – Quản gọn • Thanh toán MB Bank VietQR &amp; Loa Heo Vàng
-            </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
+              onClick={() => nav('/pos?mode=takeaway')}
+              className="rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-extrabold text-stone-950 shadow transition hover:bg-amber-300"
+            >
+              🛍️ + Đặt Mang về
+            </button>
+            <button
+              type="button"
               onClick={() => nav('/tables')}
-              className="rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-brand-700 shadow transition hover:bg-orange-50"
+              className="rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-brand-700 shadow transition hover:bg-red-50"
             >
               🍽️ Mở Sơ đồ bàn
             </button>
@@ -179,6 +210,18 @@ export default function Dashboard() {
           </div>
           <div className="mt-1 text-xs text-slate-500">
             Trống: <b className="text-emerald-600">{Math.max(0, tables.length - occupiedTables.length)} bàn</b>
+            {pendingTakeaways.length > 0 && (
+              <>
+                {' '}•{' '}
+                <button
+                  type="button"
+                  onClick={() => nav('/tables?tab=takeaway')}
+                  className="font-bold text-brand-600 hover:underline"
+                >
+                  🛍️ {pendingTakeaways.length} mang về
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -310,7 +353,7 @@ export default function Dashboard() {
                   formatter={(v: number) => [money(v), 'Doanh thu']}
                   contentStyle={{ borderRadius: 10, borderColor: '#e2e8f0' }}
                 />
-                <Bar dataKey="revenue" name="Doanh thu" fill="#e6391e" radius={[6, 6, 0, 0]} maxBarSize={44} />
+                <Bar dataKey="revenue" name="Doanh thu" fill="#c41e22" radius={[6, 6, 0, 0]} maxBarSize={44} />
               </BarChart>
             </ResponsiveContainer>
           </div>

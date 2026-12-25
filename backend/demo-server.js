@@ -40,8 +40,12 @@ const realtime = io.of('/realtime');
 realtime.on('connection', (socket) => {
   const storeId = socket.handshake.auth?.storeId || socket.handshake.query?.storeId || 'store-1';
   socket.join(`store:${storeId}`);
+  socket.emit('sync.money', computeLiveMoneySummary(storeId));
   socket.on('join', (payload) => {
-    if (payload?.storeId) socket.join(`store:${payload.storeId}`);
+    if (payload?.storeId) {
+      socket.join(`store:${payload.storeId}`);
+      socket.emit('sync.money', computeLiveMoneySummary(payload.storeId));
+    }
   });
 });
 
@@ -344,6 +348,7 @@ const db = {
     { id: 'bank-1', bankBin: '970422', bankName: 'MB Bank', accountNo: '6522082003', accountName: 'BUI VAN DAT', provider: 'SEPAY', webhookSecret: 'demo-sepay-key', isDefault: true, active: true },
   ],
   orders: [],
+  notifications: [],
   kitchenTickets: [],
   purchaseOrders: [],
   shifts: [
@@ -387,12 +392,48 @@ for (const store of db.stores) {
   }
 }
 
-// Tạo sẵn 2 đơn hàng mẫu Quán Thịt đã thanh toán + 1 Hóa đơn điện tử NĐ70 mẫu
+// Tạo sẵn 2 đơn hàng mẫu Quán Thịt đã thanh toán + 1 đơn Mang về đang chuẩn bị (#MV01) + 1 Hóa đơn điện tử NĐ70 mẫu
 db.orders.push(
+  {
+    id: 'ord-demo-takeaway-1',
+    code: 'QT1003',
+    storeId: 'store-1',
+    orderType: 'TAKEAWAY',
+    takeawayCode: 'MV01',
+    tableId: null,
+    tableName: 'Mang về',
+    areaName: 'Mang về',
+    recipientName: 'Anh Hùng',
+    recipientPhone: '0918888999',
+    pickupTime: '15 phút nữa',
+    deliveryAddress: '',
+    packagingNote: 'Đóng hộp riêng nước chấm, thêm rau cuốn',
+    createdById: 'user-3',
+    createdByName: 'Lê Thu Ngân',
+    createdByRole: 'CASHIER',
+    customerId: null,
+    customer: null,
+    status: 'PENDING_PAYMENT',
+    subtotal: 348000,
+    discount: 0,
+    total: 348000,
+    paid: 0,
+    debt: 348000,
+    note: 'Đang chuẩn bị mang về',
+    items: [
+      { id: 'oi-mv-1', productId: 'p-1', productName: 'Thịt nướng BBQ tổng hợp', qty: 1, price: 189000, discount: 0, total: 189000, modifiers: [], kitchenStatus: 'SENT' },
+      { id: 'oi-mv-2', productId: 'p-2', productName: 'Ba chỉ nướng', qty: 1, price: 119000, discount: 0, total: 119000, modifiers: [], kitchenStatus: 'SENT' },
+      { id: 'oi-mv-3', productId: 'p-11', productName: 'Trà chanh', qty: 2, price: 20000, discount: 0, total: 40000, modifiers: [], kitchenStatus: 'SENT' },
+    ],
+    payments: [],
+    createdAt: nowIso(),
+  },
   {
     id: 'ord-demo-1',
     code: 'QT1001',
     storeId: 'store-1',
+    orderType: 'DINE_IN',
+    takeawayCode: null,
     tableId: null,
     tableName: 'Bàn 01',
     areaName: 'Tầng 1',
@@ -418,6 +459,8 @@ db.orders.push(
     id: 'ord-demo-2',
     code: 'QT1002',
     storeId: 'store-1',
+    orderType: 'DINE_IN',
+    takeawayCode: null,
     tableId: null,
     tableName: 'Bàn 05',
     areaName: 'Tầng 1',
@@ -435,6 +478,54 @@ db.orders.push(
       { id: 'oi-6', productId: 'p-9', productName: 'Coca-Cola', qty: 2, price: 18000, discount: 0, total: 36000, modifiers: [], kitchenStatus: 'SENT' },
     ],
     payments: [{ id: 'pay-2', method: 'VIETQR', amount: 417600, status: 'SUCCESS', createdAt: nowIso() }],
+    createdAt: nowIso(),
+  },
+);
+
+db.notifications.push(
+  {
+    id: 'notif-demo-1',
+    storeId: 'store-1',
+    type: 'TAKEAWAY_CREATED',
+    title: 'Quan Thit • Đơn 🛍️ Mang về #MV01',
+    message: 'Lê Thu Ngân tạo đơn 🛍️ Mang về #MV01 (Anh Hùng - 0918888999) • #QT1003 — 348.000đ',
+    amount: 348000,
+    orderId: 'ord-demo-takeaway-1',
+    orderCode: 'QT1003',
+    tableName: 'Mang về #MV01',
+    orderType: 'TAKEAWAY',
+    actorName: 'Lê Thu Ngân',
+    actorRole: 'CASHIER',
+    createdAt: nowIso(),
+  },
+  {
+    id: 'notif-demo-2',
+    storeId: 'store-1',
+    type: 'VIETQR_CONFIRMED',
+    title: 'Quan Thit • Thanh toán VietQR (🍽️ Bàn 05)',
+    message: 'Nhận chuyển khoản VietQR MB Bank 417.600đ • 🍽️ Bàn 05 (#QT1002)',
+    amount: 417600,
+    orderId: 'ord-demo-2',
+    orderCode: 'QT1002',
+    tableName: 'Bàn 05',
+    orderType: 'DINE_IN',
+    actorName: 'VietQR MB Bank',
+    actorRole: 'SYSTEM',
+    createdAt: nowIso(),
+  },
+  {
+    id: 'notif-demo-3',
+    storeId: 'store-1',
+    type: 'PAYMENT_RECEIVED',
+    title: 'Quan Thit • Thanh toán Tiền mặt (🍽️ Bàn 01)',
+    message: 'Bùi Văn Đạt (Chủ quán) vừa thanh toán 458.000đ (Tiền mặt) • 🍽️ Bàn 01 (#QT1001)',
+    amount: 458000,
+    orderId: 'ord-demo-1',
+    orderCode: 'QT1001',
+    tableName: 'Bàn 01',
+    orderType: 'DINE_IN',
+    actorName: 'Bùi Văn Đạt (Chủ quán)',
+    actorRole: 'OWNER',
     createdAt: nowIso(),
   },
 );
@@ -466,7 +557,8 @@ db.einvoices.push({
   issuedAt: nowIso(),
 });
 
-let orderSeq = 1003;
+let orderSeq = 1004;
+let takeawaySeq = 2;
 let kitchenSeq = 1;
 let einvoiceSeq = 2;
 
@@ -521,8 +613,107 @@ function normalizeModifiers(rawMods) {
     );
 }
 
+function isTakeawayOrder(order) {
+  if (!order) return false;
+  return order.orderType === 'TAKEAWAY' || (!order.tableId && order.tableName === 'Mang về');
+}
+
+function formatOrderPlaceLabel(order) {
+  if (isTakeawayOrder(order)) {
+    const codeTag = order.takeawayCode ? ` #${order.takeawayCode}` : '';
+    return `🛍️ Mang về${codeTag}`;
+  }
+  return `🍽️ ${order.tableName || 'Tại bàn'}`;
+}
+
+function computeLiveMoneySummary(storeId = 'store-1') {
+  const storeOrders = db.orders.filter(
+    (o) => (!storeId || o.storeId === storeId) && o.status !== 'CANCELLED' && o.status !== 'REFUNDED',
+  );
+  const paidOrders = storeOrders.filter((o) => o.status === 'PAID');
+  const pendingOrders = storeOrders.filter((o) => o.status !== 'PAID');
+
+  let cashTotal = 0;
+  let vietqrTotal = 0;
+  let cardTotal = 0;
+  let debtTotal = 0;
+
+  for (const o of storeOrders) {
+    for (const pay of o.payments || []) {
+      if (pay.status === 'FAILED') continue;
+      const amt = Number(pay.amount || 0);
+      if (pay.method === 'CASH') cashTotal += amt;
+      else if (pay.method === 'VIETQR') vietqrTotal += amt;
+      else if (pay.method === 'CARD') cardTotal += amt;
+      else if (pay.method === 'DEBT') debtTotal += amt;
+    }
+  }
+
+  const todayRevenue = paidOrders.reduce((s, o) => s + Number(o.total || 0), 0);
+  const totalPaid = cashTotal + vietqrTotal + cardTotal;
+  const totalPending = pendingOrders.reduce(
+    (s, o) => s + Math.max(0, Number(o.total || 0) - Number(o.paid || 0)),
+    0,
+  );
+  const storeTables = db.tables.filter((t) => !storeId || t.storeId === storeId);
+  const occupiedTables = storeTables.filter((t) => t.status === 'OCCUPIED').length;
+  const activeTakeawayCount = pendingOrders.filter((o) => isTakeawayOrder(o)).length;
+
+  return {
+    todayRevenue,
+    cashTotal,
+    vietqrTotal,
+    cardTotal,
+    debtTotal,
+    totalPaid,
+    totalPending,
+    ordersCount: storeOrders.length,
+    paidOrdersCount: paidOrders.length,
+    pendingOrdersCount: pendingOrders.length,
+    occupiedTables,
+    totalTables: storeTables.length,
+    activeTakeawayCount,
+    updatedAt: nowIso(),
+  };
+}
+
+function pushAndBroadcastNotification(storeId, notif = {}) {
+  const targetStoreId = storeId || 'store-1';
+  const entry = {
+    id: notif.id || uid(),
+    storeId: targetStoreId,
+    type: notif.type || 'INFO',
+    title: notif.title || 'Quan Thit • Thông báo',
+    message: notif.message || '',
+    amount: Number(notif.amount ?? 0),
+    orderId: notif.orderId || null,
+    orderCode: notif.orderCode || null,
+    tableName: notif.tableName || null,
+    orderType: notif.orderType || null,
+    actorName: notif.actorName || 'Hệ thống',
+    actorRole: notif.actorRole || 'SYSTEM',
+    createdAt: notif.createdAt || nowIso(),
+  };
+
+  db.notifications.unshift(entry);
+  if (db.notifications.length > 100) {
+    db.notifications.length = 100;
+  }
+
+  const money = computeLiveMoneySummary(targetStoreId);
+  realtime.to(`store:${targetStoreId}`).emit('notification.push', entry);
+  realtime.to(`store:${targetStoreId}`).emit('sync.money', money);
+  return { notification: entry, money };
+}
+
 function buildOrderItem(it, opts = {}) {
-  const p = db.products.find((x) => x.id === it.productId);
+  const sendToKitchen = typeof opts === 'boolean' ? opts : (opts?.sendToKitchen ?? false);
+  const isCustom = Boolean(
+    it.isCustom ||
+      (typeof it.productId === 'string' && it.productId.startsWith('custom-')) ||
+      (!it.productId && (it.productName || it.name)),
+  );
+  const p = isCustom ? null : db.products.find((x) => x.id === it.productId);
   const modifiers = normalizeModifiers(it.modifiers);
   const modifiersTotal = modifiers.reduce((sum, m) => sum + Number(m.price || 0), 0);
   const isTimed = Boolean(it.isTimed ?? p?.isTimed ?? false);
@@ -532,12 +723,11 @@ function buildOrderItem(it, opts = {}) {
   const unitPrice = basePrice + modifiersTotal;
   const qty = Number(it.qty || 1);
   const discount = Number(it.discount || 0);
-  const sendToKitchen = opts.sendToKitchen ?? false;
 
   return {
     id: uid(),
-    productId: it.productId || p?.id || uid(),
-    productName: it.productName || p?.name || 'Món ăn',
+    productId: it.productId || p?.id || `custom-${uid()}`,
+    productName: it.productName || it.name || p?.name || 'Món ăn',
     unit: it.unit || p?.unit || 'Phần',
     qty,
     basePrice,
@@ -546,6 +736,7 @@ function buildOrderItem(it, opts = {}) {
     total: Math.max(0, unitPrice * qty - discount),
     modifiers,
     note: it.note || '',
+    isCustom,
     isTimed,
     hourlyRate: isTimed ? hourlyRate : 0,
     roundMinutes: isTimed ? roundMinutes : 0,
@@ -568,8 +759,9 @@ function recalculateOrderTotals(order) {
 
 function deductInventoryForItems(storeId, items) {
   for (const it of items) {
+    if (it.isCustom || String(it.productId || '').startsWith('custom-')) continue;
     const p = db.products.find((x) => x.id === it.productId);
-    if (p && p.trackStock === false) continue;
+    if (!p || p.trackStock === false) continue;
     const inv = db.inventory.find((i) => i.storeId === storeId && i.productId === it.productId);
     if (inv) {
       inv.qty = Math.max(0, inv.qty - Number(it.qty || 0));
@@ -946,6 +1138,8 @@ api.post('/users', (req, res) => {
   const safeUser = sanitizeUser(item);
   const actorUser = getActorUser(req);
   const storeId = getStoreId(req);
+  const staffTitle = 'Quan Thit • Tạo nhân viên mới';
+  const staffMessage = `${actorUser.name} vừa tạo tài khoản nhân viên ${safeUser.name}${safeUser.phone ? ` (${safeUser.phone})` : ''}`;
   realtime.to(`store:${storeId}`).emit('staff.created', {
     user: safeUser,
     staffId: safeUser.id,
@@ -954,8 +1148,17 @@ api.post('/users', (req, res) => {
     role: safeUser.role,
     actorName: actorUser.name,
     at: item.createdAt,
-    title: 'Quan Thit • Tạo nhân viên mới',
-    message: `${actorUser.name} vừa tạo tài khoản nhân viên ${safeUser.name}${safeUser.phone ? ` (${safeUser.phone})` : ''}`,
+    title: staffTitle,
+    message: staffMessage,
+  });
+  pushAndBroadcastNotification(storeId, {
+    type: 'STAFF_CREATED',
+    title: staffTitle,
+    message: staffMessage,
+    amount: 0,
+    actorName: actorUser.name,
+    actorRole: actorUser.role,
+    createdAt: item.createdAt,
   });
 
   res.status(201).json(safeUser);
@@ -1115,6 +1318,17 @@ api.post('/tables', (req, res) => {
     title,
     message,
   });
+  pushAndBroadcastNotification(table.storeId, {
+    type: 'TABLE_CREATED',
+    title,
+    message,
+    amount: 0,
+    tableName: table.name,
+    orderType: 'DINE_IN',
+    actorName: actorUser.name,
+    actorRole: actorUser.role,
+    createdAt,
+  });
   res.status(201).json(enrichTable(table));
 });
 
@@ -1168,6 +1382,8 @@ api.post('/tables/:id/open-or-add', (req, res) => {
       id: uid(),
       code,
       storeId,
+      orderType: 'DINE_IN',
+      takeawayCode: null,
       tableId: table.id,
       tableName: table.name,
       areaName: table.areaName,
@@ -1217,15 +1433,16 @@ api.post('/tables/:id/open-or-add', (req, res) => {
   const itemCount = addedItems.reduce((s, i) => s + Number(i.qty || 0), 0);
   const at = nowIso();
   const title = isNewOrder
-    ? `Quan Thit • Mở ${table.name}`
-    : `Quan Thit • Gọi thêm món (${table.name})`;
+    ? `Quan Thit • Mở 🍽️ ${table.name}`
+    : `Quan Thit • Gọi thêm món (🍽️ ${table.name})`;
   const message = isNewOrder
-    ? `${actorUser.name} vừa mở ${table.name} (#${order.code}) — ${order.total.toLocaleString('vi-VN')}đ`
-    : `${actorUser.name} vừa gọi thêm ${itemCount} món cho ${table.name} (#${order.code}) — Tổng ${order.total.toLocaleString('vi-VN')}đ`;
+    ? `${actorUser.name} vừa mở 🍽️ ${table.name} (#${order.code}) — ${order.total.toLocaleString('vi-VN')}đ`
+    : `${actorUser.name} vừa gọi thêm ${itemCount} món cho 🍽️ ${table.name} (#${order.code}) — Tổng ${order.total.toLocaleString('vi-VN')}đ`;
 
   realtime.to(`store:${storeId}`).emit('order.created', {
     orderId: order.id,
     orderCode: order.code,
+    orderType: 'DINE_IN',
     tableId: table.id,
     tableName: table.name,
     areaName: table.areaName,
@@ -1244,6 +1461,19 @@ api.post('/tables/:id/open-or-add', (req, res) => {
     at,
     title,
     message,
+  });
+  pushAndBroadcastNotification(storeId, {
+    type: isNewOrder ? 'TABLE_OPENED' : 'ORDER_ITEMS_ADDED',
+    title,
+    message,
+    amount: order.total,
+    orderId: order.id,
+    orderCode: order.code,
+    tableName: table.name,
+    orderType: 'DINE_IN',
+    actorName: actorUser.name,
+    actorRole: actorUser.role,
+    createdAt: at,
   });
 
   res.status(isNewOrder ? 201 : 200).json({
@@ -1545,11 +1775,27 @@ api.post('/purchase-orders/:id/receive', (req, res) => {
   res.json(po);
 });
 
-// ======================== ORDERS, KITCHEN & TIMED ITEMS ========================
+// ======================== ORDERS, TAKEAWAY, KITCHEN & TIMED ITEMS ========================
+api.get('/orders/takeaway', (req, res) => {
+  const storeId = getStoreId(req);
+  let list = db.orders.filter((o) => (!storeId || o.storeId === storeId) && isTakeawayOrder(o));
+  if (req.query.status) list = list.filter((o) => o.status === req.query.status);
+  const activeCount = list.filter(
+    (o) => o.status !== 'PAID' && o.status !== 'CANCELLED' && o.status !== 'REFUNDED',
+  ).length;
+  res.json({ ...paged(list, req), activeCount });
+});
+
 api.get('/orders', (req, res) => {
   const storeId = getStoreId(req);
   let list = db.orders.filter((o) => !storeId || o.storeId === storeId);
   if (req.query.status) list = list.filter((o) => o.status === req.query.status);
+  if (req.query.orderType) {
+    const requestedType = String(req.query.orderType).toUpperCase();
+    list = list.filter((o) =>
+      requestedType === 'TAKEAWAY' ? isTakeawayOrder(o) : !isTakeawayOrder(o),
+    );
+  }
   res.json(paged(list, req));
 });
 
@@ -1570,16 +1816,44 @@ api.post('/orders', (req, res) => {
   const code = `QT${orderSeq++}`;
   const customer = db.customers.find((c) => c.id === req.body.customerId) || null;
   const linkedTable = req.body.tableId ? db.tables.find((t) => t.id === req.body.tableId) : null;
-  const tableName = linkedTable?.name || req.body.tableName || 'Mang về';
-  const areaName = linkedTable?.areaName || req.body.areaName || '';
+
+  const rawOrderType = String(req.body.orderType || '').toUpperCase();
+  const orderType =
+    rawOrderType === 'TAKEAWAY' || rawOrderType === 'DINE_IN'
+      ? rawOrderType
+      : linkedTable
+        ? 'DINE_IN'
+        : 'TAKEAWAY';
+  const isTakeaway = orderType === 'TAKEAWAY';
+  const takeawayCode = isTakeaway
+    ? String(req.body.takeawayCode || `MV${String(takeawaySeq++).padStart(2, '0')}`)
+    : null;
+  const tableName = isTakeaway
+    ? req.body.tableName || 'Mang về'
+    : linkedTable?.name || req.body.tableName || 'Tại bàn';
+  const areaName = isTakeaway
+    ? req.body.areaName || 'Mang về'
+    : linkedTable?.areaName || req.body.areaName || '';
+  const recipientName = String(req.body.recipientName || customer?.name || '').trim();
+  const recipientPhone = normalizePhone(req.body.recipientPhone || customer?.phone || '');
+  const pickupTime = String(req.body.pickupTime || '').trim();
+  const deliveryAddress = String(req.body.deliveryAddress || '').trim();
+  const packagingNote = String(req.body.packagingNote || '').trim();
 
   const order = {
     id: uid(),
     code,
     storeId,
-    tableId: linkedTable?.id || null,
+    orderType,
+    takeawayCode,
+    tableId: isTakeaway ? null : linkedTable?.id || null,
     tableName,
     areaName,
+    recipientName,
+    recipientPhone,
+    pickupTime,
+    deliveryAddress,
+    packagingNote,
     createdById: actorUser.id,
     createdByName: actorUser.name,
     createdByRole: actorUser.role,
@@ -1591,7 +1865,7 @@ api.post('/orders', (req, res) => {
     total,
     paid: 0,
     debt: total,
-    note: req.body.note || '',
+    note: req.body.note || packagingNote || '',
     clientId: req.body.clientId || uid(),
     items,
     payments: [],
@@ -1600,10 +1874,20 @@ api.post('/orders', (req, res) => {
   db.orders.unshift(order);
   deductInventoryForItems(storeId, items);
 
-  const orderTitle = `Quan Thit • Đơn hàng mới (${tableName})`;
-  const orderMessage = `${actorUser.name} vừa tạo đơn #${order.code} (${tableName}) — ${order.total.toLocaleString('vi-VN')}đ`;
+  const placeLabel = formatOrderPlaceLabel(order);
+  const recipientLabel = recipientName
+    ? ` (${recipientName}${recipientPhone ? ` - ${recipientPhone}` : ''})`
+    : recipientPhone
+      ? ` (${recipientPhone})`
+      : '';
+  const orderTitle = isTakeaway
+    ? `Quan Thit • Đơn ${placeLabel}`
+    : `Quan Thit • Đơn hàng mới (${placeLabel})`;
+  const orderMessage = isTakeaway
+    ? `${actorUser.name} tạo đơn ${placeLabel}${recipientLabel} • #${order.code} — ${order.total.toLocaleString('vi-VN')}đ`
+    : `${actorUser.name} vừa tạo đơn #${order.code} (${placeLabel}) — ${order.total.toLocaleString('vi-VN')}đ`;
 
-  if (linkedTable) {
+  if (linkedTable && !isTakeaway) {
     linkedTable.status = 'OCCUPIED';
     linkedTable.activeOrderId = order.id;
     linkedTable.openedAt = linkedTable.openedAt || nowIso();
@@ -1616,13 +1900,18 @@ api.post('/orders', (req, res) => {
   }
 
   if (sendToKitchen && items.length > 0) {
-    createKitchenTicket(order, items, actorUser, req.body.note);
+    createKitchenTicket(order, items, actorUser, req.body.note || packagingNote);
   }
 
   // Phát thông báo realtime tức thì tới TẤT CẢ nhân viên & chủ sở hữu
   realtime.to(`store:${storeId}`).emit('order.created', {
     orderId: order.id,
     orderCode: order.code,
+    orderType,
+    takeawayCode,
+    recipientName,
+    recipientPhone,
+    pickupTime,
     tableId: order.tableId,
     tableName,
     areaName,
@@ -1635,6 +1924,19 @@ api.post('/orders', (req, res) => {
     message: orderMessage,
   });
   realtime.to(`store:${storeId}`).emit('order.updated', order);
+  pushAndBroadcastNotification(storeId, {
+    type: isTakeaway ? 'TAKEAWAY_CREATED' : 'ORDER_CREATED',
+    title: orderTitle,
+    message: orderMessage,
+    amount: order.total,
+    orderId: order.id,
+    orderCode: order.code,
+    tableName: isTakeaway ? `Mang về #${takeawayCode}` : tableName,
+    orderType,
+    actorName: actorUser.name,
+    actorRole: actorUser.role,
+    createdAt: order.createdAt,
+  });
   res.status(201).json(order);
 });
 
@@ -1752,6 +2054,13 @@ api.post('/orders/:id/pay', (req, res) => {
     if (order.paid >= order.total) order.status = 'PAID';
   }
 
+  if (method === 'CASH') {
+    const openShift = db.shifts.find((s) => s.storeId === order.storeId && s.status === 'OPEN');
+    if (openShift) {
+      openShift.expectedCash = Number(openShift.expectedCash || 0) + amount;
+    }
+  }
+
   if (order.status === 'PAID') {
     freeTableForOrder(order);
     if (db.einvoiceConfig.autoIssue && !order.einvoiceId) {
@@ -1766,25 +2075,47 @@ api.post('/orders/:id/pay', (req, res) => {
     VIETQR: 'VietQR',
   };
   const methodLabel = methodLabels[method] || method;
-  const tableName = order.tableName || 'Mang về';
+  const orderType = order.orderType || (isTakeawayOrder(order) ? 'TAKEAWAY' : 'DINE_IN');
+  const placeLabel = formatOrderPlaceLabel(order);
+  const displayTableName = isTakeawayOrder(order)
+    ? `Mang về${order.takeawayCode ? ` #${order.takeawayCode}` : ''}`
+    : (order.tableName || 'Mang về');
   const speechText =
     method === 'DEBT'
-      ? `Đã ghi nợ ${tableName} ${amount.toLocaleString('vi-VN')} đồng`
+      ? `Đã ghi nợ ${displayTableName} ${amount.toLocaleString('vi-VN')} đồng`
       : buildPaymentSpeechText(amount);
+  const payTitle = `Quan Thit • Thanh toán ${methodLabel} (${placeLabel})`;
+  const payMessage = `${actorUser.name} vừa thanh toán ${amount.toLocaleString('vi-VN')}đ (${methodLabel}) • ${placeLabel} (#${order.code})`;
 
   realtime.to(`store:${order.storeId}`).emit('payment.received', {
     orderId: order.id,
     orderCode: order.code,
-    tableName,
+    orderType,
+    takeawayCode: order.takeawayCode || null,
+    tableName: displayTableName,
     method,
     amount,
     actorName: actorUser.name,
+    actorRole: actorUser.role,
     at: paidAt,
     speechText,
-    title: 'Quan Thit • Thanh toán thành công',
-    message: `${actorUser.name} vừa thanh toán ${amount.toLocaleString('vi-VN')}đ (${methodLabel}) • ${tableName} (#${order.code})`,
+    title: payTitle,
+    message: payMessage,
   });
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);
+  pushAndBroadcastNotification(order.storeId, {
+    type: 'PAYMENT_RECEIVED',
+    title: payTitle,
+    message: payMessage,
+    amount,
+    orderId: order.id,
+    orderCode: order.code,
+    tableName: displayTableName,
+    orderType,
+    actorName: actorUser.name,
+    actorRole: actorUser.role,
+    createdAt: paidAt,
+  });
   res.json(order);
 });
 
@@ -1794,6 +2125,7 @@ api.post('/orders/:id/cancel', (req, res) => {
   order.status = 'CANCELLED';
   freeTableForOrder(order);
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);
+  realtime.to(`store:${order.storeId}`).emit('sync.money', computeLiveMoneySummary(order.storeId));
   res.json(order);
 });
 
@@ -1802,6 +2134,7 @@ api.post('/orders/:id/refund', (req, res) => {
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
   order.status = 'REFUNDED';
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);
+  realtime.to(`store:${order.storeId}`).emit('sync.money', computeLiveMoneySummary(order.storeId));
   res.json(order);
 });
 
@@ -1858,24 +2191,46 @@ async function confirmVietQrPayment(order, bankAccount, providerTxId) {
   }
 
   const speechText = buildPaymentSpeechText(remaining);
-  const tableName = order.tableName || 'Mang về';
+  const orderType = order.orderType || (isTakeawayOrder(order) ? 'TAKEAWAY' : 'DINE_IN');
+  const placeLabel = formatOrderPlaceLabel(order);
+  const displayTableName = isTakeawayOrder(order)
+    ? `Mang về${order.takeawayCode ? ` #${order.takeawayCode}` : ''}`
+    : (order.tableName || 'Mang về');
   const at = nowIso();
+  const title = `Quan Thit • VietQR MB Bank +${remaining.toLocaleString('vi-VN')}đ`;
+  const message = `Nhận chuyển khoản VietQR MB Bank ${remaining.toLocaleString('vi-VN')}đ • ${placeLabel} (#${order.code})`;
   const payload = {
     orderId: order.id,
     orderCode: order.code,
-    tableName,
+    orderType,
+    takeawayCode: order.takeawayCode || null,
+    tableName: displayTableName,
     method: 'VIETQR',
     amount: remaining,
-    actorName: 'VietQR Ngân hàng',
+    actorName: 'VietQR MB Bank',
+    actorRole: 'SYSTEM',
     bankAccountNo: bankAccount.accountNo,
     content: `QT${order.code}`,
     at,
     speechText,
-    title: 'Quan Thit • Thanh toán thành công',
-    message: `Nhận chuyển khoản VietQR ${remaining.toLocaleString('vi-VN')}đ • ${tableName} (#${order.code})`,
+    title,
+    message,
   };
   realtime.to(`store:${order.storeId}`).emit('payment.received', payload);
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);
+  pushAndBroadcastNotification(order.storeId, {
+    type: 'VIETQR_CONFIRMED',
+    title,
+    message,
+    amount: remaining,
+    orderId: order.id,
+    orderCode: order.code,
+    tableName: displayTableName,
+    orderType,
+    actorName: 'VietQR MB Bank',
+    actorRole: 'SYSTEM',
+    createdAt: at,
+  });
   console.log(`[QUAN THIT VIETQR] Đã khớp tự động đơn ${order.code} (+${remaining.toLocaleString('vi-VN')}đ) -> "${speechText}"`);
 }
 
@@ -1945,14 +2300,33 @@ api.post('/shifts/open', (req, res) => {
     closedAt: null,
   };
   db.shifts.unshift(shift);
+  pushAndBroadcastNotification(storeId, {
+    type: 'SHIFT_OPENED',
+    title: 'Quan Thit • Mở ca làm việc',
+    message: `${actorUser.name} vừa mở ca mới • Tiền đầu ca ${shift.openingCash.toLocaleString('vi-VN')}đ`,
+    amount: shift.openingCash,
+    actorName: actorUser.name,
+    actorRole: actorUser.role,
+    createdAt: shift.openedAt,
+  });
   res.status(201).json(shift);
 });
 api.post('/shifts/:id/close', (req, res) => {
   const s = db.shifts.find((x) => x.id === req.params.id);
   if (!s) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy ca' });
+  const actorUser = getActorUser(req);
   s.status = 'CLOSED';
   s.closingCash = Number(req.body.closingCash ?? s.expectedCash);
   s.closedAt = nowIso();
+  pushAndBroadcastNotification(s.storeId || getStoreId(req), {
+    type: 'SHIFT_CLOSED',
+    title: 'Quan Thit • Đóng ca làm việc',
+    message: `${actorUser.name} vừa chốt ca • Tiền thực kiểm ${s.closingCash.toLocaleString('vi-VN')}đ`,
+    amount: s.closingCash,
+    actorName: actorUser.name,
+    actorRole: actorUser.role,
+    createdAt: s.closedAt,
+  });
   res.json(s);
 });
 
@@ -1978,23 +2352,59 @@ api.post('/debts/pay', (req, res) => {
   res.json({ ok: true });
 });
 
+// ======================== NOTIFICATIONS & REALTIME MONEY SYNC ========================
+api.get('/notifications', (req, res) => {
+  const storeId = getStoreId(req);
+  const limit = Math.max(1, Math.min(100, Number(req.query.limit || 100)));
+  const list = db.notifications.filter((n) => !storeId || !n.storeId || n.storeId === storeId);
+  res.json({ data: list.slice(0, limit), total: list.length });
+});
+
+api.get('/sync/realtime-state', (req, res) => {
+  const storeId = getStoreId(req);
+  const money = computeLiveMoneySummary(storeId);
+  const notifications = db.notifications
+    .filter((n) => !storeId || !n.storeId || n.storeId === storeId)
+    .slice(0, 50);
+  res.json({
+    money,
+    notifications,
+    occupiedTables: money.occupiedTables,
+    activeTakeawayCount: money.activeTakeawayCount,
+    serverTime: nowIso(),
+  });
+});
+
 // ======================== REPORTS ========================
-api.get('/reports/summary', (_req, res) => {
-  const paidOrders = db.orders.filter((o) => o.status === 'PAID');
-  const revenue = paidOrders.reduce((s, o) => s + o.total, 0);
-  const ordersCount = paidOrders.length;
+api.get('/reports/summary', (req, res) => {
+  const storeId = getStoreId(req);
+  const money = computeLiveMoneySummary(storeId);
+  const revenue = money.todayRevenue;
+  const ordersCount = money.paidOrdersCount;
   const profit = Math.round(revenue * 0.36);
   const totalDebt = db.customers.reduce((s, c) => s + (c.debt || 0), 0);
-  const occupiedTables = db.tables.filter((t) => t.status === 'OCCUPIED').length;
   res.json({
     revenue,
+    todayRevenue: money.todayRevenue,
     ordersCount,
+    paidOrdersCount: money.paidOrdersCount,
+    pendingOrdersCount: money.pendingOrdersCount,
+    totalOrdersCount: money.ordersCount,
     profit,
     avgOrderValue: ordersCount ? Math.round(revenue / ordersCount) : 0,
     totalDebt,
-    occupiedTables,
-    totalTables: db.tables.length,
+    cashTotal: money.cashTotal,
+    vietqrTotal: money.vietqrTotal,
+    cardTotal: money.cardTotal,
+    debtTotal: money.debtTotal,
+    totalPaid: money.totalPaid,
+    pendingAmount: money.totalPending,
+    totalPending: money.totalPending,
+    occupiedTables: money.occupiedTables,
+    totalTables: money.totalTables,
+    activeTakeawayCount: money.activeTakeawayCount,
     einvoicesIssued: db.einvoices.length,
+    updatedAt: money.updatedAt,
   });
 });
 
@@ -2204,13 +2614,34 @@ api.post('/tables/:id/split', (req, res) => {
 api.post('/orders/:id/items', (req, res) => {
   const order = db.orders.find((o) => o.id === req.params.id);
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
-  const newItems = (req.body?.items || []).map((it) => buildOrderItem(it, Boolean(req.body?.sendToKitchen)));
+  const actorUser = getActorUser(req);
+  const rawItems = Array.isArray(req.body?.items)
+    ? req.body.items
+    : (req.body?.productName || req.body?.productId ? [req.body] : []);
+  const sendToKitchen = Boolean(req.body?.sendToKitchen);
+  const newItems = rawItems.map((it) => buildOrderItem(it, { sendToKitchen }));
   order.items.push(...newItems);
   recalculateOrderTotals(order);
   deductInventoryForItems(order.storeId, newItems);
   const table = db.tables.find((t) => t.activeOrderId === order.id);
   if (table) emitTableUpdated(table);
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);
+  const addedQty = newItems.reduce((s, i) => s + Number(i.qty || 0), 0);
+  const placeLabel = formatOrderPlaceLabel(order);
+  pushAndBroadcastNotification(order.storeId, {
+    type: 'ORDER_ITEMS_ADDED',
+    title: `Quan Thit • Thêm món (${placeLabel})`,
+    message: `${actorUser.name} vừa thêm ${addedQty} món cho ${placeLabel} (#${order.code}) — Tổng ${order.total.toLocaleString('vi-VN')}đ`,
+    amount: order.total,
+    orderId: order.id,
+    orderCode: order.code,
+    tableName: isTakeawayOrder(order)
+      ? `Mang về${order.takeawayCode ? ` #${order.takeawayCode}` : ''}`
+      : (order.tableName || 'Mang về'),
+    orderType: order.orderType || (isTakeawayOrder(order) ? 'TAKEAWAY' : 'DINE_IN'),
+    actorName: actorUser.name,
+    actorRole: actorUser.role,
+  });
   res.json(order);
 });
 

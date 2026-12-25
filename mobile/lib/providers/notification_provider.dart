@@ -89,27 +89,87 @@ class NotificationNotifier extends StateNotifier<NotificationState> {
     String title,
     String message, {
     String type = 'info',
+    String? id,
+    DateTime? createdAt,
+    bool isRead = false,
   }) async {
-    final now = DateTime.now();
+    final effectiveId = (id != null && id.trim().isNotEmpty)
+        ? id.trim()
+        : _uuid.v4();
+    if (state.items.any((n) => n.id == effectiveId)) {
+      return;
+    }
+    final now = createdAt ?? DateTime.now();
     final item = AppNotification(
-      id: _uuid.v4(),
+      id: effectiveId,
       title: title,
       message: message,
       type: type,
-      isRead: false,
+      isRead: isRead,
       createdAt: now,
     );
-    state = state.copyWith(items: [item, ...state.items]);
+    final merged = [item, ...state.items]
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    state = state.copyWith(items: merged.take(120).toList());
     try {
       await _db.insertNotification(
         id: item.id,
         title: item.title,
         message: item.message,
         type: item.type,
-        isRead: false,
+        isRead: isRead,
         createdAt: now.toIso8601String(),
       );
     } catch (_) {}
+  }
+
+  /// Đồng bộ danh sách thông báo chung từ máy chủ (`/sync/realtime-state`)
+  /// để cả Chủ quán, Quản lý và Nhân viên đều thấy lịch sử biến động đồng nhất.
+  Future<void> hydrateFromServer(List<dynamic> rawList) async {
+    if (rawList.isEmpty) return;
+    final existingIds = state.items.map((e) => e.id).toSet();
+    final additions = <AppNotification>[];
+
+    for (final raw in rawList) {
+      if (raw is! Map) continue;
+      final m = Map<String, dynamic>.from(raw);
+      final id = (m['id'] ?? '').toString().trim();
+      final title = (m['title'] ?? '').toString().trim();
+      final message = (m['message'] ?? m['body'] ?? '').toString().trim();
+      if (id.isEmpty || title.isEmpty || existingIds.contains(id)) continue;
+      final type = (m['type'] ?? 'info').toString();
+      final isRead = m['isRead'] == true || m['isRead'] == 1;
+      final createdAt =
+          DateTime.tryParse((m['createdAt'] ?? m['at'] ?? '').toString()) ??
+              DateTime.now();
+
+      final item = AppNotification(
+        id: id,
+        title: title,
+        message: message,
+        type: type,
+        isRead: isRead,
+        createdAt: createdAt,
+      );
+      additions.add(item);
+      existingIds.add(id);
+      try {
+        await _db.insertNotification(
+          id: item.id,
+          title: item.title,
+          message: item.message,
+          type: item.type,
+          isRead: item.isRead,
+          createdAt: item.createdAt.toIso8601String(),
+        );
+      } catch (_) {}
+    }
+
+    if (additions.isNotEmpty) {
+      final merged = [...additions, ...state.items]
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      state = state.copyWith(items: merged.take(120).toList(), loaded: true);
+    }
   }
 
   Future<void> markRead(String id) async {

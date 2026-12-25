@@ -1,5 +1,6 @@
 import { io, Socket } from 'socket.io-client';
 import { API_ROOT } from './api';
+import type { NotificationType } from '../store/notifications';
 
 export interface PaymentReceived {
   orderId: string;
@@ -8,7 +9,10 @@ export interface PaymentReceived {
   bankAccountNo?: string;
   content?: string;
   tableName?: string;
+  orderType?: 'DINE_IN' | 'TAKEAWAY';
+  takeawayCode?: string;
   method?: string;
+  createdByName?: string;
   at?: string;
   speechText?: string;
 }
@@ -18,11 +22,54 @@ export interface OrderCreatedEvent {
   orderCode?: string;
   storeId?: string;
   tableName?: string;
+  orderType?: 'DINE_IN' | 'TAKEAWAY';
+  takeawayCode?: string;
+  recipientName?: string;
   total?: number;
   amount?: number;
   createdByName?: string;
   createdByRole?: string;
   message?: string;
+  at?: string;
+}
+
+export interface SyncMoneyEvent {
+  storeId?: string;
+  todayRevenue?: number;
+  todayCash?: number;
+  todayVietQr?: number;
+  todayCard?: number;
+  todayOrderCount?: number;
+  provisionalTotal?: number;
+  activeTableCount?: number;
+  pendingTakeawayCount?: number;
+  revenue?: number;
+  cash?: number;
+  vietqr?: number;
+  card?: number;
+  orderCount?: number;
+  lastPaymentAmount?: number;
+  lastPaymentMethod?: string;
+  lastOrderCode?: string;
+  updatedAt?: string;
+  at?: string;
+}
+
+export interface NotificationPushEvent {
+  id?: string;
+  title?: string;
+  message?: string;
+  body?: string;
+  type?: NotificationType;
+  category?: 'payment' | 'order' | 'table' | 'staff' | 'info';
+  amount?: number;
+  method?: string;
+  orderId?: string;
+  orderCode?: string;
+  tableName?: string;
+  actorName?: string;
+  speechText?: string;
+  createdAt?: string;
   at?: string;
 }
 
@@ -40,7 +87,10 @@ export function connectSocket(token: string, storeId: string): Socket {
     transports: ['websocket', 'polling'],
     reconnection: true,
   });
-  socket.on('connect', () => socket?.emit('join', { storeId }));
+  socket.on('connect', () => {
+    socket?.emit('join', { storeId });
+    socket?.emit('join.store', { storeId });
+  });
   return socket;
 }
 

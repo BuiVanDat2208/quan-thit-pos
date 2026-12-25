@@ -118,7 +118,79 @@ String removeDiacritics(String s) {
   return b.toString();
 }
 
-String searchKey(String s) => removeDiacritics(s).toLowerCase().trim();
+String removeVietnameseDiacritics(String s) => removeDiacritics(s);
+
+String searchKey(String s) => removeVietnameseDiacritics(s).toLowerCase().trim();
+
+/// Lấy chữ cái đầu mỗi từ sau khi bỏ dấu tiếng Việt (VD: "Ba chỉ nướng" -> "bcn").
+String vietnameseInitials(String s) {
+  final words = searchKey(s)
+      .split(RegExp(r'[\s\-_/]+'))
+      .where((w) => w.isNotEmpty);
+  final buf = StringBuffer();
+  for (final w in words) {
+    buf.write(w[0]);
+  }
+  return buf.toString();
+}
+
+/// Chấm điểm khớp tìm kiếm siêu tốc tiếng Việt không dấu + viết tắt chữ cái đầu:
+/// - `bc` khớp `Ba chỉ nướng`, `lau` khớp `Lẩu Thái`.
+/// Trả về -1 nếu không khớp; điểm càng cao thì độ khớp càng ưu tiên.
+int fastSearchScore(
+  String query, {
+  required String name,
+  String? sku,
+  String? barcode,
+  String? category,
+}) {
+  final q = searchKey(query);
+  if (q.isEmpty) return 1;
+
+  final normName = searchKey(name);
+  final normSku = sku == null ? '' : searchKey(sku);
+  final normBarcode = barcode == null ? '' : searchKey(barcode);
+  final normCat = category == null ? '' : searchKey(category);
+
+  if (normName == q || normBarcode == q || normSku == q) return 120;
+  if (normName.startsWith(q)) return 100;
+
+  final words = normName.split(RegExp(r'[\s\-_/]+')).where((w) => w.isNotEmpty).toList();
+  final initials = words.map((w) => w[0]).join();
+  final compactQ = q.replaceAll(RegExp(r'\s+'), '');
+
+  if (compactQ.isNotEmpty && initials.startsWith(compactQ)) return 90;
+  if (words.any((w) => w.startsWith(q))) return 80;
+  if (normName.contains(q)) return 70;
+  if (compactQ.length >= 2 && initials.contains(compactQ)) return 65;
+
+  final tokens = q.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+  if (tokens.length > 1) {
+    final hay = '$normName $normSku $normCat';
+    if (tokens.every((t) => hay.contains(t))) return 60;
+  }
+
+  if (normSku.isNotEmpty && normSku.contains(q)) return 55;
+  if (normBarcode.isNotEmpty && normBarcode.contains(q)) return 55;
+  if (normCat.isNotEmpty && normCat.contains(q)) return 40;
+  return -1;
+}
+
+bool matchesFastSearch(
+  String query, {
+  required String name,
+  String? sku,
+  String? barcode,
+  String? category,
+}) =>
+    fastSearchScore(
+      query,
+      name: name,
+      sku: sku,
+      barcode: barcode,
+      category: category,
+    ) >=
+    0;
 
 // ---------------- Lỗi API ----------------
 bool isNetworkError(Object e) {

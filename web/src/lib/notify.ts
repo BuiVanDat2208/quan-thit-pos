@@ -167,7 +167,7 @@ export function pushPhoneAlert(payload: PhoneAlertPayload): void {
   if (checkDedup(payload.dedupKey)) return;
 
   const id = payload.id || `hu-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const appName = payload.appName || 'Quan Thit';
+  const appName = payload.appName || 'Quán Thịt';
   const category: HeadsUpCategory = payload.category || 'info';
   const timestamp = payload.timestamp || new Date().toISOString();
 
@@ -188,9 +188,11 @@ export function pushPhoneAlert(payload: PhoneAlertPayload): void {
   // 3) Bell Notification Center
   if (!payload.skipBell) {
     useNotifications.getState().add({
+      id: payload.id,
       title: payload.title,
       message: payload.body,
       type: mapCategoryToBellType(category),
+      createdAt: timestamp,
     });
   }
 
@@ -245,23 +247,31 @@ export function alertOrderCreated(opts: {
   orderCode: string;
   total?: number;
   tableName?: string;
+  orderType?: 'DINE_IN' | 'TAKEAWAY';
+  takeawayCode?: string;
+  recipientName?: string;
   actorName?: string;
   itemCount?: number;
   isAddItems?: boolean;
   skipBroadcast?: boolean;
 }) {
-  const place = opts.tableName || 'Mang về';
+  const isTakeaway = opts.orderType === 'TAKEAWAY' || Boolean(opts.takeawayCode);
+  const place = isTakeaway
+    ? `🛍️ Mang về${opts.takeawayCode ? ` #${opts.takeawayCode}` : ''}${opts.recipientName ? ` (${opts.recipientName})` : ''}`
+    : opts.tableName || 'Mang về';
   const title = opts.isAddItems
     ? `Gọi thêm món • ${place}`
-    : `Đơn mới #${opts.orderCode} • ${place}`;
+    : isTakeaway
+      ? `Đơn Mang về ${opts.takeawayCode ? `#${opts.takeawayCode}` : `#${opts.orderCode}`}`
+      : `Đơn mới #${opts.orderCode} • ${place}`;
   const amountText = opts.total && opts.total > 0 ? ` • ${money(opts.total)}` : '';
   const countText = opts.itemCount ? `${opts.itemCount} món` : 'vừa gọi món';
-  const body = `${opts.actorName || 'Nhân viên'} ${countText}${amountText}`;
+  const body = `${opts.actorName || 'Nhân viên'} ${countText}${amountText}${isTakeaway && opts.recipientName ? ` • Khách: ${opts.recipientName}` : ''}`;
 
   pushPhoneAlert({
     title,
     body,
-    extraDetail: `Mã đơn #${opts.orderCode} • Khu vực/Bàn: ${place}`,
+    extraDetail: `Mã đơn #${opts.orderCode} • ${place}`,
     category: 'order',
     dedupKey: opts.isAddItems
       ? `ord-add:${opts.orderId || opts.orderCode}:${opts.total || 0}`

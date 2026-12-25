@@ -17,6 +17,12 @@ export interface ReceiptData {
   createdAt?: string;
   cashier?: string;
   tableName?: string;
+  orderType?: 'DINE_IN' | 'TAKEAWAY';
+  takeawayCode?: string;
+  recipientName?: string;
+  recipientPhone?: string;
+  pickupNote?: string;
+  packagingNote?: string;
   customerName?: string;
   items: ReceiptItem[];
   subtotal: number;
@@ -33,6 +39,12 @@ export interface ReceiptData {
 export interface KitchenTicketData {
   code: string;
   tableName: string;
+  orderType?: 'DINE_IN' | 'TAKEAWAY';
+  takeawayCode?: string;
+  recipientName?: string;
+  recipientPhone?: string;
+  pickupNote?: string;
+  packagingNote?: string;
   createdAt?: string;
   cashier?: string;
   note?: string;
@@ -74,10 +86,26 @@ const METHOD: Record<string, string> = {
 export function Receipt({ d, size }: { d: ReceiptData; size: '80' | '58' }) {
   const { stores, storeId } = useAuth.getState();
   const store = stores.find((s) => s.id === storeId);
+  const isTakeaway = d.orderType === 'TAKEAWAY' || Boolean(d.takeawayCode);
+
   return (
     <div className={`receipt w${size}`}>
+      <div className="center" style={{ marginBottom: 4 }}>
+        <img
+          src="/logo.jpg"
+          alt="Quán Thịt"
+          style={{
+            width: size === '58' ? 42 : 54,
+            height: size === '58' ? 42 : 54,
+            objectFit: 'contain',
+            margin: '0 auto',
+            borderRadius: 8,
+            background: '#fff',
+          }}
+        />
+      </div>
       <div className="center">
-        <b style={{ fontSize: '1.25em' }}>{store?.name || 'Quan Thit'}</b>
+        <b style={{ fontSize: '1.25em' }}>{store?.name || 'QUÁN THỊT — SINCE 2020'}</b>
       </div>
       <div className="center" style={{ fontSize: '0.85em' }}>
         Bán nhanh – Thu chuẩn – Quản gọn
@@ -86,18 +114,38 @@ export function Receipt({ d, size }: { d: ReceiptData; size: '80' | '58' }) {
       {store?.phone && <div className="center">ĐT: {store.phone}</div>}
       <hr />
       <div className="center">
-        <b>{d.isProvisional ? 'PHIẾU TẠM TÍNH' : 'HOÁ ĐƠN BÁN HÀNG'}</b>
+        <b>
+          {d.isProvisional
+            ? 'PHIẾU TẠM TÍNH'
+            : isTakeaway
+              ? `HOÁ ĐƠN MANG VỀ${d.takeawayCode ? ` #${d.takeawayCode}` : ''}`
+              : 'HOÁ ĐƠN BÁN HÀNG'}
+        </b>
       </div>
       <div>
         Số: {d.code}
         {d.offline ? ' (offline)' : ''}
       </div>
       <div>Ngày: {dt(d.createdAt || new Date())}</div>
-      {d.tableName && (
+      {isTakeaway ? (
         <div>
-          Bàn / Phòng: <b>{d.tableName}</b>
+          Hình thức: <b>🛍️ MANG VỀ {d.takeawayCode ? `(#${d.takeawayCode})` : ''}</b>
+        </div>
+      ) : (
+        d.tableName && (
+          <div>
+            Bàn / Phòng: <b>{d.tableName}</b>
+          </div>
+        )
+      )}
+      {(d.recipientName || d.recipientPhone) && (
+        <div>
+          Người nhận: <b>{d.recipientName || 'Khách mang về'}</b>
+          {d.recipientPhone ? ` — ${d.recipientPhone}` : ''}
         </div>
       )}
+      {d.pickupNote && <div>Giờ lấy / ĐC: {d.pickupNote}</div>}
+      {d.packagingNote && <div>Đóng gói: {d.packagingNote}</div>}
       {d.cashier && <div>Thu ngân: {d.cashier}</div>}
       {d.customerName && <div>Khách: {d.customerName}</div>}
       <hr />
@@ -143,24 +191,59 @@ export function Receipt({ d, size }: { d: ReceiptData; size: '80' | '58' }) {
       )}
       <hr />
       <div className="center">
-        {d.isProvisional ? 'Quý khách vui lòng kiểm tra lại món!' : 'Cảm ơn quý khách — Hẹn gặp lại tại Quan Thit!'}
+        {d.isProvisional ? 'Quý khách vui lòng kiểm tra lại món!' : 'Cảm ơn quý khách — Hẹn gặp lại tại Quán Thịt!'}
       </div>
     </div>
   );
 }
 
 function KitchenTicket({ d, size }: { d: KitchenTicketData; size: '80' | '58' }) {
+  const isTakeaway = d.orderType === 'TAKEAWAY' || Boolean(d.takeawayCode);
   return (
     <div className={`receipt w${size}`}>
+      <div className="center" style={{ marginBottom: 4 }}>
+        <img
+          src="/logo.jpg"
+          alt="Quán Thịt"
+          style={{
+            width: 38,
+            height: 38,
+            objectFit: 'contain',
+            margin: '0 auto',
+            borderRadius: 6,
+            background: '#fff',
+          }}
+        />
+      </div>
       <div className="center">
-        <b style={{ fontSize: '1.3em' }}>PHIẾU BẾP — QUAN THIT</b>
+        <b style={{ fontSize: '1.3em' }}>
+          {isTakeaway ? '🛍️ ĐƠN MANG VỀ — PHIẾU BẾP' : 'PHIẾU BẾP — QUÁN THỊT'}
+        </b>
       </div>
       <hr />
-      <div style={{ fontSize: '1.15em' }}>
-        Bàn / Phòng: <b>{d.tableName}</b>
-      </div>
+      {isTakeaway ? (
+        <div style={{ fontSize: '1.15em' }}>
+          MÃ MANG VỀ: <b>#{d.takeawayCode || d.code}</b>
+        </div>
+      ) : (
+        <div style={{ fontSize: '1.15em' }}>
+          Bàn / Phòng: <b>{d.tableName}</b>
+        </div>
+      )}
       <div>Đơn: #{d.code}</div>
       <div>Giờ gửi: {dt(d.createdAt || new Date())}</div>
+      {d.recipientName && (
+        <div>
+          Khách: <b>{d.recipientName}</b>
+          {d.recipientPhone ? ` (${d.recipientPhone})` : ''}
+        </div>
+      )}
+      {d.pickupNote && <div>Giờ lấy / ĐC: {d.pickupNote}</div>}
+      {d.packagingNote && (
+        <div>
+          <b>★ Đóng gói:</b> {d.packagingNote}
+        </div>
+      )}
       {d.cashier && <div>Nhân viên: {d.cashier}</div>}
       <hr />
       <table>
@@ -188,7 +271,7 @@ function KitchenTicket({ d, size }: { d: KitchenTicketData; size: '80' | '58' })
         <>
           <hr />
           <div>
-            <b>Ghi chú bàn:</b> {d.note}
+            <b>Ghi chú đơn:</b> {d.note}
           </div>
         </>
       )}
@@ -201,6 +284,13 @@ function KitchenTicket({ d, size }: { d: KitchenTicketData; size: '80' | '58' })
 function EInvoiceReceipt({ d, size }: { d: EInvoicePrintData; size: '80' | '58' }) {
   return (
     <div className={`receipt w${size}`}>
+      <div className="center" style={{ marginBottom: 4 }}>
+        <img
+          src="/logo.jpg"
+          alt="Quán Thịt"
+          style={{ width: 42, height: 42, objectFit: 'contain', margin: '0 auto', borderRadius: 6 }}
+        />
+      </div>
       <div className="center">
         <b style={{ fontSize: '1.15em' }}>{d.companyName}</b>
       </div>
@@ -240,7 +330,7 @@ function EInvoiceReceipt({ d, size }: { d: EInvoicePrintData; size: '80' | '58' 
       <Row l={`Thuế GTGT (${d.vatRate}%)`} r={money(d.vatAmount)} />
       <Row l={<b>TỔNG THANH TOÁN</b>} r={<b>{money(d.total)}</b>} />
       <hr />
-      <div className="center">Tra cứu HĐĐT Nghị định 70 — Quan Thit</div>
+      <div className="center">Tra cứu HĐĐT Nghị định 70 — Quán Thịt</div>
     </div>
   );
 }

@@ -42,9 +42,13 @@ export default function HeadsUpBanner() {
             className="animate-headsup pointer-events-auto w-full max-w-[430px] cursor-pointer select-none rounded-[26px] bg-[#16181e]/95 px-3.5 py-2.5 text-white shadow-[0_16px_42px_rgba(0,0,0,0.45)] ring-1 ring-white/15 backdrop-blur-xl transition-transform hover:scale-[1.01] active:scale-[0.99]"
           >
             <div className="flex items-start gap-3">
-              {/* Left: Quan Thit crimson-orange app icon */}
-              <div className="relative mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#e6391e] via-[#ea580c] to-[#b91c1c] shadow-inner ring-1 ring-white/20">
-                <span className="text-xl leading-none">🔥</span>
+              {/* Left: Official Quán Thịt circular app icon (VietinBank iPay style) */}
+              <div className="relative mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white p-0.5 shadow-md ring-2 ring-white/25">
+                <img
+                  src="/logo.jpg"
+                  alt="Quán Thịt"
+                  className="h-full w-full rounded-full object-contain"
+                />
                 <span
                   className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-[#16181e] ${accent.dot}`}
                 />

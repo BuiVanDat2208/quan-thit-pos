@@ -155,14 +155,17 @@ export default function Login() {
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-brand-700 via-brand-600 to-orange-500 p-4">
+    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-brand-800 via-brand-600 to-brand-500 p-4">
       <form onSubmit={submit} className="w-full max-w-sm space-y-3 rounded-2xl bg-white p-6 shadow-2xl">
         <div className="text-center">
-          <div className="mx-auto mb-1 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-brand-500 to-orange-500 text-2xl text-white shadow">
-            🔥
-          </div>
-          <h1 className="text-2xl font-extrabold tracking-tight text-brand-600">Quan Thit</h1>
-          <p className="text-xs font-medium text-slate-500">Bán nhanh – Thu chuẩn – Quản gọn</p>
+          <img
+            src="/logo.jpg"
+            alt="Quán Thịt — Since 2020"
+            className="mx-auto mb-2 h-24 w-24 rounded-2xl bg-white p-1 object-contain shadow-md ring-1 ring-brand-100"
+          />
+          <h1 className="text-2xl font-extrabold tracking-tight text-brand-600">QUÁN THỊT</h1>
+          <p className="text-[11px] font-bold uppercase tracking-widest text-brand-500/80">SINCE 2020</p>
+          <p className="mt-0.5 text-xs font-medium text-slate-500">Bán nhanh – Thu chuẩn – Quản gọn</p>
         </div>
 
         {/* Chế độ Offline — Yêu cầu mật khẩu riêng */}
