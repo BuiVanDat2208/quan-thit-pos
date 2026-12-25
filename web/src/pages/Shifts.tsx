@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
-import { dt, money } from '../lib/format';
+import { dt, money, numInputDisplay, parseNumericText } from '../lib/format';
 import { useAuth } from '../store/auth';
 import Modal from '../components/Modal';
 import { toast } from '../components/Toast';
@@ -138,10 +138,12 @@ export default function Shifts() {
           <div>
             <label className="label">Tiền đầu ca (VND)</label>
             <input
-              type="number"
+              type="text"
+              inputMode="numeric"
               className="input"
-              value={openingCash}
-              onChange={(e) => setOpeningCash(Number(e.target.value))}
+              placeholder="0"
+              value={numInputDisplay(openingCash)}
+              onChange={(e) => setOpeningCash(parseNumericText(e.target.value, { min: 0 }))}
             />
           </div>
           <button className="btn-primary w-full" disabled={openMut.isPending} onClick={() => openMut.mutate()}>
@@ -213,10 +215,12 @@ export default function Shifts() {
           <div>
             <label className="label">Tiền mặt thực tế kiểm đếm (VND)</label>
             <input
-              type="number"
+              type="text"
+              inputMode="numeric"
               className="input text-lg font-semibold"
-              value={closingCash}
-              onChange={(e) => setClosingCash(Number(e.target.value))}
+              placeholder="0"
+              value={numInputDisplay(closingCash)}
+              onChange={(e) => setClosingCash(parseNumericText(e.target.value, { min: 0 }))}
             />
           </div>
           <div className={`flex justify-between rounded-lg p-3 text-sm font-semibold ${diff === 0 ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-800'}`}>

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
-import { dt, money } from '../lib/format';
+import { dt, money, numInputDisplay, parseNumericText } from '../lib/format';
 import Modal from '../components/Modal';
 import { toast } from '../components/Toast';
 
@@ -205,10 +205,12 @@ export default function Debts() {
           <div>
             <label className="label">Số tiền thanh toán (VND)</label>
             <input
-              type="number"
+              type="text"
+              inputMode="numeric"
               className="input"
-              value={amount}
-              onChange={(e) => setAmount(Number(e.target.value))}
+              placeholder="0"
+              value={numInputDisplay(amount)}
+              onChange={(e) => setAmount(parseNumericText(e.target.value, { min: 0 }))}
             />
           </div>
           <div>

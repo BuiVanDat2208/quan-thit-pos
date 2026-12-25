@@ -11,8 +11,47 @@ class LocalDb {
   static final LocalDb instance = LocalDb._();
   factory LocalDb() => instance;
 
-  static const int dbVersion = 8;
+  static const int dbVersion = 9;
   static const String defaultCloudMirrorKey = 'owner_cloud_snapshot';
+
+  static const List<Map<String, dynamic>> officialMenuCatalog = [
+    // 1. MÓN NƯỚNG (nhỏ / to)
+    {'id': 'prod-qt-mn01', 'sku': 'QT-MN01', 'name': 'Bò nhỏ', 'unit': 'Đĩa', 'price': 89000, 'cost': 45000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn02', 'sku': 'QT-MN02', 'name': 'Bò to', 'unit': 'Đĩa', 'price': 178000, 'cost': 90000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn03', 'sku': 'QT-MN03', 'name': 'Nầm nhỏ', 'unit': 'Đĩa', 'price': 79000, 'cost': 40000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn04', 'sku': 'QT-MN04', 'name': 'Nầm to', 'unit': 'Đĩa', 'price': 158000, 'cost': 80000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn05', 'sku': 'QT-MN05', 'name': 'Vai nhỏ', 'unit': 'Đĩa', 'price': 89000, 'cost': 45000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn06', 'sku': 'QT-MN06', 'name': 'Vai to', 'unit': 'Đĩa', 'price': 178000, 'cost': 90000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn07', 'sku': 'QT-MN07', 'name': 'Diềm nhỏ', 'unit': 'Đĩa', 'price': 79000, 'cost': 40000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn08', 'sku': 'QT-MN08', 'name': 'Diềm to', 'unit': 'Đĩa', 'price': 158000, 'cost': 80000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn09', 'sku': 'QT-MN09', 'name': 'Dẻ sườn nhỏ', 'unit': 'Đĩa', 'price': 79000, 'cost': 40000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn10', 'sku': 'QT-MN10', 'name': 'Dẻ sườn to', 'unit': 'Đĩa', 'price': 158000, 'cost': 80000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn11', 'sku': 'QT-MN11', 'name': 'U hoa nhỏ', 'unit': 'Đĩa', 'price': 99000, 'cost': 50000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn12', 'sku': 'QT-MN12', 'name': 'U hoa to', 'unit': 'Đĩa', 'price': 198000, 'cost': 100000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn13', 'sku': 'QT-MN13', 'name': 'Ba chỉ nhỏ', 'unit': 'Đĩa', 'price': 69000, 'cost': 34000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn14', 'sku': 'QT-MN14', 'name': 'Ba chỉ to', 'unit': 'Đĩa', 'price': 138000, 'cost': 68000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn15', 'sku': 'QT-MN15', 'name': 'Nọng nhỏ', 'unit': 'Đĩa', 'price': 69000, 'cost': 34000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn16', 'sku': 'QT-MN16', 'name': 'Nọng to', 'unit': 'Đĩa', 'price': 138000, 'cost': 68000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn17', 'sku': 'QT-MN17', 'name': 'Má heo nhỏ', 'unit': 'Đĩa', 'price': 69000, 'cost': 34000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn18', 'sku': 'QT-MN18', 'name': 'Má heo to', 'unit': 'Đĩa', 'price': 138000, 'cost': 68000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    {'id': 'prod-qt-mn19', 'sku': 'QT-MN19', 'name': 'Rau củ nướng', 'unit': 'Set', 'price': 20000, 'cost': 8000, 'categoryId': 'cat-1', 'categoryName': 'Món nướng'},
+    // 2. COMBO NƯỚNG
+    {'id': 'prod-qt-cb01', 'sku': 'QT-CB01', 'name': 'Combo 2 người', 'unit': 'Combo', 'price': 299000, 'cost': 150000, 'categoryId': 'cat-3', 'categoryName': 'Combo nướng'},
+    {'id': 'prod-qt-cb02', 'sku': 'QT-CB02', 'name': 'Combo 3-4 người', 'unit': 'Combo', 'price': 599000, 'cost': 300000, 'categoryId': 'cat-3', 'categoryName': 'Combo nướng'},
+    // 3. ĐỒ ĂN KÈM
+    {'id': 'prod-qt-ak01', 'sku': 'QT-AK01', 'name': 'Kim chi', 'unit': 'Đĩa', 'price': 20000, 'cost': 8000, 'categoryId': 'cat-4', 'categoryName': 'Đồ ăn kèm'},
+    {'id': 'prod-qt-ak02', 'sku': 'QT-AK02', 'name': 'Bánh mì bơ', 'unit': 'Phần', 'price': 15000, 'cost': 6000, 'categoryId': 'cat-4', 'categoryName': 'Đồ ăn kèm'},
+    {'id': 'prod-qt-ak03', 'sku': 'QT-AK03', 'name': 'Củ đậu / Dưa chuột', 'unit': 'Đĩa', 'price': 15000, 'cost': 6000, 'categoryId': 'cat-4', 'categoryName': 'Đồ ăn kèm'},
+    {'id': 'prod-qt-ak04', 'sku': 'QT-AK04', 'name': 'Khoai tây', 'unit': 'Đĩa', 'price': 35000, 'cost': 14000, 'categoryId': 'cat-4', 'categoryName': 'Đồ ăn kèm'},
+    {'id': 'prod-qt-ak05', 'sku': 'QT-AK05', 'name': 'Gà vòng chiên', 'unit': 'Đĩa', 'price': 50000, 'cost': 22000, 'categoryId': 'cat-4', 'categoryName': 'Đồ ăn kèm'},
+    // 4. ĐỒ UỐNG
+    {'id': 'prod-qt-du01', 'sku': 'QT-DU01', 'name': 'Sâm dứa ca', 'unit': 'Ca', 'price': 20000, 'cost': 6000, 'categoryId': 'cat-2', 'categoryName': 'Đồ uống'},
+    {'id': 'prod-qt-du02', 'sku': 'QT-DU02', 'name': 'Sâm dứa cốc', 'unit': 'Cốc', 'price': 7000, 'cost': 2500, 'categoryId': 'cat-2', 'categoryName': 'Đồ uống'},
+    {'id': 'prod-qt-du03', 'sku': 'QT-DU03', 'name': 'Coca', 'unit': 'Lon', 'price': 15000, 'cost': 8000, 'categoryId': 'cat-2', 'categoryName': 'Đồ uống'},
+    {'id': 'prod-qt-du04', 'sku': 'QT-DU04', 'name': 'Nước cam', 'unit': 'Lon', 'price': 15000, 'cost': 8000, 'categoryId': 'cat-2', 'categoryName': 'Đồ uống'},
+    {'id': 'prod-qt-du05', 'sku': 'QT-DU05', 'name': 'Nước lọc', 'unit': 'Chai', 'price': 10000, 'cost': 4000, 'categoryId': 'cat-2', 'categoryName': 'Đồ uống'},
+    {'id': 'prod-qt-du06', 'sku': 'QT-DU06', 'name': 'Bia Sài Gòn', 'unit': 'Chai', 'price': 20000, 'cost': 12000, 'categoryId': 'cat-2', 'categoryName': 'Đồ uống'},
+  ];
 
   Database? _db;
 
@@ -103,6 +142,7 @@ class LocalDb {
         await _createV6Tables(db);
         await _createV8Tables(db);
         await _ensureOwnerOnlyInDb(db);
+        await _ensureOfficialMenuSeededInDb(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         // Zero-Data-Loss Migration Guarantee:
@@ -141,6 +181,9 @@ class LocalDb {
         }
         if (oldVersion < 8) {
           await _createV8Tables(db);
+        }
+        if (oldVersion < 9) {
+          await _ensureOfficialMenuSeededInDb(db);
         }
       },
     );
@@ -277,6 +320,54 @@ class LocalDb {
         updatedAt TEXT NOT NULL
       )
     ''');
+  }
+
+  /// Bổ sung thực đơn Quán Thịt chính thức (chỉ thêm món chưa tồn tại — KHÔNG xóa hay ghi đè dữ liệu cũ).
+  Future<void> _ensureOfficialMenuSeededInDb(Database db) async {
+    final batch = db.batch();
+    for (final m in officialMenuCatalog) {
+      final id = m['id'] as String;
+      final sku = m['sku'] as String;
+      final name = m['name'] as String;
+      final unit = m['unit'] as String;
+      final price = m['price'] as int;
+      final cost = m['cost'] as int;
+      final categoryId = m['categoryId'] as String;
+      final categoryName = m['categoryName'] as String;
+      final raw = <String, dynamic>{
+        'id': id,
+        'sku': sku,
+        'barcode': '',
+        'name': name,
+        'unit': unit,
+        'price': price,
+        'cost': cost,
+        'stock': 0,
+        'trackStock': false,
+        'categoryId': categoryId,
+        'categoryName': categoryName,
+      };
+      batch.insert(
+        'products',
+        {
+          'id': id,
+          'sku': sku,
+          'barcode': '',
+          'name': name,
+          'searchKey': searchKey('$name $sku $categoryName'),
+          'unit': unit,
+          'price': price,
+          'cost': cost,
+          'stock': 0,
+          'trackStock': 0,
+          'imageUrl': null,
+          'categoryId': categoryId,
+          'rawJson': jsonEncode(raw),
+        },
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
+    await batch.commit(noResult: true);
   }
 
   Future<void> _ensureOwnerOnlyInDb(Database db) async {

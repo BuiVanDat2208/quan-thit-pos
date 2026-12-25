@@ -145,6 +145,8 @@ class CartItem {
 class CartState {
   final List<CartItem> items;
   final Customer? customer;
+  final String discountType; // AMOUNT | PERCENT
+  final int discountValue; // raw input (% or VND)
   final int discount;
   final String note;
   final String tableName;
@@ -160,6 +162,8 @@ class CartState {
   const CartState({
     this.items = const [],
     this.customer,
+    this.discountType = 'AMOUNT',
+    this.discountValue = 0,
     this.discount = 0,
     this.note = '',
     this.tableName = 'Bàn 01',
@@ -174,11 +178,21 @@ class CartState {
   });
 
   bool get isTakeaway => orderType == 'TAKEAWAY';
+  bool get isPercentDiscount => discountType == 'PERCENT';
 
   int get itemCount => items.fold(0, (s, e) => s + e.qty);
   int get subtotal => items.fold(0, (s, e) => s + e.lineTotal);
+  int get effectiveDiscount {
+    final sub = subtotal;
+    if (isPercentDiscount) {
+      final pct = discountValue.clamp(0, 100).toInt();
+      return ((sub * pct) / 100).round().clamp(0, sub).toInt();
+    }
+    return discount.clamp(0, sub).toInt();
+  }
+
   int get total {
-    final t = subtotal - discount;
+    final t = subtotal - effectiveDiscount;
     return t < 0 ? 0 : t;
   }
 
@@ -194,6 +208,8 @@ class CartState {
     List<CartItem>? items,
     Customer? customer,
     bool clearCustomer = false,
+    String? discountType,
+    int? discountValue,
     int? discount,
     String? note,
     String? tableName,
@@ -212,6 +228,8 @@ class CartState {
       CartState(
         items: items ?? this.items,
         customer: clearCustomer ? null : (customer ?? this.customer),
+        discountType: discountType ?? this.discountType,
+        discountValue: discountValue ?? this.discountValue,
         discount: discount ?? this.discount,
         note: note ?? this.note,
         tableName: tableName ?? this.tableName,
@@ -328,7 +346,49 @@ class PosCartNotifier extends StateNotifier<CartState> {
     );
   }
 
-  void setDiscount(int v) => state = state.copyWith(discount: v < 0 ? 0 : v);
+  void setDiscount(int v) => state = state.copyWith(
+        discountType: 'AMOUNT',
+        discountValue: v < 0 ? 0 : v,
+        discount: v < 0 ? 0 : v,
+      );
+
+  void setDiscountType(String type) {
+    final nextType = type.toUpperCase() == 'PERCENT' ? 'PERCENT' : 'AMOUNT';
+    if (nextType == 'PERCENT') {
+      final pct = state.discountValue.clamp(0, 100).toInt();
+      final discAmt = ((state.subtotal * pct) / 100).round();
+      state = state.copyWith(
+        discountType: 'PERCENT',
+        discountValue: pct,
+        discount: discAmt,
+      );
+    } else {
+      state = state.copyWith(
+        discountType: 'AMOUNT',
+        discountValue: 0,
+        discount: 0,
+      );
+    }
+  }
+
+  void setDiscountInput(int rawVal) {
+    final safe = rawVal < 0 ? 0 : rawVal;
+    if (state.isPercentDiscount) {
+      final pct = safe.clamp(0, 100).toInt();
+      final discAmt = ((state.subtotal * pct) / 100).round();
+      state = state.copyWith(
+        discountType: 'PERCENT',
+        discountValue: pct,
+        discount: discAmt,
+      );
+    } else {
+      state = state.copyWith(
+        discountType: 'AMOUNT',
+        discountValue: safe,
+        discount: safe,
+      );
+    }
+  }
   void setCustomer(Customer? c) =>
       state = state.copyWith(customer: c, clearCustomer: c == null);
   void setNote(String n) => state = state.copyWith(note: n);

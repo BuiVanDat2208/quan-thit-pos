@@ -2,7 +2,7 @@ import { FormEvent, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
-import { dt, fmt, money } from '../lib/format';
+import { dt, fmt, money, numInputDisplay, parseNumericText, sanitizeNumericText } from '../lib/format';
 import {
   calcPayrollNetSalary,
   CashbookPaymentMethod,
@@ -1260,14 +1260,13 @@ export default function Finance() {
             <div>
               <label className="label">Số tiền (VND) *</label>
               <input
-                type="number"
-                min={1000}
-                step={1000}
+                type="text"
+                inputMode="numeric"
                 required
                 className="input text-base font-extrabold text-brand-700"
-                placeholder="VD: 500000"
-                value={cbForm.amount}
-                onChange={(e) => setCbForm((f) => ({ ...f, amount: e.target.value }))}
+                placeholder="0"
+                value={numInputDisplay(cbForm.amount)}
+                onChange={(e) => setCbForm((f) => ({ ...f, amount: sanitizeNumericText(e.target.value) }))}
               />
               <div className="mt-1.5 flex flex-wrap gap-1">
                 {QUICK_AMOUNTS.map((chip) => (
@@ -1398,12 +1397,12 @@ export default function Finance() {
                   Đơn giá ({SALARY_TYPE_META[payrollForm.salaryType].shortUnit}) — VND
                 </label>
                 <input
-                  type="number"
-                  min={0}
-                  step={5000}
+                  type="text"
+                  inputMode="numeric"
                   className="input font-bold"
-                  value={payrollForm.baseRate}
-                  onChange={(e) => setPayrollForm((f) => ({ ...f, baseRate: Number(e.target.value) }))}
+                  placeholder="0"
+                  value={numInputDisplay(payrollForm.baseRate)}
+                  onChange={(e) => setPayrollForm((f) => ({ ...f, baseRate: parseNumericText(e.target.value, { min: 0 }) }))}
                 />
               </div>
             </div>
@@ -1416,12 +1415,12 @@ export default function Finance() {
                 )}
               </label>
               <input
-                type="number"
-                min={0}
-                step="0.5"
+                type="text"
+                inputMode="decimal"
                 className="input font-bold"
-                value={payrollForm.workUnits}
-                onChange={(e) => setPayrollForm((f) => ({ ...f, workUnits: Number(e.target.value) }))}
+                placeholder="0"
+                value={numInputDisplay(payrollForm.workUnits)}
+                onChange={(e) => setPayrollForm((f) => ({ ...f, workUnits: parseNumericText(e.target.value, { allowDecimal: true, min: 0 }) }))}
               />
             </div>
 
@@ -1429,23 +1428,23 @@ export default function Finance() {
               <div>
                 <label className="label text-emerald-700">+ Thưởng (VND)</label>
                 <input
-                  type="number"
-                  min={0}
-                  step={10000}
+                  type="text"
+                  inputMode="numeric"
                   className="input"
-                  value={payrollForm.bonus}
-                  onChange={(e) => setPayrollForm((f) => ({ ...f, bonus: Number(e.target.value) }))}
+                  placeholder="0"
+                  value={numInputDisplay(payrollForm.bonus)}
+                  onChange={(e) => setPayrollForm((f) => ({ ...f, bonus: parseNumericText(e.target.value, { min: 0 }) }))}
                 />
               </div>
               <div>
                 <label className="label text-emerald-700">+ Phụ cấp (ăn / xăng / trách nhiệm)</label>
                 <input
-                  type="number"
-                  min={0}
-                  step={10000}
+                  type="text"
+                  inputMode="numeric"
                   className="input"
-                  value={payrollForm.allowance}
-                  onChange={(e) => setPayrollForm((f) => ({ ...f, allowance: Number(e.target.value) }))}
+                  placeholder="0"
+                  value={numInputDisplay(payrollForm.allowance)}
+                  onChange={(e) => setPayrollForm((f) => ({ ...f, allowance: parseNumericText(e.target.value, { min: 0 }) }))}
                 />
               </div>
             </div>
@@ -1454,23 +1453,23 @@ export default function Finance() {
               <div>
                 <label className="label text-rose-700">− Tạm ứng đã lấy (VND)</label>
                 <input
-                  type="number"
-                  min={0}
-                  step={10000}
+                  type="text"
+                  inputMode="numeric"
                   className="input"
-                  value={payrollForm.advance}
-                  onChange={(e) => setPayrollForm((f) => ({ ...f, advance: Number(e.target.value) }))}
+                  placeholder="0"
+                  value={numInputDisplay(payrollForm.advance)}
+                  onChange={(e) => setPayrollForm((f) => ({ ...f, advance: parseNumericText(e.target.value, { min: 0 }) }))}
                 />
               </div>
               <div>
                 <label className="label text-rose-700">− Phạt / Khấu trừ (VND)</label>
                 <input
-                  type="number"
-                  min={0}
-                  step={10000}
+                  type="text"
+                  inputMode="numeric"
                   className="input"
-                  value={payrollForm.penalty}
-                  onChange={(e) => setPayrollForm((f) => ({ ...f, penalty: Number(e.target.value) }))}
+                  placeholder="0"
+                  value={numInputDisplay(payrollForm.penalty)}
+                  onChange={(e) => setPayrollForm((f) => ({ ...f, penalty: parseNumericText(e.target.value, { min: 0 }) }))}
                 />
               </div>
             </div>

@@ -77,17 +77,17 @@ export default function Products() {
         { name: 'imageUrl', label: 'URL hình ảnh' },
         { name: 'trackStock', label: 'Theo dõi tồn kho', type: 'checkbox' },
       ]}
-      defaults={{ unit: 'Cái', price: 0, cost: 0, trackStock: true }}
+      defaults={{ unit: 'Đĩa', price: '', cost: '', trackStock: false }}
       fromRow={(r) => ({
         name: r.name,
         categoryId: r.categoryId || r.category?.id || '',
         sku: r.sku || '',
         barcode: r.barcode || '',
-        unit: r.unit || 'Cái',
-        price: r.price ?? 0,
-        cost: r.cost ?? 0,
+        unit: r.unit || 'Đĩa',
+        price: r.price ? r.price : '',
+        cost: r.cost ? r.cost : '',
         imageUrl: r.imageUrl || '',
-        trackStock: r.trackStock ?? true,
+        trackStock: r.trackStock ?? false,
       })}
       toPayload={(v) => ({
         name: v.name,

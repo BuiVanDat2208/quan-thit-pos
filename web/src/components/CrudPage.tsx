@@ -1,6 +1,7 @@
 import { ReactNode, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
+import { numInputDisplay, sanitizeNumericText } from '../lib/format';
 import Modal from './Modal';
 import { toast } from './Toast';
 
@@ -69,7 +70,20 @@ export function FieldInput({ f, value, onChange }: { f: Field; value: unknown; o
     case 'checkbox':
       return <input type="checkbox" className="h-5 w-5" checked={!!value} onChange={(e) => onChange(e.target.checked)} />;
     case 'number':
-      return <input type="number" className="input" value={(value as number) ?? ''} required={f.required} onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))} />;
+      return (
+        <input
+          type="text"
+          inputMode="numeric"
+          className="input"
+          placeholder={f.placeholder || '0'}
+          value={numInputDisplay(value as number | string)}
+          required={f.required}
+          onChange={(e) => {
+            const cleaned = sanitizeNumericText(e.target.value);
+            onChange(cleaned === '' ? '' : Number(cleaned));
+          }}
+        />
+      );
     case 'datetime':
       return <input type="datetime-local" className="input" value={(value as string) ?? ''} required={f.required} onChange={(e) => onChange(e.target.value)} />;
     default:

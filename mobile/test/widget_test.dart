@@ -352,8 +352,9 @@ void main() {
     expect(table.provisionalTotal, 180000);
   });
 
-  test('LocalDb v8 & Cloud Mirror helpers compute dataScore and detect PostgreSQL accurately', () {
-    expect(LocalDb.dbVersion, 8);
+  test('LocalDb v9 & Cloud Mirror helpers compute dataScore and detect PostgreSQL accurately', () {
+    expect(LocalDb.dbVersion, 9);
+    expect(LocalDb.officialMenuCatalog.length, 32);
 
     // Owner-only fresh server snapshot must score 0
     final emptyServer = <String, dynamic>{

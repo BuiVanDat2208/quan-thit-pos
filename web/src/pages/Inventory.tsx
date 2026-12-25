@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
-import { fmt, money } from '../lib/format';
+import { fmt, money, numInputDisplay, parseNumericText } from '../lib/format';
 import { useAuth } from '../store/auth';
 import Modal from '../components/Modal';
 import { toast } from '../components/Toast';
@@ -207,7 +207,14 @@ export default function Inventory() {
           </div>
           <div>
             <label className="label">Số lượng thay đổi (+ nhập thêm, - giảm bớt)</label>
-            <input type="number" className="input" value={deltaQty} onChange={(e) => setDeltaQty(Number(e.target.value))} />
+            <input
+              type="text"
+              inputMode="numeric"
+              className="input"
+              placeholder="0"
+              value={numInputDisplay(deltaQty)}
+              onChange={(e) => setDeltaQty(parseNumericText(e.target.value, { allowNegative: true }))}
+            />
           </div>
           <div>
             <label className="label">Lý do</label>
@@ -247,7 +254,14 @@ export default function Inventory() {
           </div>
           <div>
             <label className="label">Số lượng chuyển</label>
-            <input type="number" min={1} className="input" value={deltaQty} onChange={(e) => setDeltaQty(Number(e.target.value))} />
+            <input
+              type="text"
+              inputMode="numeric"
+              className="input"
+              placeholder="1"
+              value={numInputDisplay(deltaQty)}
+              onChange={(e) => setDeltaQty(parseNumericText(e.target.value, { min: 0 }))}
+            />
           </div>
           <div>
             <label className="label">Ghi chú</label>

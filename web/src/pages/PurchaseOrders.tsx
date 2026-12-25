@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
-import { dt, fmt, money } from '../lib/format';
+import { dt, fmt, money, numInputDisplay, parseNumericText } from '../lib/format';
 import { useAuth } from '../store/auth';
 import Modal from '../components/Modal';
 import { toast } from '../components/Toast';
@@ -211,20 +211,20 @@ export default function PurchaseOrders() {
                     {(products || []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                   </select>
                   <input
-                    type="number"
-                    min={1}
+                    type="text"
+                    inputMode="numeric"
                     className="input col-span-2"
-                    placeholder="SL"
-                    value={it.qty}
-                    onChange={(e) => setItems((arr) => arr.map((x, i) => (i === idx ? { ...x, qty: Number(e.target.value) } : x)))}
+                    placeholder="1"
+                    value={numInputDisplay(it.qty)}
+                    onChange={(e) => setItems((arr) => arr.map((x, i) => (i === idx ? { ...x, qty: parseNumericText(e.target.value, { min: 0 }) } : x)))}
                   />
                   <input
-                    type="number"
-                    min={0}
+                    type="text"
+                    inputMode="numeric"
                     className="input col-span-3"
-                    placeholder="Giá nhập"
-                    value={it.cost}
-                    onChange={(e) => setItems((arr) => arr.map((x, i) => (i === idx ? { ...x, cost: Number(e.target.value) } : x)))}
+                    placeholder="0"
+                    value={numInputDisplay(it.cost)}
+                    onChange={(e) => setItems((arr) => arr.map((x, i) => (i === idx ? { ...x, cost: parseNumericText(e.target.value, { min: 0 }) } : x)))}
                   />
                   <button
                     type="button"

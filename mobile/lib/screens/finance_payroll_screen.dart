@@ -287,7 +287,7 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
     String category = editing?.category ?? cashbookQuickCategories.first;
     String method = editing?.method ?? 'CASH';
     final amountCtrl = TextEditingController(
-      text: editing != null ? '${editing.amount}' : '',
+      text: initNumText(editing?.amount),
     );
     final noteCtrl = TextEditingController(text: editing?.note ?? '');
 

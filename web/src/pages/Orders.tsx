@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
-import { dt, fmt, money } from '../lib/format';
+import { dt, fmt, money, numInputDisplay, parseNumericText } from '../lib/format';
 import { getLocalDefaultBankAccountNo } from '../lib/localDb';
 import { alertPaymentReceived } from '../lib/notify';
 import { useAuth } from '../store/auth';
@@ -338,7 +338,14 @@ export default function Orders() {
         <div className="space-y-3">
           <div>
             <label className="label">Số tiền thanh toán (VND)</label>
-            <input type="number" className="input" value={payAmount} onChange={(e) => setPayAmount(Number(e.target.value))} />
+            <input
+              type="text"
+              inputMode="numeric"
+              className="input"
+              placeholder="0"
+              value={numInputDisplay(payAmount)}
+              onChange={(e) => setPayAmount(parseNumericText(e.target.value, { min: 0 }))}
+            />
           </div>
           <div>
             <label className="label">Phương thức</label>

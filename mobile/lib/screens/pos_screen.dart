@@ -225,10 +225,11 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                   TextField(
                     controller: priceCtrl,
                     keyboardType: TextInputType.number,
+                    inputFormatters: const [NoLeadingZeroNumberFormatter()],
                     onChanged: (_) => setDlg(() => errText = null),
                     decoration: const InputDecoration(
                       labelText: 'Đơn giá (VND)',
-                      hintText: 'VD: 50000',
+                      hintText: '0',
                       prefixIcon: Icon(Icons.payments_outlined),
                       border: OutlineInputBorder(),
                       isDense: true,
@@ -1402,8 +1403,8 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
   void initState() {
     super.initState();
     final cart = ref.read(posCartProvider);
-    if (cart.discount > 0) _discountCtrl.text = '${cart.discount}';
-    _paidCtrl.text = '${cart.total}';
+    _discountCtrl.text = initNumText(cart.discountValue);
+    _paidCtrl.text = initNumText(cart.total);
     _orderNoteCtrl.text = cart.note;
   }
 
@@ -1832,7 +1833,9 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       if (cart.isTakeaway && cart.packagingNote.trim().isNotEmpty)
         'packagingNote': cart.packagingNote.trim(),
       'tableName': cart.effectiveTableName,
-      'discount': cart.discount,
+      'discountType': cart.discountType,
+      if (cart.isPercentDiscount) 'discountPercent': cart.discountValue,
+      'discount': cart.effectiveDiscount,
       'note': _orderNoteCtrl.text.trim(),
       'items': cart.items.map((e) => e.toOrderItem().toJson()).toList(),
     };
@@ -2261,20 +2264,131 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                TextField(
-                  controller: _discountCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Giảm giá đơn (VND)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+                // Giảm giá đơn: hỗ trợ cả % và tiền mặt (đ) + không để số 0 đứng trước
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade50,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.grey.shade300),
                   ),
-                  onChanged: (v) {
-                    ref
-                        .read(posCartProvider.notifier)
-                        .setDiscount(parseMoneyInput(v));
-                    _paidCtrl.text = '${ref.read(posCartProvider).total}';
-                  },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Text(
+                            'Giảm giá:',
+                            style: TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(width: 8),
+                          ToggleButtons(
+                            isSelected: [
+                              cart.isPercentDiscount,
+                              !cart.isPercentDiscount,
+                            ],
+                            onPressed: (idx) {
+                              ref
+                                  .read(posCartProvider.notifier)
+                                  .setDiscountType(idx == 0 ? 'PERCENT' : 'AMOUNT');
+                              final next = ref.read(posCartProvider);
+                              _discountCtrl.text = initNumText(next.discountValue);
+                              _paidCtrl.text = initNumText(next.total);
+                              setState(() {});
+                            },
+                            constraints: const BoxConstraints(
+                              minWidth: 38,
+                              minHeight: 32,
+                            ),
+                            borderRadius: BorderRadius.circular(8),
+                            children: const [
+                              Text('%', style: TextStyle(fontWeight: FontWeight.bold)),
+                              Text('đ', style: TextStyle(fontWeight: FontWeight.bold)),
+                            ],
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: _discountCtrl,
+                              keyboardType: TextInputType.number,
+                              inputFormatters: const [
+                                NoLeadingZeroNumberFormatter(),
+                              ],
+                              textAlign: TextAlign.right,
+                              decoration: InputDecoration(
+                                hintText: '0',
+                                suffixText: cart.isPercentDiscount ? '%' : 'đ',
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 8,
+                                ),
+                              ),
+                              onChanged: (v) {
+                                ref
+                                    .read(posCartProvider.notifier)
+                                    .setDiscountInput(parseMoneyInput(v));
+                                final next = ref.read(posCartProvider);
+                                _paidCtrl.text = initNumText(next.total);
+                                setState(() {});
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          ...(cart.isPercentDiscount
+                              ? [5, 10, 15, 20].map(
+                                  (pct) => ChoiceChip(
+                                    label: Text('$pct%'),
+                                    selected: cart.discountValue == pct,
+                                    visualDensity: VisualDensity.compact,
+                                    onSelected: (_) {
+                                      ref
+                                          .read(posCartProvider.notifier)
+                                          .setDiscountInput(pct);
+                                      final next = ref.read(posCartProvider);
+                                      _discountCtrl.text = '$pct';
+                                      _paidCtrl.text = initNumText(next.total);
+                                      setState(() {});
+                                    },
+                                  ),
+                                )
+                              : [10000, 20000, 50000].map(
+                                  (amt) => ChoiceChip(
+                                    label: Text('${amt ~/ 1000}k'),
+                                    selected: cart.discountValue == amt,
+                                    visualDensity: VisualDensity.compact,
+                                    onSelected: (_) {
+                                      ref
+                                          .read(posCartProvider.notifier)
+                                          .setDiscountInput(amt);
+                                      final next = ref.read(posCartProvider);
+                                      _discountCtrl.text = '$amt';
+                                      _paidCtrl.text = initNumText(next.total);
+                                      setState(() {});
+                                    },
+                                  ),
+                                )),
+                          if (cart.effectiveDiscount > 0)
+                            Text(
+                              '−${fmtMoney(cart.effectiveDiscount)}',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: Colors.green.shade700,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 14),
                 const Text(
@@ -2313,9 +2427,11 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                   TextField(
                     controller: _paidCtrl,
                     keyboardType: TextInputType.number,
+                    inputFormatters: const [NoLeadingZeroNumberFormatter()],
                     onChanged: (_) => setState(() {}),
                     decoration: const InputDecoration(
                       labelText: 'Tiền khách đưa (VND)',
+                      hintText: '0',
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),

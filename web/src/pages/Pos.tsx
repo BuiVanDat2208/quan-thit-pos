@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
-import { fmt, money, uuid } from '../lib/format';
+import { fmt, money, numInputDisplay, parseNumericText, sanitizeNumericText, uuid } from '../lib/format';
 import { cacheGet, cacheSet, queueOrder } from '../lib/offline';
 import { PaymentReceived } from '../lib/socket';
 import { announcePayment } from '../lib/speech';
@@ -192,6 +192,7 @@ export default function Pos() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [customerId, setCustomerId] = useState('');
   const [promoId, setPromoId] = useState('');
+  const [discountType, setDiscountType] = useState<'AMOUNT' | 'PERCENT'>('AMOUNT');
   const [manualDiscount, setManualDiscount] = useState(0);
   const [orderMode, setOrderMode] = useState<OrderMode>(initialMode);
   const [selectedTableId, setSelectedTableId] = useState<string>(searchParams.get('tableId') || '');
@@ -602,9 +603,14 @@ export default function Pos() {
   const subtotal = cart.reduce((s, i) => s + itemLineTotal(i), 0);
   const selectedPromo = (promotions || []).find((p) => p.id === promoId);
   const promoDiscount = calcPromoDiscount(selectedPromo, subtotal, cart);
-  const totalDiscount = Math.min(subtotal, promoDiscount + Math.max(0, Number(manualDiscount || 0)));
-  const total = Math.max(0, subtotal - totalDiscount);
-  const grandTotalWithExisting = (existingActiveOrder?.total || 0) + total;
+  const discountBase = subtotal + (existingActiveOrder?.total || 0);
+  const manualDiscountAmount =
+    discountType === 'PERCENT'
+      ? Math.round((discountBase * Math.min(100, Math.max(0, Number(manualDiscount || 0)))) / 100)
+      : Math.max(0, Math.round(Number(manualDiscount || 0)));
+  const totalDiscount = Math.min(discountBase, promoDiscount + manualDiscountAmount);
+  const total = Math.max(0, subtotal - Math.min(subtotal, totalDiscount));
+  const grandTotalWithExisting = Math.max(0, discountBase - totalDiscount);
 
   const selectedCustomer = (customers || []).find((c) => c.id === customerId);
 
@@ -694,6 +700,7 @@ export default function Pos() {
     setCart([]);
     setCustomerId('');
     setPromoId('');
+    setDiscountType('AMOUNT');
     setManualDiscount(0);
     setRecipientName('');
     setRecipientPhone('');
@@ -774,6 +781,8 @@ export default function Pos() {
     orderType: orderMode,
     customerId: customerId || undefined,
     promotionId: promoId || undefined,
+    discountType,
+    discountPercent: discountType === 'PERCENT' ? Math.min(100, Math.max(0, Number(manualDiscount || 0))) : undefined,
     discount: totalDiscount,
     tableId: orderMode === 'DINE_IN' ? selectedTable?.id || undefined : undefined,
     tableName: orderMode === 'TAKEAWAY' ? 'Mang về' : selectedTable?.name || 'Tại bàn',
@@ -1206,32 +1215,32 @@ export default function Pos() {
                 onChange={(e) => setQuickName(e.target.value)}
               />
               <input
-                type="number"
-                min={1000}
-                step={1000}
+                type="text"
+                inputMode="numeric"
                 className="input col-span-6 py-1.5 text-xs font-bold text-brand-700 sm:col-span-3"
                 placeholder="Đơn giá (đ)"
-                value={quickPrice}
-                onChange={(e) => setQuickPrice(e.target.value)}
+                value={numInputDisplay(quickPrice)}
+                onChange={(e) => setQuickPrice(sanitizeNumericText(e.target.value))}
               />
               <div className="col-span-3 flex items-center gap-1 sm:col-span-2">
                 <button
                   type="button"
-                  className="h-8 w-7 rounded-lg border bg-white text-xs font-bold hover:bg-slate-100"
+                  className="h-8 w-7 shrink-0 rounded-lg border bg-white text-xs font-bold hover:bg-slate-100"
                   onClick={() => setQuickQty((v) => Math.max(1, v - 1))}
                 >
                   −
                 </button>
                 <input
-                  type="number"
-                  min={1}
+                  type="text"
+                  inputMode="numeric"
                   className="input h-8 px-1 text-center text-xs font-bold"
-                  value={quickQty}
-                  onChange={(e) => setQuickQty(Math.max(1, Number(e.target.value) || 1))}
+                  placeholder="1"
+                  value={numInputDisplay(quickQty)}
+                  onChange={(e) => setQuickQty(Math.max(1, parseNumericText(e.target.value)))}
                 />
                 <button
                   type="button"
-                  className="h-8 w-7 rounded-lg border bg-white text-xs font-bold hover:bg-slate-100"
+                  className="h-8 w-7 shrink-0 rounded-lg border bg-white text-xs font-bold hover:bg-slate-100"
                   onClick={() => setQuickQty((v) => v + 1)}
                 >
                   +
@@ -1672,14 +1681,15 @@ export default function Pos() {
                     −
                   </button>
                   <input
-                    type="number"
-                    min={1}
+                    type="text"
+                    inputMode="numeric"
                     onFocus={(e) => e.target.select()}
                     className="w-11 rounded border border-brand-200 bg-white py-0.5 text-center text-xs font-extrabold text-brand-700"
-                    value={item.qty}
+                    placeholder="1"
+                    value={numInputDisplay(item.qty)}
                     onChange={(e) =>
                       setCart((c) =>
-                        c.map((x, i) => (i === idx ? { ...x, qty: Math.max(1, Number(e.target.value) || 1) } : x)),
+                        c.map((x, i) => (i === idx ? { ...x, qty: Math.max(1, parseNumericText(e.target.value)) } : x)),
                       )
                     }
                   />
@@ -1730,15 +1740,87 @@ export default function Pos() {
               <span>-{money(promoDiscount)}</span>
             </div>
           )}
-          <div className="flex items-center justify-between gap-2 text-slate-600">
-            <span>Giảm thêm</span>
-            <input
-              type="number"
-              min={0}
-              className="input w-24 py-0.5 text-right text-xs"
-              value={manualDiscount}
-              onChange={(e) => setManualDiscount(Math.max(0, Number(e.target.value)))}
-            />
+          <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2">
+            <div className="flex items-center justify-between gap-2 text-slate-700">
+              <span className="shrink-0 text-xs font-semibold">Giảm giá</span>
+              <div className="flex items-center gap-1.5">
+                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDiscountType('PERCENT');
+                      setManualDiscount((v) => Math.min(100, v));
+                    }}
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-bold transition ${
+                      discountType === 'PERCENT' ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    %
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDiscountType('AMOUNT');
+                      setManualDiscount(0);
+                    }}
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-bold transition ${
+                      discountType === 'AMOUNT' ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    đ
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  className="input w-24 py-0.5 text-right text-xs font-bold"
+                  placeholder="0"
+                  value={numInputDisplay(manualDiscount)}
+                  onChange={(e) => {
+                    const max = discountType === 'PERCENT' ? 100 : undefined;
+                    setManualDiscount(parseNumericText(e.target.value, { min: 0, max }));
+                  }}
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <div className="flex flex-wrap gap-1">
+                {discountType === 'PERCENT'
+                  ? [5, 10, 15, 20].map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => setManualDiscount(pct)}
+                        className={`rounded-full px-2 py-0.5 text-[10.5px] font-bold transition ${
+                          manualDiscount === pct
+                            ? 'bg-brand-600 text-white'
+                            : 'border border-slate-200 bg-white text-slate-700 hover:border-brand-300'
+                        }`}
+                      >
+                        {pct}%
+                      </button>
+                    ))
+                  : [10000, 20000, 50000].map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => setManualDiscount(amt)}
+                        className={`rounded-full px-2 py-0.5 text-[10.5px] font-bold transition ${
+                          manualDiscount === amt
+                            ? 'bg-brand-600 text-white'
+                            : 'border border-slate-200 bg-white text-slate-700 hover:border-brand-300'
+                        }`}
+                      >
+                        {amt / 1000}k
+                      </button>
+                    ))}
+              </div>
+              {manualDiscountAmount > 0 && (
+                <span className="text-[11px] font-bold text-emerald-700">
+                  −{money(manualDiscountAmount)}
+                </span>
+              )}
+            </div>
           </div>
           <div className="flex justify-between pt-0.5 text-base font-extrabold text-slate-900 sm:text-lg">
             <span>TỔNG CỘNG</span>
@@ -1933,10 +2015,12 @@ export default function Pos() {
                 <div>
                   <label className="label">Khách đưa (VND)</label>
                   <input
-                    type="number"
+                    type="text"
+                    inputMode="numeric"
                     className="input text-lg font-bold"
-                    value={cashGiven}
-                    onChange={(e) => setCashGiven(Number(e.target.value))}
+                    placeholder="0"
+                    value={numInputDisplay(cashGiven)}
+                    onChange={(e) => setCashGiven(parseNumericText(e.target.value, { min: 0 }))}
                   />
                 </div>
                 <div className="flex flex-wrap gap-2">

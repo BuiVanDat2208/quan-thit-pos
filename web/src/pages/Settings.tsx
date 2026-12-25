@@ -9,7 +9,7 @@ import {
   normalizeBackupSnapshot,
   saveCloudMirror,
 } from '../lib/cloudMirror';
-import { dt } from '../lib/format';
+import { dt, numInputDisplay, parseNumericText } from '../lib/format';
 import {
   BANK_NAMES,
   buildStaticVietQrUrl,
@@ -798,10 +798,12 @@ export default function Settings() {
           <div className="w-48">
             <label className="label">Số tiền thử loa (VND)</label>
             <input
-              type="number"
+              type="text"
+              inputMode="numeric"
               className="input font-bold"
-              value={testAmount}
-              onChange={(e) => setTestAmount(Number(e.target.value))}
+              placeholder="0"
+              value={numInputDisplay(testAmount)}
+              onChange={(e) => setTestAmount(parseNumericText(e.target.value, { min: 0 }))}
             />
           </div>
           <button

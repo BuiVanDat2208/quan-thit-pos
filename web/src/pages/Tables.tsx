@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
-import { fmt, money } from '../lib/format';
+import { fmt, money, numInputDisplay, parseNumericText } from '../lib/format';
 import { getLocalDefaultBankAccountNo, LocalDiningTable, LocalOrder } from '../lib/localDb';
 import { alertPaymentReceived, alertTableEvent } from '../lib/notify';
 import { broadcastLocalEvent } from '../lib/realtimeBus';
@@ -48,6 +48,8 @@ export default function Tables() {
   const [takeawayPayOrder, setTakeawayPayOrder] = useState<LocalOrder | null>(null);
   const [takeawayPayMethod, setTakeawayPayMethod] = useState<PayMethod>('CASH');
   const [takeawayCashGiven, setTakeawayCashGiven] = useState(0);
+  const [takeawayDiscountType, setTakeawayDiscountType] = useState<'AMOUNT' | 'PERCENT'>('AMOUNT');
+  const [takeawayDiscountVal, setTakeawayDiscountVal] = useState(0);
   const [takeawayQrInfo, setTakeawayQrInfo] = useState<VietQrInfo | null>(null);
   const [takeawayPaying, setTakeawayPaying] = useState(false);
 
@@ -73,6 +75,8 @@ export default function Tables() {
   const [payOpen, setPayOpen] = useState(false);
   const [payMethod, setPayMethod] = useState<PayMethod>('CASH');
   const [cashGiven, setCashGiven] = useState(0);
+  const [tableDiscountType, setTableDiscountType] = useState<'AMOUNT' | 'PERCENT'>('AMOUNT');
+  const [tableDiscountVal, setTableDiscountVal] = useState(0);
   const [qrInfo, setQrInfo] = useState<VietQrInfo | null>(null);
   const [paying, setPaying] = useState(false);
 
@@ -282,17 +286,44 @@ export default function Tables() {
     const ord = tbl.activeOrder;
     if (!ord) return;
     setPayMethod('CASH');
+    const initType = ord.discountType === 'PERCENT' ? 'PERCENT' : 'AMOUNT';
+    setTableDiscountType(initType);
+    setTableDiscountVal(initType === 'PERCENT' ? Number(ord.discountPercent || 0) : Number(ord.discount || 0));
     setCashGiven(Math.max(0, ord.total - ord.paid));
     setQrInfo(null);
     setPayOpen(true);
   };
 
+  const computeDiscountedRemain = (
+    ord: LocalOrder | null | undefined,
+    mode: 'AMOUNT' | 'PERCENT',
+    val: number,
+  ) => {
+    if (!ord) return { discountAmt: 0, finalTotal: 0, remain: 0 };
+    const sub = Number(ord.subtotal || ord.total || 0);
+    const discountAmt =
+      mode === 'PERCENT'
+        ? Math.min(sub, Math.round((sub * Math.min(100, Math.max(0, val))) / 100))
+        : Math.min(sub, Math.max(0, Math.round(val)));
+    const finalTotal = Math.max(0, sub - discountAmt);
+    const remain = Math.max(0, finalTotal - Number(ord.paid || 0));
+    return { discountAmt, finalTotal, remain };
+  };
+
   const startVietQr = async () => {
     const ord = selectedTable?.activeOrder;
     if (!ord) return;
+    const { discountAmt, remain } = computeDiscountedRemain(ord, tableDiscountType, tableDiscountVal);
     setPaying(true);
     try {
-      const qr = (await api.post(`/orders/${ord.id}/vietqr`, {})).data as VietQrInfo;
+      const qr = (
+        await api.post(`/orders/${ord.id}/vietqr`, {
+          discountType: tableDiscountType,
+          discountPercent: tableDiscountType === 'PERCENT' ? tableDiscountVal : undefined,
+          discount: discountAmt,
+          amount: remain,
+        })
+      ).data as VietQrInfo;
       setQrInfo(qr);
     } catch (e) {
       toast.error(errMsg(e));
@@ -341,11 +372,17 @@ export default function Tables() {
     const ord = tbl?.activeOrder;
     if (!tbl || !ord) return;
     const m = methodOverride || payMethod;
-    const remain = Math.max(0, ord.total - ord.paid);
+    const { discountAmt, finalTotal, remain } = computeDiscountedRemain(ord, tableDiscountType, tableDiscountVal);
     setPaying(true);
     try {
-      await api.post(`/orders/${ord.id}/pay`, { method: m, amount: remain });
-      const rec = buildOrderReceipt(ord, tbl.name, m, remain, cashGiven, false);
+      await api.post(`/orders/${ord.id}/pay`, {
+        method: m,
+        amount: remain,
+        discountType: tableDiscountType,
+        discountPercent: tableDiscountType === 'PERCENT' ? tableDiscountVal : undefined,
+        discount: discountAmt,
+      });
+      const rec = buildOrderReceipt({ ...ord, discount: discountAmt, total: finalTotal }, tbl.name, m, remain, cashGiven, false);
       const itemCount = ord.items.reduce((s, it) => s + Number(it.qty || 1), 0);
       announcePayment(remain, undefined, false, ord.id);
       alertPaymentReceived({
@@ -428,15 +465,26 @@ export default function Tables() {
   const openTakeawayPayModal = (ord: LocalOrder) => {
     setTakeawayPayOrder(ord);
     setTakeawayPayMethod('CASH');
+    const initType = ord.discountType === 'PERCENT' ? 'PERCENT' : 'AMOUNT';
+    setTakeawayDiscountType(initType);
+    setTakeawayDiscountVal(initType === 'PERCENT' ? Number(ord.discountPercent || 0) : Number(ord.discount || 0));
     setTakeawayCashGiven(Math.max(0, ord.total - ord.paid));
     setTakeawayQrInfo(null);
   };
 
   const startTakeawayVietQr = async () => {
     if (!takeawayPayOrder) return;
+    const { discountAmt, remain } = computeDiscountedRemain(takeawayPayOrder, takeawayDiscountType, takeawayDiscountVal);
     setTakeawayPaying(true);
     try {
-      const qr = (await api.post(`/orders/${takeawayPayOrder.id}/vietqr`, {})).data as VietQrInfo;
+      const qr = (
+        await api.post(`/orders/${takeawayPayOrder.id}/vietqr`, {
+          discountType: takeawayDiscountType,
+          discountPercent: takeawayDiscountType === 'PERCENT' ? takeawayDiscountVal : undefined,
+          discount: discountAmt,
+          amount: remain,
+        })
+      ).data as VietQrInfo;
       setTakeawayQrInfo(qr);
     } catch (e) {
       toast.error(errMsg(e));
@@ -449,12 +497,18 @@ export default function Tables() {
     const ord = takeawayPayOrder;
     if (!ord) return;
     const m = methodOverride || takeawayPayMethod;
-    const remain = Math.max(0, ord.total - ord.paid);
+    const { discountAmt, finalTotal, remain } = computeDiscountedRemain(ord, takeawayDiscountType, takeawayDiscountVal);
     const placeLabel = `Mang về #${ord.takeawayCode || ord.code}`;
     setTakeawayPaying(true);
     try {
-      await api.post(`/orders/${ord.id}/pay`, { method: m, amount: remain });
-      const rec = buildOrderReceipt(ord, placeLabel, m, remain, takeawayCashGiven, true);
+      await api.post(`/orders/${ord.id}/pay`, {
+        method: m,
+        amount: remain,
+        discountType: takeawayDiscountType,
+        discountPercent: takeawayDiscountType === 'PERCENT' ? takeawayDiscountVal : undefined,
+        discount: discountAmt,
+      });
+      const rec = buildOrderReceipt({ ...ord, discount: discountAmt, total: finalTotal }, placeLabel, m, remain, takeawayCashGiven, true);
       const itemCount = ord.items.reduce((s, it) => s + Number(it.qty || 1), 0);
       announcePayment(remain, undefined, false, ord.id);
       alertPaymentReceived({
@@ -631,7 +685,10 @@ export default function Tables() {
   };
 
   const order = selectedTable?.activeOrder || null;
-  const remainingAmt = order ? Math.max(0, order.total - order.paid) : 0;
+  const tableDisc = computeDiscountedRemain(order, tableDiscountType, tableDiscountVal);
+  const remainingAmt = tableDisc.remain;
+  const takeawayDisc = computeDiscountedRemain(takeawayPayOrder, takeawayDiscountType, takeawayDiscountVal);
+  const takeawayRemainAmt = takeawayDisc.remain;
 
   return (
     <div className="space-y-4 pb-16 md:pb-4">
@@ -1286,6 +1343,93 @@ export default function Tables() {
                 ))}
               </div>
 
+              {/* Giảm giá (% hoặc đ) trực tiếp khi thanh toán bàn */}
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700">Giảm giá</span>
+                  <div className="flex items-center gap-1.5">
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTableDiscountType('PERCENT');
+                          setTableDiscountVal((v) => Math.min(100, v));
+                        }}
+                        className={`rounded-md px-2.5 py-0.5 text-xs font-bold ${
+                          tableDiscountType === 'PERCENT' ? 'bg-brand-600 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        %
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTableDiscountType('AMOUNT');
+                          setTableDiscountVal(0);
+                        }}
+                        className={`rounded-md px-2.5 py-0.5 text-xs font-bold ${
+                          tableDiscountType === 'AMOUNT' ? 'bg-brand-600 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        đ
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      className="input w-24 py-1 text-right text-xs font-bold"
+                      placeholder="0"
+                      value={numInputDisplay(tableDiscountVal)}
+                      onChange={(e) => {
+                        const max = tableDiscountType === 'PERCENT' ? 100 : undefined;
+                        const nextVal = parseNumericText(e.target.value, { min: 0, max });
+                        setTableDiscountVal(nextVal);
+                        const nextRemain = computeDiscountedRemain(order, tableDiscountType, nextVal).remain;
+                        setCashGiven(nextRemain);
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <div className="flex flex-wrap gap-1">
+                    {tableDiscountType === 'PERCENT'
+                      ? [5, 10, 15, 20].map((pct) => (
+                          <button
+                            key={pct}
+                            type="button"
+                            onClick={() => {
+                              setTableDiscountVal(pct);
+                              setCashGiven(computeDiscountedRemain(order, 'PERCENT', pct).remain);
+                            }}
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                              tableDiscountVal === pct ? 'bg-brand-600 text-white' : 'border border-slate-200 bg-white text-slate-700'
+                            }`}
+                          >
+                            {pct}%
+                          </button>
+                        ))
+                      : [10000, 20000, 50000].map((amt) => (
+                          <button
+                            key={amt}
+                            type="button"
+                            onClick={() => {
+                              setTableDiscountVal(amt);
+                              setCashGiven(computeDiscountedRemain(order, 'AMOUNT', amt).remain);
+                            }}
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                              tableDiscountVal === amt ? 'bg-brand-600 text-white' : 'border border-slate-200 bg-white text-slate-700'
+                            }`}
+                          >
+                            {amt / 1000}k
+                          </button>
+                        ))}
+                  </div>
+                  {tableDisc.discountAmt > 0 && (
+                    <span className="text-xs font-bold text-emerald-700">−{money(tableDisc.discountAmt)}</span>
+                  )}
+                </div>
+              </div>
+
               <div className="flex items-center justify-between rounded-xl bg-brand-50 p-3 border border-brand-200">
                 <span className="text-sm font-medium text-slate-700">Khách cần thanh toán</span>
                 <span className="text-2xl font-extrabold text-brand-600">{money(remainingAmt)}</span>
@@ -1296,10 +1440,12 @@ export default function Tables() {
                   <div>
                     <label className="label">Khách đưa (VND)</label>
                     <input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
                       className="input text-lg font-bold"
-                      value={cashGiven}
-                      onChange={(e) => setCashGiven(Number(e.target.value))}
+                      placeholder="0"
+                      value={numInputDisplay(cashGiven)}
+                      onChange={(e) => setCashGiven(parseNumericText(e.target.value, { min: 0 }))}
                     />
                   </div>
                   <div className="flex justify-between rounded-lg bg-emerald-50 p-3 text-sm font-semibold text-emerald-700">
@@ -1355,7 +1501,7 @@ export default function Tables() {
           (takeawayQrInfo ? (
             <VietQrPanel
               orderCode={takeawayPayOrder.code}
-              amount={Math.max(0, takeawayPayOrder.total - takeawayPayOrder.paid)}
+              amount={takeawayRemainAmt}
               qr={takeawayQrInfo}
               submitting={takeawayPaying}
               onBack={() => setTakeawayQrInfo(null)}
@@ -1397,10 +1543,96 @@ export default function Tables() {
                 ))}
               </div>
 
+              {/* Giảm giá (% hoặc đ) trực tiếp khi thanh toán Mang về */}
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700">Giảm giá</span>
+                  <div className="flex items-center gap-1.5">
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTakeawayDiscountType('PERCENT');
+                          setTakeawayDiscountVal((v) => Math.min(100, v));
+                        }}
+                        className={`rounded-md px-2.5 py-0.5 text-xs font-bold ${
+                          takeawayDiscountType === 'PERCENT' ? 'bg-brand-600 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        %
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTakeawayDiscountType('AMOUNT');
+                          setTakeawayDiscountVal(0);
+                        }}
+                        className={`rounded-md px-2.5 py-0.5 text-xs font-bold ${
+                          takeawayDiscountType === 'AMOUNT' ? 'bg-brand-600 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        đ
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      className="input w-24 py-1 text-right text-xs font-bold"
+                      placeholder="0"
+                      value={numInputDisplay(takeawayDiscountVal)}
+                      onChange={(e) => {
+                        const max = takeawayDiscountType === 'PERCENT' ? 100 : undefined;
+                        const nextVal = parseNumericText(e.target.value, { min: 0, max });
+                        setTakeawayDiscountVal(nextVal);
+                        setTakeawayCashGiven(computeDiscountedRemain(takeawayPayOrder, takeawayDiscountType, nextVal).remain);
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <div className="flex flex-wrap gap-1">
+                    {takeawayDiscountType === 'PERCENT'
+                      ? [5, 10, 15, 20].map((pct) => (
+                          <button
+                            key={pct}
+                            type="button"
+                            onClick={() => {
+                              setTakeawayDiscountVal(pct);
+                              setTakeawayCashGiven(computeDiscountedRemain(takeawayPayOrder, 'PERCENT', pct).remain);
+                            }}
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                              takeawayDiscountVal === pct ? 'bg-brand-600 text-white' : 'border border-slate-200 bg-white text-slate-700'
+                            }`}
+                          >
+                            {pct}%
+                          </button>
+                        ))
+                      : [10000, 20000, 50000].map((amt) => (
+                          <button
+                            key={amt}
+                            type="button"
+                            onClick={() => {
+                              setTakeawayDiscountVal(amt);
+                              setTakeawayCashGiven(computeDiscountedRemain(takeawayPayOrder, 'AMOUNT', amt).remain);
+                            }}
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                              takeawayDiscountVal === amt ? 'bg-brand-600 text-white' : 'border border-slate-200 bg-white text-slate-700'
+                            }`}
+                          >
+                            {amt / 1000}k
+                          </button>
+                        ))}
+                  </div>
+                  {takeawayDisc.discountAmt > 0 && (
+                    <span className="text-xs font-bold text-emerald-700">−{money(takeawayDisc.discountAmt)}</span>
+                  )}
+                </div>
+              </div>
+
               <div className="flex items-center justify-between rounded-xl border border-brand-200 bg-brand-50 p-3">
                 <span className="text-sm font-medium text-slate-700">Khách cần thanh toán</span>
                 <span className="text-2xl font-extrabold text-brand-600">
-                  {money(Math.max(0, takeawayPayOrder.total - takeawayPayOrder.paid))}
+                  {money(takeawayRemainAmt)}
                 </span>
               </div>
 
@@ -1409,16 +1641,18 @@ export default function Tables() {
                   <div>
                     <label className="label">Khách đưa (VND)</label>
                     <input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
                       className="input text-lg font-bold"
-                      value={takeawayCashGiven}
-                      onChange={(e) => setTakeawayCashGiven(Number(e.target.value))}
+                      placeholder="0"
+                      value={numInputDisplay(takeawayCashGiven)}
+                      onChange={(e) => setTakeawayCashGiven(parseNumericText(e.target.value, { min: 0 }))}
                     />
                   </div>
                   <div className="flex justify-between rounded-lg bg-emerald-50 p-3 text-sm font-semibold text-emerald-700">
                     <span>Tiền thừa trả khách:</span>
                     <span>
-                      {money(Math.max(0, takeawayCashGiven - Math.max(0, takeawayPayOrder.total - takeawayPayOrder.paid)))}
+                      {money(Math.max(0, takeawayCashGiven - takeawayRemainAmt))}
                     </span>
                   </div>
                 </div>
@@ -1476,11 +1710,12 @@ export default function Tables() {
           <div>
             <label className="label">Số ghế ngồi</label>
             <input
-              type="number"
-              min={1}
+              type="text"
+              inputMode="numeric"
               className="input"
-              value={newTable.seats}
-              onChange={(e) => setNewTable({ ...newTable, seats: Number(e.target.value) })}
+              placeholder="4"
+              value={numInputDisplay(newTable.seats)}
+              onChange={(e) => setNewTable({ ...newTable, seats: parseNumericText(e.target.value, { min: 0 }) })}
             />
           </div>
           <div className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">

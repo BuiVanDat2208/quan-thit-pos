@@ -147,6 +147,143 @@ const uid = () => crypto.randomUUID();
 
 const VALID_EINVOICE_PROVIDERS = ['MOBIFONE', 'CYBER_LOTUS', 'XCYBER', 'VNPT', 'VIETTEL'];
 
+const OFFICIAL_CATEGORIES = [
+  { id: 'cat-1', name: 'Món nướng', sortOrder: 1 },
+  { id: 'cat-3', name: 'Combo nướng', sortOrder: 2 },
+  { id: 'cat-4', name: 'Đồ ăn kèm', sortOrder: 3 },
+  { id: 'cat-2', name: 'Đồ uống', sortOrder: 4 },
+];
+
+const OFFICIAL_MENU_PRODUCTS = [
+  // 1. MÓN NƯỚNG (nhỏ / to)
+  { id: 'prod-qt-mn01', sku: 'QT-MN01', name: 'Bò nhỏ', price: 89000, cost: 45000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn02', sku: 'QT-MN02', name: 'Bò to', price: 178000, cost: 90000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn03', sku: 'QT-MN03', name: 'Nầm nhỏ', price: 79000, cost: 40000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn04', sku: 'QT-MN04', name: 'Nầm to', price: 158000, cost: 80000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn05', sku: 'QT-MN05', name: 'Vai nhỏ', price: 89000, cost: 45000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn06', sku: 'QT-MN06', name: 'Vai to', price: 178000, cost: 90000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn07', sku: 'QT-MN07', name: 'Diềm nhỏ', price: 79000, cost: 40000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn08', sku: 'QT-MN08', name: 'Diềm to', price: 158000, cost: 80000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn09', sku: 'QT-MN09', name: 'Dẻ sườn nhỏ', price: 79000, cost: 40000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn10', sku: 'QT-MN10', name: 'Dẻ sườn to', price: 158000, cost: 80000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn11', sku: 'QT-MN11', name: 'U hoa nhỏ', price: 99000, cost: 50000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn12', sku: 'QT-MN12', name: 'U hoa to', price: 198000, cost: 100000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn13', sku: 'QT-MN13', name: 'Ba chỉ nhỏ', price: 69000, cost: 34000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn14', sku: 'QT-MN14', name: 'Ba chỉ to', price: 138000, cost: 68000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn15', sku: 'QT-MN15', name: 'Nọng nhỏ', price: 69000, cost: 34000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn16', sku: 'QT-MN16', name: 'Nọng to', price: 138000, cost: 68000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn17', sku: 'QT-MN17', name: 'Má heo nhỏ', price: 69000, cost: 34000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn18', sku: 'QT-MN18', name: 'Má heo to', price: 138000, cost: 68000, unit: 'Đĩa', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+  { id: 'prod-qt-mn19', sku: 'QT-MN19', name: 'Rau củ nướng', price: 20000, cost: 8000, unit: 'Set', categoryId: 'cat-1', categoryName: 'Món nướng', trackStock: false },
+
+  // 2. COMBO NƯỚNG
+  { id: 'prod-qt-cb01', sku: 'QT-CB01', name: 'Combo 2 người', price: 299000, cost: 150000, unit: 'Combo', categoryId: 'cat-3', categoryName: 'Combo nướng', trackStock: false, description: '1 thịt bò, 2 thịt lợn, 1 bánh mì bơ mật ong, 1 kim chi, 2 lon nước / 1 bình sâm dứa' },
+  { id: 'prod-qt-cb02', sku: 'QT-CB02', name: 'Combo 3-4 người', price: 599000, cost: 300000, unit: 'Combo', categoryId: 'cat-3', categoryName: 'Combo nướng', trackStock: false, description: '2 thịt bò, 4 thịt lợn, 2 bánh mì bơ mật ong, 1 dưa chuột chẻ/củ đậu, 1 kim chi, 4 lon coca / 2 bình sâm dứa' },
+
+  // 3. ĐỒ ĂN KÈM
+  { id: 'prod-qt-ak01', sku: 'QT-AK01', name: 'Kim chi', price: 20000, cost: 8000, unit: 'Đĩa', categoryId: 'cat-4', categoryName: 'Đồ ăn kèm', trackStock: false },
+  { id: 'prod-qt-ak02', sku: 'QT-AK02', name: 'Bánh mì bơ', price: 15000, cost: 6000, unit: 'Phần', categoryId: 'cat-4', categoryName: 'Đồ ăn kèm', trackStock: false },
+  { id: 'prod-qt-ak03', sku: 'QT-AK03', name: 'Củ đậu / Dưa chuột', price: 15000, cost: 6000, unit: 'Đĩa', categoryId: 'cat-4', categoryName: 'Đồ ăn kèm', trackStock: false },
+  { id: 'prod-qt-ak04', sku: 'QT-AK04', name: 'Khoai tây', price: 35000, cost: 14000, unit: 'Đĩa', categoryId: 'cat-4', categoryName: 'Đồ ăn kèm', trackStock: false },
+  { id: 'prod-qt-ak05', sku: 'QT-AK05', name: 'Gà vòng chiên', price: 50000, cost: 22000, unit: 'Đĩa', categoryId: 'cat-4', categoryName: 'Đồ ăn kèm', trackStock: false },
+
+  // 4. ĐỒ UỐNG
+  { id: 'prod-qt-du01', sku: 'QT-DU01', name: 'Sâm dứa ca', price: 20000, cost: 6000, unit: 'Ca', categoryId: 'cat-2', categoryName: 'Đồ uống', trackStock: false },
+  { id: 'prod-qt-du02', sku: 'QT-DU02', name: 'Sâm dứa cốc', price: 7000, cost: 2500, unit: 'Cốc', categoryId: 'cat-2', categoryName: 'Đồ uống', trackStock: false },
+  { id: 'prod-qt-du03', sku: 'QT-DU03', name: 'Coca', price: 15000, cost: 8000, unit: 'Lon', categoryId: 'cat-2', categoryName: 'Đồ uống', trackStock: false },
+  { id: 'prod-qt-du04', sku: 'QT-DU04', name: 'Nước cam', price: 15000, cost: 8000, unit: 'Lon', categoryId: 'cat-2', categoryName: 'Đồ uống', trackStock: false },
+  { id: 'prod-qt-du05', sku: 'QT-DU05', name: 'Nước lọc', price: 10000, cost: 4000, unit: 'Chai', categoryId: 'cat-2', categoryName: 'Đồ uống', trackStock: false },
+  { id: 'prod-qt-du06', sku: 'QT-DU06', name: 'Bia Sài Gòn', price: 20000, cost: 12000, unit: 'Chai', categoryId: 'cat-2', categoryName: 'Đồ uống', trackStock: false },
+];
+
+function cloneOfficialMenuProducts() {
+  const ts = nowIso();
+  return OFFICIAL_MENU_PRODUCTS.map((item) => ({
+    ...item,
+    modifiers: [],
+    isTimed: false,
+    hourlyRate: 0,
+    roundMinutes: 15,
+    active: true,
+    createdAt: ts,
+  }));
+}
+
+function ensureOfficialMenuSeeded(targetDb = db) {
+  if (!targetDb || typeof targetDb !== 'object') return false;
+  let changed = false;
+
+  if (!Array.isArray(targetDb.categories)) {
+    targetDb.categories = [];
+  }
+  const catIdByName = new Map();
+  for (const existingCat of targetDb.categories) {
+    if (existingCat && existingCat.name) {
+      catIdByName.set(String(existingCat.name).trim().toLowerCase(), existingCat.id);
+    }
+  }
+  for (const offCat of OFFICIAL_CATEGORIES) {
+    const key = offCat.name.trim().toLowerCase();
+    const byId = targetDb.categories.find((c) => c && c.id === offCat.id);
+    const byName = targetDb.categories.find(
+      (c) => c && String(c.name || '').trim().toLowerCase() === key,
+    );
+    if (!byId && !byName) {
+      targetDb.categories.push({ ...offCat });
+      catIdByName.set(key, offCat.id);
+      changed = true;
+    } else {
+      const found = byName || byId;
+      catIdByName.set(key, found.id);
+    }
+  }
+
+  if (!Array.isArray(targetDb.products)) {
+    targetDb.products = [];
+  }
+  const ts = nowIso();
+  for (const offProd of OFFICIAL_MENU_PRODUCTS) {
+    const normSku = String(offProd.sku).trim().toLowerCase();
+    const normName = String(offProd.name).trim().toLowerCase();
+    const exists = targetDb.products.find(
+      (p) =>
+        p &&
+        (p.id === offProd.id ||
+          String(p.sku || p.code || '').trim().toLowerCase() === normSku ||
+          String(p.name || '').trim().toLowerCase() === normName),
+    );
+    if (!exists) {
+      const resolvedCatId =
+        catIdByName.get(String(offProd.categoryName).trim().toLowerCase()) || offProd.categoryId;
+      targetDb.products.push({
+        ...offProd,
+        categoryId: resolvedCatId,
+        modifiers: [],
+        isTimed: false,
+        hourlyRate: 0,
+        roundMinutes: 15,
+        active: true,
+        createdAt: ts,
+      });
+      changed = true;
+    }
+  }
+
+  if (Array.isArray(targetDb.stores) && targetDb.stores.length > 0) {
+    const mainStore = targetDb.stores[0];
+    if (mainStore && !String(mainStore.address || '').trim()) {
+      mainStore.address = 'Kiot 50, HH02-2B Khu đô thị Thanh Hà';
+      changed = true;
+    }
+    if (mainStore && (!String(mainStore.phone || '').trim() || mainStore.phone === '0901234567')) {
+      mainStore.phone = '0342236598';
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
 function createDefaultOwner() {
   return {
     id: 'user-1',
@@ -190,20 +327,17 @@ function createDefaultDb() {
       name: 'Quán Thịt',
     },
     stores: [
-      { id: 'store-1', code: 'QT01', name: 'Quán Thịt', address: '', phone: '0901234567', createdAt: nowIso() },
+      { id: 'store-1', code: 'QT01', name: 'Quán Thịt', address: 'Kiot 50, HH02-2B Khu đô thị Thanh Hà', phone: '0342236598', createdAt: nowIso() },
     ],
     users: [createDefaultOwner()],
     areas: [
       { id: 'area-1', name: 'Ngoài sân' },
     ],
-    categories: [
-      { id: 'cat-1', name: 'Món nướng' },
-      { id: 'cat-2', name: 'Đồ uống' },
-    ],
+    categories: OFFICIAL_CATEGORIES.map((c) => ({ ...c })),
     bankAccounts: [
       { id: 'bank-1', bankBin: '970422', bankName: 'MB Bank', accountNo: '6522082003', accountName: 'BUI VAN DAT', provider: 'SEPAY', webhookSecret: 'demo-sepay-key', active: true },
     ],
-    products: [],
+    products: cloneOfficialMenuProducts(),
     inventory: [],
     tables: [],
     orders: [],
@@ -322,6 +456,9 @@ function hydrateDbState(parsed) {
   takeawaySeq = Math.max(1, Number(seq.takeawaySeq || 1));
   kitchenSeq = Math.max(1, Number(seq.kitchenSeq || 1), 1 + db.kitchenTickets.length);
   einvoiceSeq = Math.max(1, Number(seq.einvoiceSeq || 1), 1 + db.einvoices.length);
+
+  // Tự động bổ sung thực đơn Quán Thịt chính thức (không ghi đè hay xóa dữ liệu cũ)
+  ensureOfficialMenuSeeded(db);
   return true;
 }
 
@@ -818,9 +955,56 @@ function buildOrderItem(it, opts = {}) {
   };
 }
 
+function computeOrderDiscount(subtotal, rawDiscount, discountType, rawPercent) {
+  const safeSub = Math.max(0, Number(subtotal || 0));
+  const mode = String(discountType || '').toUpperCase() === 'PERCENT' ? 'PERCENT' : 'AMOUNT';
+  if (mode === 'PERCENT') {
+    const pct = Math.min(100, Math.max(0, Number(rawPercent ?? rawDiscount ?? 0)));
+    const amount = Math.min(safeSub, Math.round((safeSub * pct) / 100));
+    return { discountType: 'PERCENT', discountPercent: pct, discount: amount };
+  }
+  const amount = Math.min(safeSub, Math.max(0, Math.round(Number(rawDiscount || 0))));
+  const pct = safeSub > 0 ? Math.round((amount / safeSub) * 10000) / 100 : 0;
+  return { discountType: 'AMOUNT', discountPercent: pct, discount: amount };
+}
+
+function applyDiscountUpdatesToOrder(order, body = {}) {
+  if (!order || !body || typeof body !== 'object') return false;
+  const hasDiscountUpdate =
+    body.discount !== undefined ||
+    body.discountType !== undefined ||
+    body.discountPercent !== undefined;
+  if (!hasDiscountUpdate) return false;
+
+  const subtotal = order.items.reduce((s, i) => s + Number(i.total || 0), 0);
+  const nextMode =
+    body.discountType !== undefined
+      ? body.discountType
+      : (body.discountPercent !== undefined ? 'PERCENT' : (order.discountType || 'AMOUNT'));
+  const resolved = computeOrderDiscount(
+    subtotal,
+    body.discount !== undefined ? body.discount : order.discount,
+    nextMode,
+    body.discountPercent !== undefined ? body.discountPercent : order.discountPercent,
+  );
+  order.subtotal = subtotal;
+  order.discountType = resolved.discountType;
+  order.discountPercent = resolved.discountPercent;
+  order.discount = resolved.discount;
+  order.total = Math.max(0, subtotal - order.discount);
+  order.debt = Math.max(0, order.total - Number(order.paid || 0));
+  return true;
+}
+
 function recalculateOrderTotals(order) {
   order.subtotal = order.items.reduce((s, i) => s + Number(i.total || 0), 0);
-  order.discount = Math.min(order.subtotal, Number(order.discount || 0));
+  if (String(order.discountType || '').toUpperCase() === 'PERCENT' && Number(order.discountPercent || 0) > 0) {
+    const pct = Math.min(100, Math.max(0, Number(order.discountPercent || 0)));
+    order.discountPercent = pct;
+    order.discount = Math.min(order.subtotal, Math.round((order.subtotal * pct) / 100));
+  } else {
+    order.discount = Math.min(order.subtotal, Math.max(0, Math.round(Number(order.discount || 0))));
+  }
   order.total = Math.max(0, order.subtotal - order.discount);
   order.debt = Math.max(0, order.total - Number(order.paid || 0));
   return order;
@@ -1954,7 +2138,13 @@ api.post('/orders', (req, res) => {
   const sendToKitchen = Boolean(req.body.sendToKitchen);
   const items = (req.body.items || []).map((it) => buildOrderItem(it, { sendToKitchen }));
   const subtotal = items.reduce((s, i) => s + i.total, 0);
-  const discount = Number(req.body.discount || 0);
+  const resolvedDiscount = computeOrderDiscount(
+    subtotal,
+    req.body.discount,
+    req.body.discountType,
+    req.body.discountPercent,
+  );
+  const discount = resolvedDiscount.discount;
   const total = Math.max(0, subtotal - discount);
   const code = `QT${orderSeq++}`;
   const customer = db.customers.find((c) => c.id === req.body.customerId) || null;
@@ -2004,6 +2194,8 @@ api.post('/orders', (req, res) => {
     customer,
     status: 'PENDING_PAYMENT',
     subtotal,
+    discountType: resolvedDiscount.discountType,
+    discountPercent: resolvedDiscount.discountPercent,
     discount,
     total,
     paid: 0,
@@ -2167,12 +2359,27 @@ api.get('/kitchen/tickets', (req, res) => {
   res.json(paged(list, req));
 });
 
+api.patch('/orders/:id', (req, res) => {
+  const order = db.orders.find((o) => o.id === req.params.id);
+  if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
+  const actorUser = getActorUser(req);
+  applyDiscountUpdatesToOrder(order, req.body || {});
+  if (req.body?.note !== undefined) order.note = String(req.body.note);
+  recalculateOrderTotals(order);
+  const tbl = order.tableId ? db.tables.find((t) => t.id === order.tableId) : null;
+  if (tbl) emitTableUpdated(tbl);
+  realtime.to(`store:${order.storeId}`).emit('order.updated', order);
+  emitDataChanged(order.storeId, 'orders', 'updated', actorUser, { id: order.id });
+  res.json(order);
+});
+
 api.post('/orders/:id/pay', (req, res) => {
   const order = db.orders.find((o) => o.id === req.params.id);
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
   const actorUser = getActorUser(req);
+  applyDiscountUpdatesToOrder(order, req.body || {});
   const method = req.body.method || 'CASH';
-  const amount = Number(req.body.amount ?? (order.total - order.paid));
+  const amount = Number(req.body.amount ?? Math.max(0, order.total - order.paid));
   const paidAt = nowIso();
   const payment = { id: uid(), method, amount, status: 'SUCCESS', createdAt: paidAt };
   order.payments.push(payment);
@@ -2390,6 +2597,12 @@ async function confirmVietQrPayment(order, bankAccount, providerTxId) {
 api.post('/orders/:id/vietqr', async (req, res) => {
   const order = db.orders.find((o) => o.id === req.params.id);
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
+  if (applyDiscountUpdatesToOrder(order, req.body || {})) {
+    const tbl = order.tableId ? db.tables.find((t) => t.id === order.tableId) : null;
+    if (tbl) emitTableUpdated(tbl);
+    realtime.to(`store:${order.storeId}`).emit('order.updated', order);
+    saveDbToDisk(false);
+  }
   const bankAccount = getDefaultBankAccount(req.body?.bankAccountId);
   const amount = Math.max(0, Number(req.body?.amount ?? (order.total - order.paid)));
   const content = `QT${order.code}`;
@@ -3108,14 +3321,11 @@ api.post('/admin/reset-data', (req, res) => {
 
   db.tenant = { id: 'tenant-1', code: 'QUANTHIT', name: 'Quán Thịt' };
   db.stores = [
-    { id: 'store-1', code: 'QT01', name: 'Quán Thịt', address: '', phone: '0901234567', createdAt: nowIso() },
+    { id: 'store-1', code: 'QT01', name: 'Quán Thịt', address: 'Kiot 50, HH02-2B Khu đô thị Thanh Hà', phone: '0342236598', createdAt: nowIso() },
   ];
   db.users = [keptOwner];
   db.areas = [{ id: 'area-1', name: 'Ngoài sân' }];
-  db.categories = [
-    { id: 'cat-1', name: 'Món nướng' },
-    { id: 'cat-2', name: 'Đồ uống' },
-  ];
+  db.categories = OFFICIAL_CATEGORIES.map((c) => ({ ...c }));
   db.bankAccounts = [
     {
       id: 'bank-1',
@@ -3128,7 +3338,7 @@ api.post('/admin/reset-data', (req, res) => {
       active: true,
     },
   ];
-  db.products = [];
+  db.products = cloneOfficialMenuProducts();
   db.inventory = [];
   db.tables = [];
   db.orders = [];
@@ -3311,6 +3521,7 @@ api.post('/admin/restore', async (req, res) => {
     einvoiceSeq = Math.max(einvoiceSeq, Number(seq.einvoiceSeq || 0), 1 + db.einvoices.length);
   }
 
+  ensureOfficialMenuSeeded(db);
   await saveDbToDisk({ immediate: true });
 
   const targetStores = new Set(['store-1', getStoreId(req)]);

@@ -1,5 +1,55 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+
+/// TextInputFormatter loại bỏ số 0 đứng trước khi nhập số (VD: "089000" -> "89000")
+/// và không giữ số 0 đơn lẻ khi người dùng xóa trắng.
+class NoLeadingZeroNumberFormatter extends TextInputFormatter {
+  const NoLeadingZeroNumberFormatter({this.allowDecimal = false});
+
+  final bool allowDecimal;
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final raw = newValue.text;
+    if (raw.isEmpty) return newValue;
+
+    String cleaned;
+    if (allowDecimal) {
+      cleaned = raw.replaceAll(',', '.').replaceAll(RegExp(r'[^0-9.]'), '');
+      final firstDot = cleaned.indexOf('.');
+      if (firstDot >= 0) {
+        final intPart = cleaned
+            .substring(0, firstDot)
+            .replaceFirst(RegExp(r'^0+(?=\d)'), '');
+        final decPart = cleaned.substring(firstDot + 1).replaceAll('.', '');
+        cleaned = '${intPart.isEmpty ? '0' : intPart}.$decPart';
+      } else {
+        cleaned = cleaned.replaceFirst(RegExp(r'^0+(?=\d)'), '');
+        if (RegExp(r'^0+$').hasMatch(cleaned)) cleaned = '';
+      }
+    } else {
+      cleaned = raw.replaceAll(RegExp(r'[^0-9]'), '');
+      cleaned = cleaned.replaceFirst(RegExp(r'^0+(?=\d)'), '');
+      if (RegExp(r'^0+$').hasMatch(cleaned)) cleaned = '';
+    }
+
+    return TextEditingValue(
+      text: cleaned,
+      selection: TextSelection.collapsed(offset: cleaned.length),
+    );
+  }
+}
+
+/// Hiển thị giá trị số ban đầu trong TextField: nếu = 0 thì để rỗng (hiện hintText '0').
+String initNumText(num? v) {
+  if (v == null || v == 0) return '';
+  if (v is double && v == v.roundToDouble()) return '${v.round()}';
+  return '$v';
+}
 
 final NumberFormat _money = NumberFormat.decimalPattern('vi');
 final DateFormat dateTimeFmt = DateFormat('dd/MM/yyyy HH:mm');

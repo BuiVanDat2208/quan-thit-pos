@@ -234,8 +234,8 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
     _skuCtrl = TextEditingController(text: p?.sku ?? '');
     _barcodeCtrl = TextEditingController(text: p?.barcode ?? '');
     _unitCtrl = TextEditingController(text: p?.unit ?? 'Đĩa');
-    _priceCtrl = TextEditingController(text: p != null ? '${p.price}' : '');
-    _costCtrl = TextEditingController(text: p != null ? '${p.cost}' : '0');
+    _priceCtrl = TextEditingController(text: initNumText(p?.price));
+    _costCtrl = TextEditingController(text: initNumText(p?.cost));
     _categoryCtrl = TextEditingController(text: p?.categoryName ?? 'Món nướng');
     _trackStock = p?.trackStock ?? true;
     _isTimed = p?.isTimed ?? false;

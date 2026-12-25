@@ -219,6 +219,8 @@ export interface LocalOrder {
   createdByRole?: string;
   status: 'DRAFT' | 'PENDING_PAYMENT' | 'PAID' | 'CANCELLED' | 'REFUNDED';
   subtotal: number;
+  discountType?: 'AMOUNT' | 'PERCENT';
+  discountPercent?: number;
   discount: number;
   total: number;
   paid: number;
@@ -573,6 +575,58 @@ export function roundTimedHours(minutes: number, roundMinutes = 15): number {
   return Number((roundedMin / 60).toFixed(4));
 }
 
+function computeOrderDiscountLocal(
+  subtotal: number,
+  rawDiscount: unknown,
+  discountType?: unknown,
+  rawPercent?: unknown,
+): { discountType: 'AMOUNT' | 'PERCENT'; discountPercent: number; discount: number } {
+  const safeSub = Math.max(0, Math.round(Number(subtotal || 0)));
+  const mode = String(discountType || '').toUpperCase() === 'PERCENT' ? 'PERCENT' : 'AMOUNT';
+  if (mode === 'PERCENT') {
+    const pct = Math.min(100, Math.max(0, Number(rawPercent ?? rawDiscount ?? 0)));
+    const amount = Math.min(safeSub, Math.round((safeSub * pct) / 100));
+    return { discountType: 'PERCENT', discountPercent: pct, discount: amount };
+  }
+  const amount = Math.min(safeSub, Math.max(0, Math.round(Number(rawDiscount || 0))));
+  const pct = safeSub > 0 ? Math.round((amount / safeSub) * 10000) / 100 : 0;
+  return { discountType: 'AMOUNT', discountPercent: pct, discount: amount };
+}
+
+function applyDiscountUpdateLocal(order: LocalOrder, body: Record<string, unknown>): boolean {
+  if (
+    body.discount === undefined &&
+    body.discountType === undefined &&
+    body.discountPercent === undefined
+  ) {
+    return false;
+  }
+  const subtotal = order.items.reduce((s, it) => {
+    const modExtra = (it.modifiers || []).reduce((ms, m) => ms + Number(m.price || 0), 0);
+    const lineUnit = Number(it.price || 0) + modExtra;
+    return s + Math.round(Number(it.qty || 1) * lineUnit) - Number(it.discount || 0);
+  }, 0);
+  const nextMode =
+    body.discountType !== undefined
+      ? body.discountType
+      : body.discountPercent !== undefined
+        ? 'PERCENT'
+        : order.discountType || 'AMOUNT';
+  const resolved = computeOrderDiscountLocal(
+    subtotal,
+    body.discount !== undefined ? body.discount : order.discount,
+    nextMode,
+    body.discountPercent !== undefined ? body.discountPercent : order.discountPercent,
+  );
+  order.subtotal = Math.max(0, Math.round(subtotal));
+  order.discountType = resolved.discountType;
+  order.discountPercent = resolved.discountPercent;
+  order.discount = resolved.discount;
+  order.total = Math.max(0, order.subtotal - order.discount);
+  order.debt = Math.max(0, order.total - order.paid);
+  return true;
+}
+
 function recalcOrder(order: LocalOrder) {
   const subtotal = order.items.reduce((s, it) => {
     const modExtra = (it.modifiers || []).reduce((ms, m) => ms + Number(m.price || 0), 0);
@@ -580,9 +634,98 @@ function recalcOrder(order: LocalOrder) {
     return s + Math.round(Number(it.qty || 1) * lineUnit) - Number(it.discount || 0);
   }, 0);
   order.subtotal = Math.max(0, Math.round(subtotal));
-  order.discount = Math.min(order.subtotal, Math.max(0, Math.round(order.discount || 0)));
+  if (order.discountType === 'PERCENT' && Number(order.discountPercent || 0) > 0) {
+    const pct = Math.min(100, Math.max(0, Number(order.discountPercent || 0)));
+    order.discountPercent = pct;
+    order.discount = Math.min(order.subtotal, Math.round((order.subtotal * pct) / 100));
+  } else {
+    order.discount = Math.min(order.subtotal, Math.max(0, Math.round(order.discount || 0)));
+  }
   order.total = Math.max(0, order.subtotal - order.discount);
   order.debt = Math.max(0, order.total - order.paid);
+}
+
+const OFFICIAL_CATEGORIES: LocalCategory[] = [
+  { id: 'cat-1', name: 'Món nướng', sortOrder: 1 },
+  { id: 'cat-3', name: 'Combo nướng', sortOrder: 2 },
+  { id: 'cat-4', name: 'Đồ ăn kèm', sortOrder: 3 },
+  { id: 'cat-2', name: 'Đồ uống', sortOrder: 4 },
+];
+
+const OFFICIAL_MENU_PRODUCTS: LocalProduct[] = [
+  // 1. MÓN NƯỚNG (nhỏ / to)
+  { id: 'prod-qt-mn01', sku: 'QT-MN01', barcode: '', name: 'Bò nhỏ', unit: 'Đĩa', price: 89000, cost: 45000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn02', sku: 'QT-MN02', barcode: '', name: 'Bò to', unit: 'Đĩa', price: 178000, cost: 90000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn03', sku: 'QT-MN03', barcode: '', name: 'Nầm nhỏ', unit: 'Đĩa', price: 79000, cost: 40000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn04', sku: 'QT-MN04', barcode: '', name: 'Nầm to', unit: 'Đĩa', price: 158000, cost: 80000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn05', sku: 'QT-MN05', barcode: '', name: 'Vai nhỏ', unit: 'Đĩa', price: 89000, cost: 45000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn06', sku: 'QT-MN06', barcode: '', name: 'Vai to', unit: 'Đĩa', price: 178000, cost: 90000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn07', sku: 'QT-MN07', barcode: '', name: 'Diềm nhỏ', unit: 'Đĩa', price: 79000, cost: 40000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn08', sku: 'QT-MN08', barcode: '', name: 'Diềm to', unit: 'Đĩa', price: 158000, cost: 80000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn09', sku: 'QT-MN09', barcode: '', name: 'Dẻ sườn nhỏ', unit: 'Đĩa', price: 79000, cost: 40000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn10', sku: 'QT-MN10', barcode: '', name: 'Dẻ sườn to', unit: 'Đĩa', price: 158000, cost: 80000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn11', sku: 'QT-MN11', barcode: '', name: 'U hoa nhỏ', unit: 'Đĩa', price: 99000, cost: 50000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn12', sku: 'QT-MN12', barcode: '', name: 'U hoa to', unit: 'Đĩa', price: 198000, cost: 100000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn13', sku: 'QT-MN13', barcode: '', name: 'Ba chỉ nhỏ', unit: 'Đĩa', price: 69000, cost: 34000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn14', sku: 'QT-MN14', barcode: '', name: 'Ba chỉ to', unit: 'Đĩa', price: 138000, cost: 68000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn15', sku: 'QT-MN15', barcode: '', name: 'Nọng nhỏ', unit: 'Đĩa', price: 69000, cost: 34000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn16', sku: 'QT-MN16', barcode: '', name: 'Nọng to', unit: 'Đĩa', price: 138000, cost: 68000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn17', sku: 'QT-MN17', barcode: '', name: 'Má heo nhỏ', unit: 'Đĩa', price: 69000, cost: 34000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn18', sku: 'QT-MN18', barcode: '', name: 'Má heo to', unit: 'Đĩa', price: 138000, cost: 68000, trackStock: false, categoryId: 'cat-1' },
+  { id: 'prod-qt-mn19', sku: 'QT-MN19', barcode: '', name: 'Rau củ nướng', unit: 'Set', price: 20000, cost: 8000, trackStock: false, categoryId: 'cat-1' },
+  // 2. COMBO NƯỚNG
+  { id: 'prod-qt-cb01', sku: 'QT-CB01', barcode: '', name: 'Combo 2 người', unit: 'Combo', price: 299000, cost: 150000, trackStock: false, categoryId: 'cat-3' },
+  { id: 'prod-qt-cb02', sku: 'QT-CB02', barcode: '', name: 'Combo 3-4 người', unit: 'Combo', price: 599000, cost: 300000, trackStock: false, categoryId: 'cat-3' },
+  // 3. ĐỒ ĂN KÈM
+  { id: 'prod-qt-ak01', sku: 'QT-AK01', barcode: '', name: 'Kim chi', unit: 'Đĩa', price: 20000, cost: 8000, trackStock: false, categoryId: 'cat-4' },
+  { id: 'prod-qt-ak02', sku: 'QT-AK02', barcode: '', name: 'Bánh mì bơ', unit: 'Phần', price: 15000, cost: 6000, trackStock: false, categoryId: 'cat-4' },
+  { id: 'prod-qt-ak03', sku: 'QT-AK03', barcode: '', name: 'Củ đậu / Dưa chuột', unit: 'Đĩa', price: 15000, cost: 6000, trackStock: false, categoryId: 'cat-4' },
+  { id: 'prod-qt-ak04', sku: 'QT-AK04', barcode: '', name: 'Khoai tây', unit: 'Đĩa', price: 35000, cost: 14000, trackStock: false, categoryId: 'cat-4' },
+  { id: 'prod-qt-ak05', sku: 'QT-AK05', barcode: '', name: 'Gà vòng chiên', unit: 'Đĩa', price: 50000, cost: 22000, trackStock: false, categoryId: 'cat-4' },
+  // 4. ĐỒ UỐNG
+  { id: 'prod-qt-du01', sku: 'QT-DU01', barcode: '', name: 'Sâm dứa ca', unit: 'Ca', price: 20000, cost: 6000, trackStock: false, categoryId: 'cat-2' },
+  { id: 'prod-qt-du02', sku: 'QT-DU02', barcode: '', name: 'Sâm dứa cốc', unit: 'Cốc', price: 7000, cost: 2500, trackStock: false, categoryId: 'cat-2' },
+  { id: 'prod-qt-du03', sku: 'QT-DU03', barcode: '', name: 'Coca', unit: 'Lon', price: 15000, cost: 8000, trackStock: false, categoryId: 'cat-2' },
+  { id: 'prod-qt-du04', sku: 'QT-DU04', barcode: '', name: 'Nước cam', unit: 'Lon', price: 15000, cost: 8000, trackStock: false, categoryId: 'cat-2' },
+  { id: 'prod-qt-du05', sku: 'QT-DU05', barcode: '', name: 'Nước lọc', unit: 'Chai', price: 10000, cost: 4000, trackStock: false, categoryId: 'cat-2' },
+  { id: 'prod-qt-du06', sku: 'QT-DU06', barcode: '', name: 'Bia Sài Gòn', unit: 'Chai', price: 20000, cost: 12000, trackStock: false, categoryId: 'cat-2' },
+];
+
+function ensureOfficialMenuSeededLocal(db: LocalDbSchema): boolean {
+  let changed = false;
+  const catIdByName = new Map<string, string>();
+  db.categories.forEach((c) => {
+    if (c.name) catIdByName.set(c.name.trim().toLowerCase(), c.id);
+  });
+  for (const offCat of OFFICIAL_CATEGORIES) {
+    const key = offCat.name.trim().toLowerCase();
+    const exists = db.categories.find((c) => c.id === offCat.id || c.name.trim().toLowerCase() === key);
+    if (!exists) {
+      db.categories.push({ ...offCat });
+      catIdByName.set(key, offCat.id);
+      changed = true;
+    } else {
+      catIdByName.set(key, exists.id);
+    }
+  }
+  const catNameById = new Map(OFFICIAL_CATEGORIES.map((c) => [c.id, c.name]));
+  for (const offProd of OFFICIAL_MENU_PRODUCTS) {
+    const normSku = offProd.sku.trim().toLowerCase();
+    const normName = offProd.name.trim().toLowerCase();
+    const exists = db.products.find(
+      (p) =>
+        p.id === offProd.id ||
+        (p.sku && p.sku.trim().toLowerCase() === normSku) ||
+        p.name.trim().toLowerCase() === normName,
+    );
+    if (!exists) {
+      const catName = catNameById.get(offProd.categoryId) || '';
+      const resolvedCatId = catIdByName.get(catName.trim().toLowerCase()) || offProd.categoryId;
+      db.products.push({ ...offProd, categoryId: resolvedCatId });
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 function createDefaultEInvoiceConfig(): LocalEInvoiceConfig {
@@ -606,8 +749,8 @@ function createCleanDb(preservedOwnerPassword?: string, preservedOwner?: Partial
       id: 'store-1',
       code: 'QT01',
       name: 'Quán Thịt',
-      address: '',
-      phone: '0901234567',
+      address: 'Kiot 50, HH02-2B Khu đô thị Thanh Hà',
+      phone: '0342236598',
     },
   ];
 
@@ -623,17 +766,14 @@ function createCleanDb(preservedOwnerPassword?: string, preservedOwner?: Partial
     active: true,
   };
 
-  const categories: LocalCategory[] = [
-    { id: 'cat-1', name: 'Món nướng', sortOrder: 1 },
-    { id: 'cat-2', name: 'Đồ uống', sortOrder: 2 },
-  ];
+  const categories: LocalCategory[] = OFFICIAL_CATEGORIES.map((c) => ({ ...c }));
 
   return {
-    version: 4,
+    version: 5,
     stores,
     users: [owner],
     categories,
-    products: [],
+    products: OFFICIAL_MENU_PRODUCTS.map((p) => ({ ...p })),
     inventory: [],
     customers: [],
     suppliers: [],
@@ -737,8 +877,10 @@ function loadDb(): LocalDbSchema {
       const parsed = JSON.parse(raw) as unknown;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const merged = mergeDefaults(parsed);
+        const menuAdded = ensureOfficialMenuSeededLocal(merged);
         const rawObj = parsed as Record<string, unknown>;
         const needsSave =
+          menuAdded ||
           Number(rawObj.version || 0) < merged.version ||
           !Array.isArray(rawObj.cashbook) ||
           !Array.isArray(rawObj.payroll) ||
@@ -2471,6 +2613,8 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
         createdByRole,
         status: 'PENDING_PAYMENT',
         subtotal: 0,
+        discountType: String(body.discountType || '').toUpperCase() === 'PERCENT' ? 'PERCENT' : 'AMOUNT',
+        discountPercent: body.discountPercent !== undefined ? Math.min(100, Math.max(0, Number(body.discountPercent || 0))) : 0,
         discount: Math.round(Number(body.discount || 0)),
         total: 0,
         paid: 0,
@@ -2670,6 +2814,9 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
   const orderVietQrMatch = path.match(/^\/orders\/([^/]+)\/vietqr$/);
   if (orderVietQrMatch && method === 'POST') {
     const order = db.orders.find((o) => o.id === orderVietQrMatch[1]);
+    if (order && applyDiscountUpdateLocal(order, body)) {
+      saveDb(db);
+    }
     const bank = db.bankAccounts.find((b) => b.isDefault) || db.bankAccounts[0] || DEFAULT_BANK_ACCOUNT;
     const amount = order ? Math.max(0, order.total - order.paid) || order.total : 0;
     const rawCode = order?.code || 'ORDER';
@@ -2699,6 +2846,7 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
   if (orderPayMatch && method === 'POST') {
     const order = db.orders.find((o) => o.id === orderPayMatch[1]);
     if (order) {
+      applyDiscountUpdateLocal(order, body);
       const payMethod = String(body.method || 'CASH');
       const amount = Math.max(0, Math.round(Number(body.amount ?? Math.max(0, order.total - order.paid))));
       if (payMethod === 'DEBT') {
@@ -2824,6 +2972,15 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
   if (orderGetMatch && method === 'GET') {
     const order = db.orders.find((o) => o.id === orderGetMatch[1]);
     return makeResponse(order || null, config);
+  }
+  if (orderGetMatch && (method === 'PATCH' || method === 'PUT')) {
+    const order = db.orders.find((o) => o.id === orderGetMatch[1]);
+    if (!order) return makeResponse({ message: 'Không tìm thấy đơn hàng' }, config, 404);
+    applyDiscountUpdateLocal(order, body);
+    if (body.note !== undefined) order.note = String(body.note);
+    recalcOrder(order);
+    saveDb(db);
+    return makeResponse(order, config);
   }
 
   // ---------------- SHIFTS ----------------
