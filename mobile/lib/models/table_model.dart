@@ -4,13 +4,11 @@ import 'customer.dart';
 import 'order.dart';
 import 'product.dart';
 
-/// Các khu vực phục vụ chuẩn F&B của Quan Thit.
+/// Khu vực phục vụ tinh gọn của Quán Thịt: chỉ Ngoài sân.
+const String outdoorAreaName = 'Ngoài sân';
+
 const List<String> tableAreas = [
-  'Tất cả',
-  'Tầng 1',
-  'Tầng 2',
-  'Sân vườn',
-  'Phòng VIP',
+  outdoorAreaName,
 ];
 
 /// Món đang phục vụ tại bàn (lưu offline SQLite + hỗ trợ gửi bếp, tách bàn).
@@ -147,11 +145,11 @@ class TableOrderItem {
   }
 }
 
-/// Bàn / Phòng phục vụ của Quan Thit.
+/// Bàn phục vụ Ngoài sân của Quan Thit.
 class DiningTable {
   final String id;
   final String name;
-  final String area; // Tầng 1 | Tầng 2 | Sân vườn | Phòng VIP
+  final String area; // Ngoài sân
   final String status; // EMPTY | OCCUPIED
   final int guestCount;
   final bool isTimedRoom;
@@ -309,7 +307,7 @@ class DiningTable {
     return DiningTable(
       id: m['id'] as String? ?? '',
       name: m['name'] as String? ?? '',
-      area: m['area'] as String? ?? 'Tầng 1',
+      area: m['area'] as String? ?? outdoorAreaName,
       status: m['status'] as String? ?? 'EMPTY',
       guestCount: asInt(m['guestCount']),
       isTimedRoom: asInt(m['isTimedRoom']) == 1,

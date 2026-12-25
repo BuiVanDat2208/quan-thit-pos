@@ -11,7 +11,6 @@ import {
   LocalDiningTable,
   LocalOrder,
   ProductModifier,
-  roundTimedHours,
   SelectedModifier,
 } from '../lib/localDb';
 import { alertOrderCreated, alertPaymentReceived, alertTableEvent } from '../lib/notify';
@@ -38,8 +37,6 @@ interface Product {
   categoryId?: string;
   trackStock?: boolean;
   modifiers?: ProductModifier[];
-  isTimed?: boolean;
-  roundMinutes?: number;
   isCustom?: boolean;
 }
 
@@ -75,11 +72,6 @@ interface CartItem {
   discount: number;
   modifiers: SelectedModifier[];
   note: string;
-  isTimed?: boolean;
-  timerRunning?: boolean;
-  startedAt?: string;
-  durationMinutes?: number;
-  roundMinutes?: number;
 }
 
 type PayMethod = 'CASH' | 'VIETQR' | 'CARD' | 'DEBT';
@@ -95,7 +87,7 @@ const QUICK_PRICES = [
   { label: '200k', value: 200000 },
 ];
 const PACKAGING_CHIPS = ['Đóng hộp riêng', 'Nhiều rau', 'Ít cay', 'Kèm đũa thìa'];
-const FALLBACK_POPULAR_IDS = ['prod-1', 'prod-2', 'prod-4', 'prod-5', 'prod-6', 'prod-8', 'prod-10', 'prod-12'];
+const FALLBACK_POPULAR_IDS = ['prod-1', 'prod-2', 'prod-3', 'prod-5', 'prod-8', 'prod-9', 'prod-10', 'prod-13'];
 
 /** Accent-insensitive Vietnamese text normalizer */
 function normalizeVi(input: string): string {
@@ -111,9 +103,9 @@ function normalizeVi(input: string): string {
 /**
  * Ultra-fast accent-insensitive & Vietnamese initials search.
  * Examples:
- *  - "bc" -> matches "Ba chỉ bò Mỹ nướng tảng" (initials "bcbmnt")
- *  - "lau" -> matches "Lẩu Thái Tomyum..."
- *  - "crdb" -> matches "Cơm rang dưa bò cháy cạnh"
+ *  - "bc" -> matches "Ba chỉ bò Mỹ nướng" (initials "bcbmn")
+ *  - "nam" -> matches "Nầm bò nướng bơ tỏi"
+ *  - "cb" -> matches "Combo nướng 2 người" / "Combo nướng 4 người"
  */
 function matchProductScore(p: Product, rawQuery: string): number {
   const qNorm = normalizeVi(rawQuery);
@@ -226,16 +218,6 @@ export default function Pos() {
     selected: SelectedModifier[];
     note: string;
     qty: number;
-  } | null>(null);
-
-  // Timed service modal state
-  const [timedModal, setTimedModal] = useState<{
-    product: Product;
-    editKey?: string;
-    timerRunning: boolean;
-    durationMinutes: number;
-    roundMinutes: 15 | 30 | 60;
-    note: string;
   } | null>(null);
 
   // Payment modal state
@@ -402,7 +384,7 @@ export default function Pos() {
     const map = new Map<string, number>();
     cart.forEach((item) => {
       const cur = map.get(item.product.id) || 0;
-      map.set(item.product.id, cur + (item.isTimed ? 1 : item.qty));
+      map.set(item.product.id, cur + item.qty);
     });
     return map;
   }, [cart]);
@@ -431,27 +413,22 @@ export default function Pos() {
   const addSimpleToCart = (p: Product, extra?: Partial<CartItem>) => {
     const mods = extra?.modifiers || [];
     const itemNote = extra?.note || '';
-    const sig = `${p.id}|${mods.map((m) => m.name).sort().join(',')}|${itemNote}|${extra?.durationMinutes || ''}`;
+    const sig = `${p.id}|${mods.map((m) => m.name).sort().join(',')}|${itemNote}`;
     setCart((prev) => {
       const idx = prev.findIndex((i) => i.key === sig);
-      if (idx >= 0 && !p.isTimed) {
+      if (idx >= 0) {
         return prev.map((i, k) => (k === idx ? { ...i, qty: i.qty + (extra?.qty || 1) } : i));
       }
       return [
         ...prev,
         {
-          key: p.isTimed ? `${sig}-${Date.now()}` : sig,
+          key: sig,
           product: p,
           qty: extra?.qty ?? 1,
           price: Number(p.price || 0),
           discount: 0,
           modifiers: mods,
           note: itemNote,
-          isTimed: p.isTimed,
-          timerRunning: extra?.timerRunning,
-          startedAt: extra?.startedAt,
-          durationMinutes: extra?.durationMinutes,
-          roundMinutes: extra?.roundMinutes ?? p.roundMinutes,
         },
       ];
     });
@@ -470,7 +447,7 @@ export default function Pos() {
       }
       if (targetIdx < 0) return prev;
       const target = prev[targetIdx];
-      if (target.isTimed || target.qty <= 1) {
+      if (target.qty <= 1) {
         return prev.filter((_, idx) => idx !== targetIdx);
       }
       return prev.map((item, idx) => (idx === targetIdx ? { ...item, qty: item.qty - 1 } : item));
@@ -479,31 +456,11 @@ export default function Pos() {
 
   /** 1-tap instant add (zero popup blocking!) */
   const handleCardQuickAdd = (p: Product) => {
-    if (p.isTimed) {
-      addSimpleToCart(p, {
-        qty: 1,
-        timerRunning: true,
-        startedAt: new Date().toISOString(),
-        durationMinutes: 60,
-        roundMinutes: p.roundMinutes || 15,
-      });
-      return;
-    }
     addSimpleToCart(p);
   };
 
-  /** Open Topping/Note/Timed customization modal from the small ⚙️ button */
+  /** Open Topping/Note customization modal from the small ⚙️ button */
   const handleCardCustomize = (p: Product) => {
-    if (p.isTimed) {
-      setTimedModal({
-        product: p,
-        timerRunning: true,
-        durationMinutes: 60,
-        roundMinutes: p.roundMinutes === 30 || p.roundMinutes === 60 ? p.roundMinutes : 15,
-        note: '',
-      });
-      return;
-    }
     setModModal({
       product: p,
       selected: [],
@@ -513,17 +470,6 @@ export default function Pos() {
   };
 
   const openEditCartItem = (it: CartItem) => {
-    if (it.isTimed || it.product.isTimed) {
-      setTimedModal({
-        product: it.product,
-        editKey: it.key,
-        timerRunning: Boolean(it.timerRunning),
-        durationMinutes: it.durationMinutes || Math.round(it.qty * 60),
-        roundMinutes: it.roundMinutes === 30 || it.roundMinutes === 60 ? it.roundMinutes : 15,
-        note: it.note || '',
-      });
-      return;
-    }
     setModModal({
       product: it.product,
       editKey: it.key,
@@ -551,39 +497,6 @@ export default function Pos() {
       });
     }
     setModModal(null);
-  };
-
-  const confirmTimedModal = () => {
-    if (!timedModal) return;
-    const hours = roundTimedHours(timedModal.durationMinutes, timedModal.roundMinutes);
-    const roundedMins = Math.round(hours * 60);
-    if (timedModal.editKey) {
-      setCart((prev) =>
-        prev.map((i) =>
-          i.key === timedModal.editKey
-            ? {
-                ...i,
-                qty: hours,
-                timerRunning: timedModal.timerRunning,
-                startedAt: timedModal.timerRunning ? i.startedAt || new Date().toISOString() : undefined,
-                durationMinutes: roundedMins,
-                roundMinutes: timedModal.roundMinutes,
-                note: timedModal.note,
-              }
-            : i,
-        ),
-      );
-    } else {
-      addSimpleToCart(timedModal.product, {
-        qty: hours,
-        timerRunning: timedModal.timerRunning,
-        startedAt: timedModal.timerRunning ? new Date().toISOString() : undefined,
-        durationMinutes: roundedMins,
-        roundMinutes: timedModal.roundMinutes,
-        note: timedModal.note,
-      });
-    }
-    setTimedModal(null);
   };
 
   const lookupAndAddCode = async (rawCode: string, allowFilteredTopMatch = false) => {
@@ -781,10 +694,6 @@ export default function Pos() {
       discount: Math.round(i.discount),
       modifiers: i.modifiers.length ? i.modifiers : undefined,
       note: i.note || undefined,
-      isTimed: i.isTimed,
-      startedAt: i.startedAt,
-      durationMinutes: i.durationMinutes,
-      roundMinutes: i.roundMinutes,
     }));
 
   const buildOrderPayload = (sendToKitchen: boolean) => ({
@@ -814,7 +723,7 @@ export default function Pos() {
       let orderCode = '';
       let takeawayCode = existingTakeawayOrder?.takeawayCode;
       const wasExisting = Boolean(existingActiveOrder);
-      const addedCount = cart.reduce((s, i) => s + (i.isTimed ? 1 : i.qty), 0);
+      const addedCount = cart.reduce((s, i) => s + i.qty, 0);
 
       if (existingActiveOrder) {
         const updated = (
@@ -1011,7 +920,7 @@ export default function Pos() {
           takeawayCode,
           recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
           actorName: user?.name || user?.phone,
-          itemCount: cart.reduce((s, i) => s + (i.isTimed ? 1 : i.qty), 0),
+          itemCount: cart.reduce((s, i) => s + i.qty, 0),
         });
       }
 
@@ -1140,7 +1049,7 @@ export default function Pos() {
             <input
               ref={searchRef}
               className="input pr-20"
-              placeholder='Tìm nhanh không dấu ("bc", "lau") + Enter thêm ngay...'
+              placeholder='Tìm nhanh món nướng ("bc", "nam", "combo") + Enter thêm ngay...'
               value={q}
               onChange={(e) => setQ(e.target.value)}
               autoFocus
@@ -1346,10 +1255,10 @@ export default function Pos() {
                   </span>
                 )}
 
-                {/* Small ⚙️ button for Topping / Note / Timed customization */}
+                {/* Small ⚙️ button for Topping / Note customization */}
                 <button
                   type="button"
-                  title={p.isTimed ? 'Chỉnh giờ & làm tròn' : 'Chọn Topping / Ghi chú bếp'}
+                  title="Chọn Topping / Ghi chú bếp"
                   onClick={(e) => {
                     e.stopPropagation();
                     handleCardCustomize(p);
@@ -1364,15 +1273,7 @@ export default function Pos() {
                     <img src={p.imageUrl} alt={p.name} className="mb-2 h-20 w-full rounded-lg object-cover" />
                   ) : (
                     <div className="mb-1.5 flex h-12 w-full items-center justify-center rounded-lg bg-gradient-to-br from-brand-50 to-amber-50 text-2xl">
-                      {p.isTimed
-                        ? '⏱️'
-                        : p.categoryId === 'cat-drink'
-                          ? '🍺'
-                          : p.categoryId === 'cat-hotpot'
-                            ? '🍲'
-                            : p.categoryId === 'cat-side'
-                              ? '🥗'
-                              : '🥩'}
+                      {p.categoryId === 'cat-drink' ? '🍺' : '🥩'}
                     </div>
                   )}
                   <div className="line-clamp-2 text-xs font-bold leading-snug text-slate-800 group-hover:text-brand-700 sm:text-sm">
@@ -1380,11 +1281,6 @@ export default function Pos() {
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-1">
                     {p.sku && <span className="text-[10px] text-slate-400">{p.sku}</span>}
-                    {p.isTimed && (
-                      <span className="rounded bg-amber-100 px-1.5 py-0.2 text-[10px] font-bold text-amber-800">
-                        Tính giờ
-                      </span>
-                    )}
                     {!!p.modifiers?.length && (
                       <span className="rounded bg-brand-50 px-1.5 py-0.2 text-[10px] font-medium text-brand-700">
                         +Topping
@@ -1448,7 +1344,7 @@ export default function Pos() {
 
       {/* Right: Cart, 2-Tab Dine-In / Takeaway & Checkout */}
       <div className="card flex min-h-0 flex-col p-3 lg:col-span-5 xl:col-span-4">
-        {/* Prominent 2-Tab Segmented Toggle: 🍽️ Ăn tại bàn vs 🛍️ Mang về */}
+        {/* Prominent 2-Tab Segmented Toggle: 🌿 Ngoài sân vs 🛍️ Mang về */}
         <div className="mb-2 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
           <button
             type="button"
@@ -1462,7 +1358,7 @@ export default function Pos() {
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            🍽️ Ăn tại bàn
+            🌿 Ngoài sân
           </button>
           <button
             type="button"
@@ -1484,24 +1380,33 @@ export default function Pos() {
         <div className="mb-2 flex items-center justify-between gap-2 border-b pb-2">
           <h2 className="text-sm font-bold text-slate-800">
             {orderMode === 'TAKEAWAY'
-              ? `🛍️ Đơn Mang về (${cart.reduce((s, i) => s + (i.isTimed ? 1 : i.qty), 0)})`
-              : `🍽️ Đơn tại bàn (${cart.reduce((s, i) => s + (i.isTimed ? 1 : i.qty), 0)})`}
+              ? `🛍️ Đơn Mang về (${cart.reduce((s, i) => s + i.qty, 0)})`
+              : `🌿 Ngoài sân (${cart.reduce((s, i) => s + i.qty, 0)})`}
           </h2>
           <div className="flex items-center gap-2">
             {orderMode === 'DINE_IN' && (
               <select
                 className="input w-40 py-1 text-xs font-semibold text-slate-700"
                 value={selectedTableId}
-                onChange={(e) => setSelectedTableId(e.target.value)}
-                title="Chọn bàn / phòng phục vụ"
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v === '__TAKEAWAY__') {
+                    setOrderMode('TAKEAWAY');
+                    setSelectedTableId('');
+                  } else {
+                    setSelectedTableId(v);
+                  }
+                }}
+                title="Chọn bàn ngoài sân hoặc Mang về"
               >
-                <option value="">-- Chọn bàn --</option>
+                <option value="">-- Chọn bàn ngoài sân --</option>
                 {tables.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.status === 'OCCUPIED' ? '🔴 ' : '🟢 '}
-                    {t.name} ({t.area})
+                    {t.name} (Ngoài sân)
                   </option>
                 ))}
+                <option value="__TAKEAWAY__">🛍️ Mang về</option>
               </select>
             )}
             {orderMode === 'TAKEAWAY' && (
@@ -1643,11 +1548,6 @@ export default function Pos() {
                       </span>
                     )}
                     {item.product.name}
-                    {item.isTimed && (
-                      <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                        ⏱️ {item.durationMinutes || Math.round(item.qty * 60)}p {item.timerRunning ? '• Đang chạy' : ''}
-                      </span>
-                    )}
                   </div>
                   {!!item.modifiers.length && (
                     <div className="mt-0.5 text-[11px] text-brand-700">
@@ -1661,9 +1561,9 @@ export default function Pos() {
                     type="button"
                     className="rounded border bg-white px-1.5 py-0.5 text-xs text-slate-600 hover:border-brand-400 hover:text-brand-600"
                     onClick={() => openEditCartItem(item)}
-                    title={item.isTimed ? 'Chỉnh giờ / làm tròn' : 'Chọn topping & ghi chú bếp'}
+                    title="Chọn topping & ghi chú bếp"
                   >
-                    {item.isTimed ? '⏱️' : '⚙️'}
+                    ⚙️
                   </button>
                   <button
                     type="button"
@@ -1676,63 +1576,53 @@ export default function Pos() {
               </div>
 
               <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
-                {item.isTimed ? (
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800"
-                    onClick={() => openEditCartItem(item)}
+                    className="h-6 w-6 rounded border bg-white text-center font-bold hover:bg-slate-100"
+                    onClick={() =>
+                      setCart((c) =>
+                        c
+                          .map((x, i) => (i === idx ? { ...x, qty: x.qty - 1 } : x))
+                          .filter((x) => x.qty > 0),
+                      )
+                    }
                   >
-                    {item.qty} giờ (Làm tròn {item.roundMinutes || 15}p)
+                    −
                   </button>
-                ) : (
-                  <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={1}
+                    onFocus={(e) => e.target.select()}
+                    className="w-11 rounded border border-brand-200 bg-white py-0.5 text-center text-xs font-extrabold text-brand-700"
+                    value={item.qty}
+                    onChange={(e) =>
+                      setCart((c) =>
+                        c.map((x, i) => (i === idx ? { ...x, qty: Math.max(1, Number(e.target.value) || 1) } : x)),
+                      )
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="h-6 w-6 rounded border bg-white text-center font-bold hover:bg-slate-100"
+                    onClick={() => setCart((c) => c.map((x, i) => (i === idx ? { ...x, qty: x.qty + 1 } : x)))}
+                  >
+                    +
+                  </button>
+                  {/* Quick quantity chips (+1, +2, +5) */}
+                  {[1, 2, 5].map((step) => (
                     <button
+                      key={step}
                       type="button"
-                      className="h-6 w-6 rounded border bg-white text-center font-bold hover:bg-slate-100"
                       onClick={() =>
-                        setCart((c) =>
-                          c
-                            .map((x, i) => (i === idx ? { ...x, qty: x.qty - 1 } : x))
-                            .filter((x) => x.qty > 0),
-                        )
+                        setCart((c) => c.map((x, i) => (i === idx ? { ...x, qty: x.qty + step } : x)))
                       }
+                      className="rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-brand-700 ring-1 ring-slate-200 hover:bg-brand-50 hover:ring-brand-300"
                     >
-                      −
+                      +{step}
                     </button>
-                    <input
-                      type="number"
-                      min={1}
-                      onFocus={(e) => e.target.select()}
-                      className="w-11 rounded border border-brand-200 bg-white py-0.5 text-center text-xs font-extrabold text-brand-700"
-                      value={item.qty}
-                      onChange={(e) =>
-                        setCart((c) =>
-                          c.map((x, i) => (i === idx ? { ...x, qty: Math.max(1, Number(e.target.value) || 1) } : x)),
-                        )
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="h-6 w-6 rounded border bg-white text-center font-bold hover:bg-slate-100"
-                      onClick={() => setCart((c) => c.map((x, i) => (i === idx ? { ...x, qty: x.qty + 1 } : x)))}
-                    >
-                      +
-                    </button>
-                    {/* Quick quantity chips (+1, +2, +5) */}
-                    {[1, 2, 5].map((step) => (
-                      <button
-                        key={step}
-                        type="button"
-                        onClick={() =>
-                          setCart((c) => c.map((x, i) => (i === idx ? { ...x, qty: x.qty + step } : x)))
-                        }
-                        className="rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-brand-700 ring-1 ring-slate-200 hover:bg-brand-50 hover:ring-brand-300"
-                      >
-                        +{step}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                  ))}
+                </div>
                 <span className="ml-auto text-right text-xs font-extrabold text-slate-900 sm:text-sm">
                   {money(itemLineTotal(item))}
                 </span>
@@ -1907,118 +1797,6 @@ export default function Pos() {
                     (modModal.product.price + modModal.selected.reduce((s, x) => s + x.price, 0)),
                 )}
               </span>
-            </div>
-          </div>
-        )}
-      </Modal>
-
-      {/* Timed Service Modal */}
-      <Modal
-        open={!!timedModal}
-        onClose={() => setTimedModal(null)}
-        title={timedModal ? `⏱️ Dịch vụ tính giờ — ${timedModal.product.name}` : ''}
-        footer={
-          <>
-            <button type="button" className="btn-outline" onClick={() => setTimedModal(null)}>
-              Huỷ
-            </button>
-            <button type="button" className="btn-primary" onClick={confirmTimedModal}>
-              {timedModal?.editKey ? 'Cập nhật thời gian' : 'Bắt đầu / Thêm vào đơn'}
-            </button>
-          </>
-        }
-      >
-        {timedModal && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 p-3">
-              <div>
-                <div className="text-sm font-bold text-amber-900">{timedModal.product.name}</div>
-                <div className="text-xs text-amber-700">
-                  Đơn giá: <b>{money(timedModal.product.price)} / giờ</b>
-                </div>
-              </div>
-              <label className="flex cursor-pointer items-center gap-2 rounded-full border bg-white px-3 py-1 text-xs font-semibold text-amber-800">
-                <input
-                  type="checkbox"
-                  className="accent-brand-500"
-                  checked={timedModal.timerRunning}
-                  onChange={(e) => setTimedModal((t) => (t ? { ...t, timerRunning: e.target.checked } : null))}
-                />
-                Bật đồng hồ bấm giờ
-              </label>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="label">Thời lượng sử dụng (phút)</label>
-                <input
-                  type="number"
-                  min={1}
-                  className="input font-bold"
-                  value={timedModal.durationMinutes}
-                  onChange={(e) =>
-                    setTimedModal((t) => (t ? { ...t, durationMinutes: Math.max(1, Number(e.target.value)) } : null))
-                  }
-                />
-                <div className="mt-1.5 flex flex-wrap gap-1">
-                  {[30, 60, 90, 120].map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      className="btn-outline px-2 py-0.5 text-[11px]"
-                      onClick={() => setTimedModal((t) => (t ? { ...t, durationMinutes: m } : null))}
-                    >
-                      {m}p
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <label className="label">Làm tròn thời gian</label>
-                <select
-                  className="input"
-                  value={timedModal.roundMinutes}
-                  onChange={(e) =>
-                    setTimedModal((t) =>
-                      t ? { ...t, roundMinutes: Number(e.target.value) as 15 | 30 | 60 } : null,
-                    )
-                  }
-                >
-                  <option value={15}>Làm tròn 15 phút</option>
-                  <option value={30}>Làm tròn 30 phút</option>
-                  <option value={60}>Làm tròn 60 phút</option>
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className="label">Ghi chú phòng</label>
-              <input
-                className="input"
-                placeholder="VD: Thêm đá, bật điều hòa 22 độ..."
-                value={timedModal.note}
-                onChange={(e) => setTimedModal((t) => (t ? { ...t, note: e.target.value } : null))}
-              />
-            </div>
-
-            <div className="rounded-xl bg-brand-50 p-3 text-sm">
-              <div className="flex justify-between text-slate-600">
-                <span>Thời gian sau làm tròn:</span>
-                <b>
-                  {Math.round(roundTimedHours(timedModal.durationMinutes, timedModal.roundMinutes) * 60)} phút (
-                  {roundTimedHours(timedModal.durationMinutes, timedModal.roundMinutes)} giờ)
-                </b>
-              </div>
-              <div className="mt-1 flex justify-between text-base font-extrabold text-brand-600">
-                <span>Thành tiền phòng:</span>
-                <span>
-                  {money(
-                    Math.round(
-                      roundTimedHours(timedModal.durationMinutes, timedModal.roundMinutes) * timedModal.product.price,
-                    ),
-                  )}
-                </span>
-              </div>
             </div>
           </div>
         )}

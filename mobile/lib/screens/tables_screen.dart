@@ -15,11 +15,8 @@ import '../providers/pos_provider.dart';
 import '../providers/tables_provider.dart';
 import '../widgets/vietqr_payment_dialog.dart';
 
-const String takeawayAreaChip = '🛍️ Mang về';
-
-/// Sơ đồ Bàn / Phòng chuẩn F&B của Quan Thit:
-/// - Lọc khu vực: Tất cả, Tầng 1, Tầng 2, Sân vườn, Phòng VIP
-/// - Lưới 16 bàn hiển thị trống / đang phục vụ, số món, tạm tính, thời gian thực phòng VIP
+/// Sơ đồ Bàn Ngoài sân & Đơn Mang về của Quan Thit:
+/// - Chỉ 2 khu vực tinh gọn: 🌿 Ngoài sân (Bàn 01 → Bàn 15) & 🛍️ Mang về
 /// - Đầy đủ thao tác: Gọi thêm món, Gửi bếp / In phiếu bếp, In tạm tính,
 ///   Chuyển bàn, Gộp bàn, Tách bàn / Chia bill, Thanh toán ngay (100% offline SQLite + sync online).
 class TablesScreen extends ConsumerStatefulWidget {
@@ -84,15 +81,13 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
               Row(
                 children: [
                   Icon(
-                    table.isTimedRoom
-                        ? Icons.meeting_room_outlined
-                        : Icons.table_restaurant_outlined,
+                    Icons.table_restaurant_outlined,
                     color: Theme.of(context).colorScheme.primary,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '${table.name} • ${table.area}',
+                      '${table.name} • 🌿 ${table.area}',
                       style: const TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
@@ -105,17 +100,6 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
                   ),
                 ],
               ),
-              if (table.isTimedRoom) ...[
-                const SizedBox(height: 6),
-                Text(
-                  'Phòng tính giờ: ${fmtMoney(table.hourlyRate)}/giờ (làm tròn ${table.roundingMinutes} phút)',
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: Colors.deepOrange.shade800,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
               const SizedBox(height: 16),
               FilledButton.icon(
                 onPressed: () {
@@ -132,28 +116,6 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
                 icon: const Icon(Icons.restaurant_menu),
                 label: const Text('Mở bàn & Gọi món ngay'),
               ),
-              if (table.isTimedRoom) ...[
-                const SizedBox(height: 8),
-                FilledButton.tonalIcon(
-                  onPressed: () async {
-                    Navigator.of(ctx).pop();
-                    await ref
-                        .read(tablesProvider.notifier)
-                        .openTimedRoom(table.id);
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            'Đã bắt đầu tính giờ ${table.name}',
-                          ),
-                        ),
-                      );
-                    }
-                  },
-                  icon: const Icon(Icons.timer_outlined),
-                  label: const Text('Bắt đầu tính giờ phòng ngay'),
-                ),
-              ],
             ],
           ),
         ),
@@ -162,12 +124,10 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
   }
 
   Future<void> _showCreateTableDialog() async {
-    final nameCtrl = TextEditingController();
-    final rateCtrl = TextEditingController(text: '150000');
-    final areas = tableAreas.where((a) => a != 'Tất cả').toList();
-    String selectedArea = areas.first;
-    bool isTimedRoom = false;
-    int rounding = 15;
+    final nextNum = ref.read(tablesProvider).tables.length + 1;
+    final nameCtrl = TextEditingController(
+      text: 'Bàn ${nextNum.toString().padLeft(2, '0')}',
+    );
     String? errText;
 
     final created = await showDialog<bool>(
@@ -179,7 +139,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
               Icon(Icons.add_business_outlined),
               SizedBox(width: 8),
               Text(
-                'Tạo bàn / phòng mới',
+                'Tạo bàn Ngoài sân mới',
                 style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
               ),
             ],
@@ -193,62 +153,40 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
                   controller: nameCtrl,
                   autofocus: true,
                   decoration: const InputDecoration(
-                    labelText: 'Tên bàn / phòng (VD: Bàn 17, VIP 04)',
+                    labelText: 'Tên bàn (VD: Bàn 16, Bàn 17...)',
                     border: OutlineInputBorder(),
                   ),
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: selectedArea,
-                  decoration: const InputDecoration(
-                    labelText: 'Khu vực',
-                    border: OutlineInputBorder(),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
                   ),
-                  items: areas
-                      .map(
-                        (a) => DropdownMenuItem<String>(
-                          value: a,
-                          child: Text(a),
+                  decoration: BoxDecoration(
+                    color: Colors.green.shade50,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.green.shade200),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.park_outlined,
+                        size: 18,
+                        color: Colors.green.shade800,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Khu vực mặc định: 🌿 $outdoorAreaName',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: Colors.green.shade900,
+                          fontSize: 13,
                         ),
-                      )
-                      .toList(),
-                  onChanged: (v) {
-                    if (v == null) return;
-                    setDlg(() {
-                      selectedArea = v;
-                      if (v == 'Phòng VIP') isTimedRoom = true;
-                    });
-                  },
-                ),
-                const SizedBox(height: 8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Phòng tính giờ (VIP / Karaoke / Bi-a)'),
-                  value: isTimedRoom,
-                  onChanged: (v) => setDlg(() => isTimedRoom = v),
-                ),
-                if (isTimedRoom) ...[
-                  TextField(
-                    controller: rateCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Đơn giá theo giờ (VND)',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    children: [15, 30, 60].map((m) {
-                      return ChoiceChip(
-                        label: Text('Làm tròn ${m}p'),
-                        selected: rounding == m,
-                        onSelected: (_) => setDlg(() => rounding = m),
-                      );
-                    }).toList(),
-                  ),
-                ],
+                ),
                 if (errText != null) ...[
                   const SizedBox(height: 8),
                   Text(
@@ -271,15 +209,12 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
               onPressed: () async {
                 final name = nameCtrl.text.trim();
                 if (name.isEmpty) {
-                  setDlg(() => errText = 'Vui lòng nhập tên bàn hoặc phòng');
+                  setDlg(() => errText = 'Vui lòng nhập tên bàn');
                   return;
                 }
                 await ref.read(tablesProvider.notifier).createTable(
                       name: name,
-                      area: selectedArea,
-                      isTimedRoom: isTimedRoom,
-                      hourlyRate: parseMoneyInput(rateCtrl.text),
-                      roundingMinutes: rounding,
+                      area: outdoorAreaName,
                     );
                 if (ctx.mounted) Navigator.of(ctx).pop(true);
               },
@@ -290,13 +225,12 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
       ),
     );
     nameCtrl.dispose();
-    rateCtrl.dispose();
 
     if (created == true && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           backgroundColor: Colors.green,
-          content: Text('Đã tạo bàn mới thành công!'),
+          content: Text('Đã tạo bàn Ngoài sân mới thành công!'),
         ),
       );
     }
@@ -662,10 +596,9 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
     final cs = Theme.of(context).colorScheme;
     final filtered = state.filteredTables;
     final isTakeawayTab = state.selectedArea == takeawayAreaChip;
-    final allAreaChips = <String>[
-      tableAreas.first,
+    const allAreaChips = <String>[
+      outdoorAreaChip,
       takeawayAreaChip,
-      ...tableAreas.skip(1),
     ];
 
     return Column(
@@ -712,7 +645,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
           ),
         ),
 
-        // Lọc khu vực (gồm chip 🛍️ Mang về chuyên biệt)
+        // Lọc khu vực tinh gọn: 🌿 Ngoài sân & 🛍️ Mang về
         SizedBox(
           height: 44,
           child: ListView.separated(
@@ -722,14 +655,12 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
             separatorBuilder: (_, __) => const SizedBox(width: 8),
             itemBuilder: (_, i) {
               final area = allAreaChips[i];
-              final selected = state.selectedArea == area;
+              final selected = area == takeawayAreaChip
+                  ? isTakeawayTab
+                  : !isTakeawayTab;
               final count = area == takeawayAreaChip
                   ? takeaways.orders.length
-                  : (area == 'Tất cả'
-                      ? state.occupiedCount
-                      : state.tables
-                          .where((t) => t.area == area && t.isOccupied)
-                          .length);
+                  : state.occupiedCount;
               return FilterChip(
                 selected: selected,
                 label: Text(
@@ -883,7 +814,7 @@ class _TableCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final occ = table.isOccupied;
-    final accent = table.isTimedRoom ? Colors.deepPurple.shade600 : cs.primary;
+    final accent = cs.primary;
 
     return InkWell(
       onTap: onTap,
@@ -904,9 +835,7 @@ class _TableCard extends StatelessWidget {
             Row(
               children: [
                 Icon(
-                  table.isTimedRoom
-                      ? Icons.meeting_room_rounded
-                      : Icons.table_restaurant_rounded,
+                  Icons.table_restaurant_rounded,
                   size: 20,
                   color: occ ? accent : Colors.grey.shade500,
                 ),
@@ -943,7 +872,7 @@ class _TableCard extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              table.area,
+              '🌿 ${table.area}',
               style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
             ),
             const Spacer(),
@@ -960,9 +889,7 @@ class _TableCard extends StatelessWidget {
                   Icon(
                     Icons.timer_outlined,
                     size: 13,
-                    color: table.isTimedRoom
-                        ? Colors.deepPurple
-                        : cs.onSurfaceVariant,
+                    color: cs.onSurfaceVariant,
                   ),
                   const SizedBox(width: 3),
                   Text(
@@ -970,9 +897,7 @@ class _TableCard extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: table.isTimedRoom
-                          ? Colors.deepPurple
-                          : cs.onSurfaceVariant,
+                      color: cs.onSurfaceVariant,
                     ),
                   ),
                 ],
@@ -1013,14 +938,10 @@ class _TableCard extends StatelessWidget {
               ),
             ] else ...[
               Text(
-                table.isTimedRoom
-                    ? '${fmtNum(table.hourlyRate)}đ/giờ • ${table.roundingMinutes}p'
-                    : 'Chạm để mở bàn gọi món',
+                'Chạm để mở bàn gọi món',
                 style: TextStyle(
                   fontSize: 12,
-                  color: table.isTimedRoom
-                      ? Colors.deepPurple.shade600
-                      : Colors.grey.shade500,
+                  color: Colors.grey.shade500,
                 ),
               ),
             ],
@@ -1747,7 +1668,6 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
     final cs = Theme.of(context).colorScheme;
     final now = DateTime.now();
     final elapsed = table.elapsedMinutesAt(now);
-    final roomFee = table.roomFeeAt(now);
     final total = table.provisionalTotalAt(now);
 
     return DraggableScrollableSheet(
@@ -1772,9 +1692,7 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
                 CircleAvatar(
                   backgroundColor: cs.primary.withOpacity(0.14),
                   child: Icon(
-                    table.isTimedRoom
-                        ? Icons.meeting_room_rounded
-                        : Icons.table_restaurant_rounded,
+                    Icons.table_restaurant_rounded,
                     color: cs.primary,
                   ),
                 ),
@@ -1784,7 +1702,7 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${table.name} • ${table.area}',
+                        '${table.name} • 🌿 ${table.area}',
                         style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
@@ -1818,74 +1736,6 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
               controller: scrollCtrl,
               padding: const EdgeInsets.all(14),
               children: [
-                // Khối tính giờ cho Phòng VIP
-                if (table.isTimedRoom) ...[
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Colors.deepPurple.shade50,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.deepPurple.shade200),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(
-                              Icons.timer_rounded,
-                              color: Colors.deepPurple,
-                              size: 18,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              'Phòng VIP tính giờ: $elapsed phút (làm tròn ${computeRoundedMinutes(elapsed, table.roundingMinutes)}p)',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: Colors.deepPurple,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              'Đơn giá: ${fmtMoney(table.hourlyRate)}/giờ',
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            Text(
-                              'Tiền giờ: ${fmtMoney(roomFee)}',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: Colors.deepPurple,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 6,
-                          children: [15, 30, 60].map((m) {
-                            final sel = table.roundingMinutes == m;
-                            return ChoiceChip(
-                              label: Text('Làm tròn ${m}p'),
-                              selected: sel,
-                              visualDensity: VisualDensity.compact,
-                              onSelected: (_) => ref
-                                  .read(tablesProvider.notifier)
-                                  .updateTimedRounding(table.id, m),
-                            );
-                          }).toList(),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-
                 // Danh sách món đã gọi
                 const Text(
                   'Danh sách món tại bàn',

@@ -10,6 +10,7 @@ import '../providers/pos_provider.dart';
 import '../providers/tables_provider.dart';
 import '../widgets/barcode_scanner_dialog.dart';
 import 'einvoice_screen.dart';
+import 'finance_payroll_screen.dart';
 import 'reports_screen.dart';
 import 'shifts_screen.dart';
 import 'staff_screen.dart';
@@ -579,6 +580,20 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   );
                 },
               ),
+              if (isManagerOrOwner)
+                _quickTile(
+                  context,
+                  icon: Icons.account_balance_wallet_rounded,
+                  label: 'Thu chi & Lương',
+                  color: Colors.green.shade700,
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const FinancePayrollScreen(),
+                      ),
+                    );
+                  },
+                ),
               if (auth.user?.isOwner == true || isManagerOrOwner)
                 _quickTile(
                   context,
@@ -682,9 +697,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       leading: CircleAvatar(
                         backgroundColor: cs.primary.withOpacity(0.14),
                         child: Icon(
-                          t.isTimedRoom
-                              ? Icons.meeting_room_rounded
-                              : Icons.table_restaurant_rounded,
+                          Icons.table_restaurant_rounded,
                           color: cs.primary,
                         ),
                       ),
@@ -701,14 +714,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color: Colors.orange.shade50,
+                              color: Colors.green.shade50,
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
-                              t.area,
+                              '🌿 ${t.area}',
                               style: TextStyle(
                                 fontSize: 10,
-                                color: Colors.orange.shade900,
+                                color: Colors.green.shade900,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
@@ -716,8 +729,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         ],
                       ),
                       subtitle: Text(
-                        '${t.totalItemCount} món • ${t.elapsedMinutes} phút'
-                        '${t.isTimedRoom ? ' (Tính giờ ${t.roundingMinutes}p)' : ''}',
+                        '${t.totalItemCount} món • ${t.elapsedMinutes} phút',
                       ),
                       trailing: Text(
                         fmtMoney(t.provisionalTotal),

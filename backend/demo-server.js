@@ -2,8 +2,9 @@
  * Quan Thit POS — Demo Server (Chạy thử đầy đủ tính năng không cần PostgreSQL/Redis/Docker)
  * Phục vụ đồng thời:
  *   - Web POS & Quản trị (từ ../web/dist) tại http://localhost:3000
- *   - REST API /api/v1/* (in-memory đầy đủ F&B + Bán lẻ: Sơ đồ bàn/phòng, Chuyển/Gộp/Tách bàn,
- *     Topping/Modifiers, Tính giờ phòng VIP, Gửi bếp/bar, Hóa đơn điện tử NĐ70, VietQR tĩnh & động)
+ *   - REST API /api/v1/* (Quán nướng ngoài sân: 15 bàn Ngoài sân, Món nướng & Đồ uống,
+ *     Chuyển/Gộp/Tách bàn, Topping/Modifiers, Gửi bếp, Sổ Thu Chi theo từng người,
+ *     Tính lương từng nhân viên, Hóa đơn điện tử NĐ70, VietQR tĩnh & động)
  *   - Socket.IO /realtime + VietQR EMVCo thật (MB Bank 6522082003 - BUI VAN DAT)
  *     + Tự động giả lập ngân hàng xác nhận sau 6 giây (phát Loa báo tiền & giải phóng bàn!)
  */
@@ -69,110 +70,100 @@ const db = {
   ],
   users: [
     { id: 'user-1', email: 'admin@demo.vn', name: 'Bùi Văn Đạt (Chủ quán)', phone: '0901234567', password: '123456', role: 'OWNER', storeIds: ['store-1', 'store-2'], active: true },
-    { id: 'user-2', email: 'manager@demo.vn', name: 'Trần Văn Quản Lý', phone: '0902222333', password: '123456', role: 'MANAGER', storeIds: ['store-1', 'store-2'], active: true },
+    { id: 'user-2', email: 'manager@demo.vn', name: 'Trần Thị Quản Lý', phone: '0902222333', password: '123456', role: 'MANAGER', storeIds: ['store-1', 'store-2'], active: true },
     { id: 'user-3', email: 'cashier@demo.vn', name: 'Lê Thu Ngân', phone: '0903333444', password: '123456', role: 'CASHIER', storeIds: ['store-1'], active: true },
   ],
   areas: [
-    { id: 'area-1', storeId: 'store-1', name: 'Tầng 1', sortOrder: 1, createdAt: nowIso() },
-    { id: 'area-2', storeId: 'store-1', name: 'Tầng 2', sortOrder: 2, createdAt: nowIso() },
-    { id: 'area-3', storeId: 'store-1', name: 'Sân vườn', sortOrder: 3, createdAt: nowIso() },
-    { id: 'area-4', storeId: 'store-1', name: 'Phòng VIP', sortOrder: 4, createdAt: nowIso() },
+    { id: 'area-1', storeId: 'store-1', name: 'Ngoài sân', sortOrder: 1, createdAt: nowIso() },
   ],
-  tables: [
-    // Tầng 1: Bàn 01..06
-    { id: 'tbl-01', storeId: 'store-1', name: 'Bàn 01', areaId: 'area-1', areaName: 'Tầng 1', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: false, hourlyRate: 0 },
-    { id: 'tbl-02', storeId: 'store-1', name: 'Bàn 02', areaId: 'area-1', areaName: 'Tầng 1', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: false, hourlyRate: 0 },
-    { id: 'tbl-03', storeId: 'store-1', name: 'Bàn 03', areaId: 'area-1', areaName: 'Tầng 1', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: false, hourlyRate: 0 },
-    { id: 'tbl-04', storeId: 'store-1', name: 'Bàn 04', areaId: 'area-1', areaName: 'Tầng 1', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: false, hourlyRate: 0 },
-    { id: 'tbl-05', storeId: 'store-1', name: 'Bàn 05', areaId: 'area-1', areaName: 'Tầng 1', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: false, hourlyRate: 0 },
-    { id: 'tbl-06', storeId: 'store-1', name: 'Bàn 06', areaId: 'area-1', areaName: 'Tầng 1', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: false, hourlyRate: 0 },
-    // Tầng 2: Bàn 07..12
-    { id: 'tbl-07', storeId: 'store-1', name: 'Bàn 07', areaId: 'area-2', areaName: 'Tầng 2', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: false, hourlyRate: 0 },
-    { id: 'tbl-08', storeId: 'store-1', name: 'Bàn 08', areaId: 'area-2', areaName: 'Tầng 2', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: false, hourlyRate: 0 },
-    { id: 'tbl-09', storeId: 'store-1', name: 'Bàn 09', areaId: 'area-2', areaName: 'Tầng 2', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: false, hourlyRate: 0 },
-    { id: 'tbl-10', storeId: 'store-1', name: 'Bàn 10', areaId: 'area-2', areaName: 'Tầng 2', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: false, hourlyRate: 0 },
-    { id: 'tbl-11', storeId: 'store-1', name: 'Bàn 11', areaId: 'area-2', areaName: 'Tầng 2', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: false, hourlyRate: 0 },
-    { id: 'tbl-12', storeId: 'store-1', name: 'Bàn 12', areaId: 'area-2', areaName: 'Tầng 2', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: false, hourlyRate: 0 },
-    // Sân vườn: Sân 01..02
-    { id: 'tbl-13', storeId: 'store-1', name: 'Sân 01', areaId: 'area-3', areaName: 'Sân vườn', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: false, hourlyRate: 0 },
-    { id: 'tbl-14', storeId: 'store-1', name: 'Sân 02', areaId: 'area-3', areaName: 'Sân vườn', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: false, hourlyRate: 0 },
-    // Phòng VIP (tính giờ): VIP 01..02
-    { id: 'tbl-15', storeId: 'store-1', name: 'VIP 01', areaId: 'area-4', areaName: 'Phòng VIP', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: true, hourlyRate: 150000 },
-    { id: 'tbl-16', storeId: 'store-1', name: 'VIP 02', areaId: 'area-4', areaName: 'Phòng VIP', status: 'EMPTY', activeOrderId: null, openedAt: null, isTimed: true, hourlyRate: 200000 },
-  ],
+  tables: Array.from({ length: 15 }, (_, idx) => {
+    const num = String(idx + 1).padStart(2, '0');
+    return {
+      id: `tbl-${num}`,
+      storeId: 'store-1',
+      name: `Bàn ${num}`,
+      areaId: 'area-1',
+      areaName: 'Ngoài sân',
+      area: 'Ngoài sân',
+      status: 'EMPTY',
+      activeOrderId: null,
+      openedAt: null,
+      isTimed: false,
+      isTimedRoom: false,
+      hourlyRate: 0,
+    };
+  }),
   categories: [
-    { id: 'cat-1', name: 'Thịt nướng BBQ' },
-    { id: 'cat-2', name: 'Lẩu & Món nóng' },
-    { id: 'cat-3', name: 'Đồ uống & Bia' },
-    { id: 'cat-4', name: 'Dịch vụ Phòng VIP' },
-    { id: 'cat-5', name: 'Đồ ăn kèm & Khác' },
+    { id: 'cat-1', name: 'Món nướng' },
+    { id: 'cat-2', name: 'Đồ uống' },
   ],
   products: [
     {
       id: 'p-1',
       sku: 'QT001',
       barcode: '8938501000011',
-      name: 'Thịt nướng BBQ tổng hợp',
+      name: 'Ba chỉ bò Mỹ nướng',
       unit: 'Đĩa',
-      price: 189000,
-      cost: 115000,
+      price: 85000,
+      cost: 52000,
       categoryId: 'cat-1',
       trackStock: true,
       isTimed: false,
       modifiers: [
-        { name: 'Thêm sốt phô mai', price: 25000 },
-        { name: 'Thêm sốt tiêu đen', price: 15000 },
         { name: 'Ít cay', price: 0 },
-        { name: 'Cay nhiều', price: 0 },
+        { name: 'Cay vừa', price: 0 },
+        { name: 'Thêm bơ', price: 10000 },
+        { name: 'Thêm sốt me', price: 5000 },
       ],
     },
     {
       id: 'p-2',
       sku: 'QT002',
       barcode: '8938501000028',
-      name: 'Ba chỉ nướng',
+      name: 'Ba chỉ heo nướng',
       unit: 'Đĩa',
-      price: 119000,
-      cost: 72000,
+      price: 75000,
+      cost: 45000,
       categoryId: 'cat-1',
       trackStock: true,
       isTimed: false,
       modifiers: [
-        { name: 'Sốt Bulgogi', price: 0 },
-        { name: 'Sốt cay Hàn Quốc', price: 10000 },
-        { name: 'Thêm rau cuốn', price: 15000 },
+        { name: 'Ít cay', price: 0 },
+        { name: 'Cay vừa', price: 0 },
+        { name: 'Thêm rau cuốn', price: 10000 },
       ],
     },
     {
       id: 'p-3',
       sku: 'QT003',
       barcode: '8938501000035',
-      name: 'Nầm bò nướng',
+      name: 'Nầm bò nướng bơ tỏi',
       unit: 'Đĩa',
-      price: 139000,
-      cost: 85000,
+      price: 95000,
+      cost: 58000,
       categoryId: 'cat-1',
       trackStock: true,
       isTimed: false,
       modifiers: [
-        { name: 'Sốt chao đặc biệt', price: 10000 },
-        { name: 'Bơ tỏi', price: 15000 },
+        { name: 'Nhiều bơ', price: 0 },
+        { name: 'Ít tỏi', price: 0 },
+        { name: 'Cay vừa', price: 0 },
       ],
     },
     {
       id: 'p-4',
       sku: 'QT004',
       barcode: '8938501000042',
-      name: 'Ba chỉ bò Mỹ cuộn nấm',
+      name: 'Bò cuộn nấm kim châm',
       unit: 'Đĩa',
-      price: 129000,
-      cost: 78000,
+      price: 90000,
+      cost: 55000,
       categoryId: 'cat-1',
       trackStock: true,
       isTimed: false,
       modifiers: [
-        { name: 'Thêm nấm kim châm', price: 20000 },
-        { name: 'Sốt phô mai', price: 25000 },
+        { name: 'Thêm phô mai', price: 20000 },
+        { name: 'Ít cay', price: 0 },
       ],
     },
     {
@@ -181,138 +172,116 @@ const db = {
       barcode: '8938501000059',
       name: 'Sườn sụn nướng mật ong',
       unit: 'Đĩa',
-      price: 125000,
-      cost: 75000,
+      price: 85000,
+      cost: 52000,
       categoryId: 'cat-1',
       trackStock: true,
       isTimed: false,
-      modifiers: [{ name: 'Thêm mật ong', price: 10000 }],
+      modifiers: [],
     },
     {
       id: 'p-6',
       sku: 'QT006',
       barcode: '8938501000066',
-      name: 'Lẩu Thái hải sản',
-      unit: 'Nồi',
-      price: 289000,
-      cost: 175000,
-      categoryId: 'cat-2',
+      name: 'Thịt dải heo nướng',
+      unit: 'Đĩa',
+      price: 95000,
+      cost: 58000,
+      categoryId: 'cat-1',
       trackStock: true,
       isTimed: false,
-      modifiers: [
-        { name: 'Size Lớn (+tôm mực)', price: 80000 },
-        { name: 'Thêm mì gói', price: 15000 },
-        { name: 'Thêm rau lẩu', price: 25000 },
-      ],
+      modifiers: [],
     },
     {
       id: 'p-7',
       sku: 'QT007',
       barcode: '8938501000073',
-      name: 'Lẩu bò nhúng dấm',
-      unit: 'Nồi',
-      price: 269000,
-      cost: 165000,
-      categoryId: 'cat-2',
+      name: 'Lòng non nướng giòn',
+      unit: 'Đĩa',
+      price: 80000,
+      cost: 48000,
+      categoryId: 'cat-1',
       trackStock: true,
       isTimed: false,
-      modifiers: [
-        { name: 'Thêm bắp bò', price: 95000 },
-        { name: 'Thêm bánh tráng & bún', price: 20000 },
-      ],
+      modifiers: [],
     },
     {
       id: 'p-8',
       sku: 'QT008',
-      barcode: '8935001712015',
-      name: 'Bia Tiger',
-      unit: 'Lon',
-      price: 25000,
-      cost: 17500,
-      categoryId: 'cat-3',
+      barcode: '8938501000080',
+      name: 'Bạch tuộc nướng sa tế',
+      unit: 'Đĩa',
+      price: 110000,
+      cost: 68000,
+      categoryId: 'cat-1',
       trackStock: true,
       isTimed: false,
       modifiers: [
-        { name: 'Ướp lạnh', price: 0 },
-        { name: 'Thêm đá viên', price: 5000 },
+        { name: 'Ít cay', price: 0 },
+        { name: 'Cay nhiều', price: 0 },
       ],
     },
     {
       id: 'p-9',
       sku: 'QT009',
-      barcode: '8934588012112',
-      name: 'Coca-Cola',
-      unit: 'Lon',
-      price: 18000,
-      cost: 10000,
-      categoryId: 'cat-3',
+      barcode: '8938501000097',
+      name: 'Combo nướng 2 người',
+      unit: 'Set',
+      price: 249000,
+      cost: 150000,
+      categoryId: 'cat-1',
       trackStock: true,
       isTimed: false,
-      modifiers: [
-        { name: 'Có đá', price: 0 },
-        { name: 'Không đá', price: 0 },
-      ],
+      modifiers: [],
     },
     {
       id: 'p-10',
       sku: 'QT010',
-      barcode: '8934588022227',
-      name: 'Nước suối',
-      unit: 'Chai',
-      price: 10000,
-      cost: 4500,
-      categoryId: 'cat-3',
+      barcode: '8938501000103',
+      name: 'Combo nướng 4 người',
+      unit: 'Set',
+      price: 469000,
+      cost: 285000,
+      categoryId: 'cat-1',
       trackStock: true,
       isTimed: false,
-      modifiers: [
-        { name: 'Lạnh', price: 0 },
-        { name: 'Thường', price: 0 },
-      ],
+      modifiers: [],
     },
     {
       id: 'p-11',
       sku: 'QT011',
       barcode: '8938501000110',
-      name: 'Trà chanh',
-      unit: 'Ly',
-      price: 20000,
-      cost: 7000,
-      categoryId: 'cat-3',
+      name: 'Bánh mì bơ nướng',
+      unit: 'Cái',
+      price: 15000,
+      cost: 6000,
+      categoryId: 'cat-1',
       trackStock: true,
       isTimed: false,
-      modifiers: [
-        { name: 'Ít đường', price: 0 },
-        { name: 'Ít đá', price: 0 },
-        { name: 'Thêm trân châu trắng', price: 8000 },
-      ],
+      modifiers: [],
     },
     {
       id: 'p-12',
       sku: 'QT012',
       barcode: '8938501000127',
-      name: 'Phòng VIP tính giờ',
-      unit: 'Giờ',
-      price: 150000,
-      cost: 30000,
-      categoryId: 'cat-4',
-      trackStock: false,
-      isTimed: true,
-      hourlyRate: 150000,
-      roundMinutes: 15,
-      modifiers: [
-        { name: 'Loa Karaoke', price: 50000 },
-        { name: 'Khăn lạnh VIP (set 6)', price: 30000 },
-      ],
+      name: 'Rau củ & Đậu bắp nướng',
+      unit: 'Đĩa',
+      price: 25000,
+      cost: 10000,
+      categoryId: 'cat-1',
+      trackStock: true,
+      isTimed: false,
+      modifiers: [],
     },
     {
       id: 'p-13',
       sku: 'QT013',
-      barcode: '8938501000134',
-      name: 'Kim chi cải thảo',
-      unit: 'Đĩa',
+      barcode: '8935001712015',
+      name: 'Bia Tiger',
+      unit: 'Chai',
       price: 25000,
-      cost: 10000,
-      categoryId: 'cat-5',
+      cost: 17500,
+      categoryId: 'cat-2',
       trackStock: true,
       isTimed: false,
       modifiers: [],
@@ -320,15 +289,54 @@ const db = {
     {
       id: 'p-14',
       sku: 'QT014',
-      barcode: '8938501000141',
-      name: 'Khoai tây chiên bơ tỏi',
-      unit: 'Đĩa',
-      price: 45000,
-      cost: 18000,
-      categoryId: 'cat-5',
+      barcode: '8935001712022',
+      name: 'Bia Hà Nội',
+      unit: 'Chai',
+      price: 20000,
+      cost: 13500,
+      categoryId: 'cat-2',
       trackStock: true,
       isTimed: false,
-      modifiers: [{ name: 'Lắc phô mai', price: 10000 }],
+      modifiers: [],
+    },
+    {
+      id: 'p-15',
+      sku: 'QT015',
+      barcode: '8934588012112',
+      name: 'Coca-Cola',
+      unit: 'Lon',
+      price: 15000,
+      cost: 9500,
+      categoryId: 'cat-2',
+      trackStock: true,
+      isTimed: false,
+      modifiers: [],
+    },
+    {
+      id: 'p-16',
+      sku: 'QT016',
+      barcode: '8934588022227',
+      name: 'Nước suối',
+      unit: 'Chai',
+      price: 10000,
+      cost: 4500,
+      categoryId: 'cat-2',
+      trackStock: true,
+      isTimed: false,
+      modifiers: [],
+    },
+    {
+      id: 'p-17',
+      sku: 'QT017',
+      barcode: '8938501000172',
+      name: 'Trà đá',
+      unit: 'Ly',
+      price: 5000,
+      cost: 1500,
+      categoryId: 'cat-2',
+      trackStock: true,
+      isTimed: false,
+      modifiers: [],
     },
   ],
   inventory: [],
@@ -377,6 +385,127 @@ const db = {
     updatedAt: nowIso(),
   },
   einvoices: [],
+  cashbook: [
+    {
+      id: 'cb-1',
+      storeId: 'store-1',
+      type: 'EXPENSE',
+      category: 'Mua thịt & nguyên liệu',
+      amount: 1850000,
+      method: 'CASH',
+      personId: 'user-1',
+      personName: 'Bùi Văn Đạt (Chủ quán)',
+      note: 'Mua 12kg ba chỉ bò + 6kg nầm bò chợ sáng',
+      date: nowIso().slice(0, 10),
+      createdById: 'user-1',
+      createdByName: 'Bùi Văn Đạt (Chủ quán)',
+      createdAt: nowIso(),
+    },
+    {
+      id: 'cb-2',
+      storeId: 'store-1',
+      type: 'EXPENSE',
+      category: 'Mua than / gas / đá',
+      amount: 240000,
+      method: 'CASH',
+      personId: 'user-3',
+      personName: 'Lê Thu Ngân',
+      note: 'Mua 3 bao than hoa + 2 túi đá bi',
+      date: nowIso().slice(0, 10),
+      createdById: 'user-3',
+      createdByName: 'Lê Thu Ngân',
+      createdAt: nowIso(),
+    },
+    {
+      id: 'cb-3',
+      storeId: 'store-1',
+      type: 'EXPENSE',
+      category: 'Mua rau / gia vị',
+      amount: 185000,
+      method: 'VIETQR',
+      personId: 'user-2',
+      personName: 'Trần Thị Quản Lý',
+      note: 'Mua xà lách, kim chi, đậu bắp, bơ',
+      date: nowIso().slice(0, 10),
+      createdById: 'user-2',
+      createdByName: 'Trần Thị Quản Lý',
+      createdAt: nowIso(),
+    },
+  ],
+  payrolls: [
+    {
+      id: 'pay-2026-12-user-1',
+      storeId: 'store-1',
+      userId: 'user-1',
+      staffName: 'Bùi Văn Đạt (Chủ quán)',
+      staffPhone: '0901234567',
+      role: 'OWNER',
+      month: '2026-12',
+      salaryType: 'CO_DINH',
+      baseRate: 15000000,
+      workUnits: 26,
+      bonus: 0,
+      allowance: 0,
+      advance: 0,
+      penalty: 0,
+      totalSalary: 15000000,
+      status: 'DRAFT',
+      paidAt: null,
+      paidMethod: null,
+      cashbookId: null,
+      note: 'Lương cố định chủ quán',
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    },
+    {
+      id: 'pay-2026-12-user-2',
+      storeId: 'store-1',
+      userId: 'user-2',
+      staffName: 'Trần Thị Quản Lý',
+      staffPhone: '0902222333',
+      role: 'MANAGER',
+      month: '2026-12',
+      salaryType: 'CO_DINH',
+      baseRate: 9000000,
+      workUnits: 26,
+      bonus: 0,
+      allowance: 500000,
+      advance: 0,
+      penalty: 0,
+      totalSalary: 9500000,
+      status: 'DRAFT',
+      paidAt: null,
+      paidMethod: null,
+      cashbookId: null,
+      note: 'Quản lý ca tối ngoài sân',
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    },
+    {
+      id: 'pay-2026-12-user-3',
+      storeId: 'store-1',
+      userId: 'user-3',
+      staffName: 'Lê Thu Ngân',
+      staffPhone: '0903333444',
+      role: 'CASHIER',
+      month: '2026-12',
+      salaryType: 'THEO_CA',
+      baseRate: 250000,
+      workUnits: 24,
+      bonus: 300000,
+      allowance: 0,
+      advance: 500000,
+      penalty: 0,
+      totalSalary: 5800000,
+      status: 'DRAFT',
+      paidAt: null,
+      paidMethod: null,
+      cashbookId: null,
+      note: 'Thu ngân + phục vụ bàn (250k/ca)',
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    },
+  ],
 };
 
 // Khởi tạo tồn kho cho 2 cơ sở
@@ -392,8 +521,71 @@ for (const store of db.stores) {
   }
 }
 
-// Tạo sẵn 2 đơn hàng mẫu Quán Thịt đã thanh toán + 1 đơn Mang về đang chuẩn bị (#MV01) + 1 Hóa đơn điện tử NĐ70 mẫu
+// Tạo sẵn 2 bàn Ngoài sân đang phục vụ (Bàn 02, Bàn 05) + 1 đơn Mang về (#MV01) + 2 đơn món nướng đã thanh toán + 1 HĐĐT NĐ70 mẫu
+const table02OpenedAt = new Date(Date.now() - 25 * 60 * 1000).toISOString();
+const table05OpenedAt = new Date(Date.now() - 12 * 60 * 1000).toISOString();
+
 db.orders.push(
+  {
+    id: 'ord-demo-table-02',
+    code: 'QT1004',
+    storeId: 'store-1',
+    orderType: 'DINE_IN',
+    takeawayCode: null,
+    tableId: 'tbl-02',
+    tableName: 'Bàn 02',
+    areaName: 'Ngoài sân',
+    createdById: 'user-3',
+    createdByName: 'Lê Thu Ngân',
+    createdByRole: 'CASHIER',
+    customerId: null,
+    customer: null,
+    status: 'PENDING_PAYMENT',
+    subtotal: 390000,
+    discount: 0,
+    total: 390000,
+    paid: 0,
+    debt: 390000,
+    note: 'Nướng vừa chín tới, thêm rau cuốn',
+    items: [
+      { id: 'oi-t2-1', productId: 'p-1', productName: 'Ba chỉ bò Mỹ nướng', unit: 'Đĩa', qty: 2, price: 85000, discount: 0, total: 170000, modifiers: [{ name: 'Cay vừa', price: 0 }], kitchenStatus: 'SENT' },
+      { id: 'oi-t2-2', productId: 'p-3', productName: 'Nầm bò nướng bơ tỏi', unit: 'Đĩa', qty: 1, price: 95000, discount: 0, total: 95000, modifiers: [{ name: 'Nhiều bơ', price: 0 }], kitchenStatus: 'SENT' },
+      { id: 'oi-t2-3', productId: 'p-12', productName: 'Rau củ & Đậu bắp nướng', unit: 'Đĩa', qty: 1, price: 25000, discount: 0, total: 25000, modifiers: [], kitchenStatus: 'SENT' },
+      { id: 'oi-t2-4', productId: 'p-13', productName: 'Bia Tiger', unit: 'Chai', qty: 4, price: 25000, discount: 0, total: 100000, modifiers: [], kitchenStatus: 'SENT' },
+    ],
+    payments: [],
+    createdAt: table02OpenedAt,
+  },
+  {
+    id: 'ord-demo-table-05',
+    code: 'QT1005',
+    storeId: 'store-1',
+    orderType: 'DINE_IN',
+    takeawayCode: null,
+    tableId: 'tbl-05',
+    tableName: 'Bàn 05',
+    areaName: 'Ngoài sân',
+    createdById: 'user-2',
+    createdByName: 'Trần Thị Quản Lý',
+    createdByRole: 'MANAGER',
+    customerId: null,
+    customer: null,
+    status: 'PENDING_PAYMENT',
+    subtotal: 399000,
+    discount: 0,
+    total: 399000,
+    paid: 0,
+    debt: 399000,
+    note: 'Nhóm 3 khách ngoài sân',
+    items: [
+      { id: 'oi-t5-1', productId: 'p-9', productName: 'Combo nướng 2 người', unit: 'Set', qty: 1, price: 249000, discount: 0, total: 249000, modifiers: [], kitchenStatus: 'SENT' },
+      { id: 'oi-t5-2', productId: 'p-8', productName: 'Bạch tuộc nướng sa tế', unit: 'Đĩa', qty: 1, price: 110000, discount: 0, total: 110000, modifiers: [{ name: 'Ít cay', price: 0 }], kitchenStatus: 'SENT' },
+      { id: 'oi-t5-3', productId: 'p-15', productName: 'Coca-Cola', unit: 'Lon', qty: 2, price: 15000, discount: 0, total: 30000, modifiers: [], kitchenStatus: 'SENT' },
+      { id: 'oi-t5-4', productId: 'p-17', productName: 'Trà đá', unit: 'Ly', qty: 2, price: 5000, discount: 0, total: 10000, modifiers: [], kitchenStatus: 'SENT' },
+    ],
+    payments: [],
+    createdAt: table05OpenedAt,
+  },
   {
     id: 'ord-demo-takeaway-1',
     code: 'QT1003',
@@ -414,16 +606,15 @@ db.orders.push(
     customerId: null,
     customer: null,
     status: 'PENDING_PAYMENT',
-    subtotal: 348000,
+    subtotal: 279000,
     discount: 0,
-    total: 348000,
+    total: 279000,
     paid: 0,
-    debt: 348000,
+    debt: 279000,
     note: 'Đang chuẩn bị mang về',
     items: [
-      { id: 'oi-mv-1', productId: 'p-1', productName: 'Thịt nướng BBQ tổng hợp', qty: 1, price: 189000, discount: 0, total: 189000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-mv-2', productId: 'p-2', productName: 'Ba chỉ nướng', qty: 1, price: 119000, discount: 0, total: 119000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-mv-3', productId: 'p-11', productName: 'Trà chanh', qty: 2, price: 20000, discount: 0, total: 40000, modifiers: [], kitchenStatus: 'SENT' },
+      { id: 'oi-mv-1', productId: 'p-9', productName: 'Combo nướng 2 người', unit: 'Set', qty: 1, price: 249000, discount: 0, total: 249000, modifiers: [], kitchenStatus: 'SENT' },
+      { id: 'oi-mv-2', productId: 'p-11', productName: 'Bánh mì bơ nướng', unit: 'Cái', qty: 2, price: 15000, discount: 0, total: 30000, modifiers: [], kitchenStatus: 'SENT' },
     ],
     payments: [],
     createdAt: nowIso(),
@@ -436,21 +627,22 @@ db.orders.push(
     takeawayCode: null,
     tableId: null,
     tableName: 'Bàn 01',
-    areaName: 'Tầng 1',
+    areaName: 'Ngoài sân',
     customerId: 'cus-1',
     customer: db.customers[0],
     status: 'PAID',
-    subtotal: 458000,
+    subtotal: 445000,
     discount: 0,
-    total: 458000,
-    paid: 458000,
+    total: 445000,
+    paid: 445000,
     debt: 0,
     items: [
-      { id: 'oi-1', productId: 'p-1', productName: 'Thịt nướng BBQ tổng hợp', qty: 1, price: 189000, discount: 0, total: 189000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-2', productId: 'p-2', productName: 'Ba chỉ nướng', qty: 1, price: 119000, discount: 0, total: 119000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-3', productId: 'p-8', productName: 'Bia Tiger', qty: 6, price: 25000, discount: 0, total: 150000, modifiers: [], kitchenStatus: 'SENT' },
+      { id: 'oi-1', productId: 'p-1', productName: 'Ba chỉ bò Mỹ nướng', unit: 'Đĩa', qty: 2, price: 85000, discount: 0, total: 170000, modifiers: [], kitchenStatus: 'SENT' },
+      { id: 'oi-2', productId: 'p-5', productName: 'Sườn sụn nướng mật ong', unit: 'Đĩa', qty: 1, price: 85000, discount: 0, total: 85000, modifiers: [], kitchenStatus: 'SENT' },
+      { id: 'oi-3', productId: 'p-4', productName: 'Bò cuộn nấm kim châm', unit: 'Đĩa', qty: 1, price: 90000, discount: 0, total: 90000, modifiers: [], kitchenStatus: 'SENT' },
+      { id: 'oi-4', productId: 'p-13', productName: 'Bia Tiger', unit: 'Chai', qty: 4, price: 25000, discount: 0, total: 100000, modifiers: [], kitchenStatus: 'SENT' },
     ],
-    payments: [{ id: 'pay-1', method: 'CASH', amount: 458000, status: 'SUCCESS', createdAt: nowIso() }],
+    payments: [{ id: 'pay-1', method: 'CASH', amount: 445000, status: 'SUCCESS', createdAt: nowIso() }],
     einvoiceId: 'einv-demo-1',
     einvoiceCode: 'M1-26-00001',
     createdAt: nowIso(),
@@ -462,25 +654,39 @@ db.orders.push(
     orderType: 'DINE_IN',
     takeawayCode: null,
     tableId: null,
-    tableName: 'Bàn 05',
-    areaName: 'Tầng 1',
+    tableName: 'Bàn 03',
+    areaName: 'Ngoài sân',
     customerId: null,
     customer: null,
     status: 'PAID',
-    subtotal: 464000,
-    discount: 46400,
-    total: 417600,
-    paid: 417600,
+    subtotal: 644000,
+    discount: 64400,
+    total: 579600,
+    paid: 579600,
     debt: 0,
     items: [
-      { id: 'oi-4', productId: 'p-6', productName: 'Lẩu Thái hải sản', qty: 1, price: 289000, discount: 0, total: 289000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-5', productId: 'p-3', productName: 'Nầm bò nướng', qty: 1, price: 139000, discount: 0, total: 139000, modifiers: [], kitchenStatus: 'SENT' },
-      { id: 'oi-6', productId: 'p-9', productName: 'Coca-Cola', qty: 2, price: 18000, discount: 0, total: 36000, modifiers: [], kitchenStatus: 'SENT' },
+      { id: 'oi-5', productId: 'p-10', productName: 'Combo nướng 4 người', unit: 'Set', qty: 1, price: 469000, discount: 0, total: 469000, modifiers: [], kitchenStatus: 'SENT' },
+      { id: 'oi-6', productId: 'p-6', productName: 'Thịt dải heo nướng', unit: 'Đĩa', qty: 1, price: 95000, discount: 0, total: 95000, modifiers: [], kitchenStatus: 'SENT' },
+      { id: 'oi-7', productId: 'p-14', productName: 'Bia Hà Nội', unit: 'Chai', qty: 4, price: 20000, discount: 0, total: 80000, modifiers: [], kitchenStatus: 'SENT' },
     ],
-    payments: [{ id: 'pay-2', method: 'VIETQR', amount: 417600, status: 'SUCCESS', createdAt: nowIso() }],
+    payments: [{ id: 'pay-2', method: 'VIETQR', amount: 579600, status: 'SUCCESS', createdAt: nowIso() }],
     createdAt: nowIso(),
   },
 );
+
+// Đánh dấu Bàn 02 và Bàn 05 đang có khách (Ngoài sân)
+const demoTable02 = db.tables.find((t) => t.id === 'tbl-02');
+if (demoTable02) {
+  demoTable02.status = 'OCCUPIED';
+  demoTable02.activeOrderId = 'ord-demo-table-02';
+  demoTable02.openedAt = table02OpenedAt;
+}
+const demoTable05 = db.tables.find((t) => t.id === 'tbl-05');
+if (demoTable05) {
+  demoTable05.status = 'OCCUPIED';
+  demoTable05.activeOrderId = 'ord-demo-table-05';
+  demoTable05.openedAt = table05OpenedAt;
+}
 
 db.notifications.push(
   {
@@ -488,8 +694,8 @@ db.notifications.push(
     storeId: 'store-1',
     type: 'TAKEAWAY_CREATED',
     title: 'Quan Thit • Đơn 🛍️ Mang về #MV01',
-    message: 'Lê Thu Ngân tạo đơn 🛍️ Mang về #MV01 (Anh Hùng - 0918888999) • #QT1003 — 348.000đ',
-    amount: 348000,
+    message: 'Lê Thu Ngân tạo đơn 🛍️ Mang về #MV01 (Anh Hùng - 0918888999) • #QT1003 — 279.000đ',
+    amount: 279000,
     orderId: 'ord-demo-takeaway-1',
     orderCode: 'QT1003',
     tableName: 'Mang về #MV01',
@@ -502,12 +708,12 @@ db.notifications.push(
     id: 'notif-demo-2',
     storeId: 'store-1',
     type: 'VIETQR_CONFIRMED',
-    title: 'Quan Thit • Thanh toán VietQR (🍽️ Bàn 05)',
-    message: 'Nhận chuyển khoản VietQR MB Bank 417.600đ • 🍽️ Bàn 05 (#QT1002)',
-    amount: 417600,
+    title: 'Quan Thit • Thanh toán VietQR (🍽️ Bàn 03)',
+    message: 'Nhận chuyển khoản VietQR MB Bank 579.600đ • 🍽️ Bàn 03 (#QT1002)',
+    amount: 579600,
     orderId: 'ord-demo-2',
     orderCode: 'QT1002',
-    tableName: 'Bàn 05',
+    tableName: 'Bàn 03',
     orderType: 'DINE_IN',
     actorName: 'VietQR MB Bank',
     actorRole: 'SYSTEM',
@@ -518,8 +724,8 @@ db.notifications.push(
     storeId: 'store-1',
     type: 'PAYMENT_RECEIVED',
     title: 'Quan Thit • Thanh toán Tiền mặt (🍽️ Bàn 01)',
-    message: 'Bùi Văn Đạt (Chủ quán) vừa thanh toán 458.000đ (Tiền mặt) • 🍽️ Bàn 01 (#QT1001)',
-    amount: 458000,
+    message: 'Bùi Văn Đạt (Chủ quán) vừa thanh toán 445.000đ (Tiền mặt) • 🍽️ Bàn 01 (#QT1001)',
+    amount: 445000,
     orderId: 'ord-demo-1',
     orderCode: 'QT1001',
     tableName: 'Bàn 01',
@@ -547,17 +753,17 @@ db.einvoices.push({
   buyerTaxCode: '',
   buyerEmail: 'lan.pham@demo.vn',
   buyerAddress: 'Quận 1, TP.HCM',
-  subtotal: 458000,
+  subtotal: 445000,
   discount: 0,
   vatRate: 8,
-  vatAmount: Math.round(458000 * 8 / 108),
-  total: 458000,
+  vatAmount: Math.round(445000 * 8 / 108),
+  total: 445000,
   signedBy: 'HỘ KINH DOANH QUÁN THỊT',
   signedAt: nowIso(),
   issuedAt: nowIso(),
 });
 
-let orderSeq = 1004;
+let orderSeq = 1006;
 let takeawaySeq = 2;
 let kitchenSeq = 1;
 let einvoiceSeq = 2;
@@ -658,6 +864,13 @@ function computeLiveMoneySummary(storeId = 'store-1') {
   const storeTables = db.tables.filter((t) => !storeId || t.storeId === storeId);
   const occupiedTables = storeTables.filter((t) => t.status === 'OCCUPIED').length;
   const activeTakeawayCount = pendingOrders.filter((o) => isTakeawayOrder(o)).length;
+  const storeCashbook = (db.cashbook || []).filter((c) => !storeId || !c.storeId || c.storeId === storeId);
+  const cashbookIncome = storeCashbook
+    .filter((c) => c.type === 'INCOME')
+    .reduce((s, c) => s + Number(c.amount || 0), 0);
+  const cashbookExpense = storeCashbook
+    .filter((c) => c.type === 'EXPENSE')
+    .reduce((s, c) => s + Number(c.amount || 0), 0);
 
   return {
     todayRevenue,
@@ -667,6 +880,10 @@ function computeLiveMoneySummary(storeId = 'store-1') {
     debtTotal,
     totalPaid,
     totalPending,
+    cashbookIncome,
+    cashbookExpense,
+    netCashflow: cashbookIncome - cashbookExpense,
+    netProfit: todayRevenue + cashbookIncome - cashbookExpense,
     ordersCount: storeOrders.length,
     paidOrdersCount: paidOrders.length,
     pendingOrdersCount: pendingOrders.length,
@@ -778,8 +995,9 @@ function enrichTable(table) {
     : 0;
   return {
     ...table,
-    area: table.area || table.areaName || 'Tầng 1',
-    seats: table.seats || (table.isTimed ? 8 : 4),
+    area: table.area || table.areaName || 'Ngoài sân',
+    seats: table.seats || 4,
+    isTimed: Boolean(table.isTimed),
     isTimedRoom: Boolean(table.isTimedRoom ?? table.isTimed),
     activeOrder: activeOrder
       ? {
@@ -1291,12 +1509,14 @@ api.post('/tables', (req, res) => {
     id: uid(),
     storeId: req.body.storeId || getStoreId(req),
     name,
-    areaId: area?.id || null,
-    areaName: req.body.areaName || area?.name || 'Tầng 1',
+    areaId: area?.id || 'area-1',
+    areaName: req.body.areaName || area?.name || 'Ngoài sân',
+    area: req.body.area || req.body.areaName || area?.name || 'Ngoài sân',
     status: 'EMPTY',
     activeOrderId: null,
     openedAt: null,
     isTimed: Boolean(req.body.isTimed),
+    isTimedRoom: Boolean(req.body.isTimedRoom ?? req.body.isTimed),
     hourlyRate: Number(req.body.hourlyRate || 0),
     createdAt,
   };
@@ -1358,15 +1578,15 @@ api.post('/tables/:id/open-or-add', (req, res) => {
 
   if (!order) {
     isNewOrder = true;
-    // Nếu là phòng VIP tính giờ và chưa chọn món tính giờ, tự động mở bộ đếm giờ phòng VIP khi mở bàn
     if (table.isTimed && addedItems.length === 0) {
       addedItems.push(
         buildOrderItem(
           {
-            productId: 'p-12',
+            productId: `custom-timed-${table.id}`,
             productName: `Tiền giờ ${table.name}`,
             qty: 1,
             price: table.hourlyRate || 150000,
+            isCustom: true,
             isTimed: true,
             hourlyRate: table.hourlyRate || 150000,
             roundMinutes: 15,
@@ -2352,6 +2572,469 @@ api.post('/debts/pay', (req, res) => {
   res.json({ ok: true });
 });
 
+// ======================== CASHBOOK (SỔ THU CHI THEO TỪNG NGƯỜI) ========================
+function computeCashbookSummary(storeId) {
+  const storeEntries = db.cashbook.filter((c) => !storeId || !c.storeId || c.storeId === storeId);
+  const totalIncome = storeEntries
+    .filter((c) => c.type === 'INCOME')
+    .reduce((s, c) => s + Number(c.amount || 0), 0);
+  const totalExpense = storeEntries
+    .filter((c) => c.type === 'EXPENSE')
+    .reduce((s, c) => s + Number(c.amount || 0), 0);
+  const netCashflow = totalIncome - totalExpense;
+  const salesRevenue = computeLiveMoneySummary(storeId).todayRevenue;
+  const netProfit = salesRevenue + totalIncome - totalExpense;
+
+  const personMap = new Map();
+  for (const entry of storeEntries) {
+    const key = String(entry.personName || 'Khác').trim() || 'Khác';
+    const cur = personMap.get(key) || { personName: key, totalExpense: 0, totalIncome: 0, count: 0 };
+    const amt = Number(entry.amount || 0);
+    if (entry.type === 'INCOME') cur.totalIncome += amt;
+    else cur.totalExpense += amt;
+    cur.count += 1;
+    personMap.set(key, cur);
+  }
+  const byPerson = [...personMap.values()].sort(
+    (a, b) => (b.totalExpense + b.totalIncome) - (a.totalExpense + a.totalIncome),
+  );
+
+  return {
+    totalIncome,
+    totalExpense,
+    netCashflow,
+    salesRevenue,
+    netProfit,
+    byPerson,
+  };
+}
+
+api.get('/cashbook', (req, res) => {
+  const storeId = getStoreId(req);
+  let list = db.cashbook.filter((c) => !storeId || !c.storeId || c.storeId === storeId);
+
+  const typeFilter = String(req.query.type || '').trim().toUpperCase();
+  if (typeFilter === 'INCOME' || typeFilter === 'EXPENSE') {
+    list = list.filter((c) => c.type === typeFilter);
+  }
+
+  const personFilter = String(req.query.person || '').trim().toLowerCase();
+  if (personFilter) {
+    list = list.filter(
+      (c) =>
+        String(c.personName || '').toLowerCase().includes(personFilter) ||
+        String(c.personId || '').toLowerCase() === personFilter,
+    );
+  }
+
+  const q = String(req.query.q || '').trim().toLowerCase();
+  if (q) {
+    list = list.filter((c) =>
+      `${c.category || ''} ${c.personName || ''} ${c.note || ''} ${c.method || ''} ${c.date || ''} ${c.amount || ''}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }
+
+  const page = Math.max(1, Number(req.query.page || 1));
+  const limit = Math.max(1, Number(req.query.limit || 200));
+  const start = (page - 1) * limit;
+
+  res.json({
+    data: list.slice(start, start + limit),
+    total: list.length,
+    page,
+    limit,
+    summary: computeCashbookSummary(storeId),
+  });
+});
+
+api.post('/cashbook', (req, res) => {
+  const storeId = req.body?.storeId || getStoreId(req);
+  const actorUser = getActorUser(req);
+  const type = String(req.body?.type || 'EXPENSE').trim().toUpperCase();
+  if (type !== 'INCOME' && type !== 'EXPENSE') {
+    return res.status(400).json({ statusCode: 400, message: 'Loại phiếu phải là INCOME hoặc EXPENSE' });
+  }
+  const amount = Number(req.body?.amount || 0);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return res.status(400).json({ statusCode: 400, message: 'Số tiền phải lớn hơn 0' });
+  }
+
+  const method = String(req.body?.method || 'CASH').trim().toUpperCase() === 'VIETQR' ? 'VIETQR' : 'CASH';
+  const personId = req.body?.personId || null;
+  const linkedPerson = personId ? db.users.find((u) => u.id === personId) : null;
+  const personName = String(req.body?.personName || linkedPerson?.name || actorUser.name).trim();
+  const category = String(req.body?.category || (type === 'INCOME' ? 'Thu khác' : 'Chi khác')).trim();
+  const note = String(req.body?.note || '').trim();
+  const date = String(req.body?.date || nowIso().slice(0, 10)).trim();
+  const createdAt = nowIso();
+
+  const entry = {
+    id: uid(),
+    storeId,
+    type,
+    category,
+    amount: Math.round(amount),
+    method,
+    personId: personId || linkedPerson?.id || null,
+    personName,
+    note,
+    date,
+    createdById: actorUser.id,
+    createdByName: actorUser.name,
+    createdAt,
+  };
+  db.cashbook.unshift(entry);
+
+  const label = type === 'INCOME' ? 'Phiếu thu' : 'Phiếu chi';
+  const sign = type === 'INCOME' ? '+' : '-';
+  pushAndBroadcastNotification(storeId, {
+    type: type === 'INCOME' ? 'CASHBOOK_INCOME' : 'CASHBOOK_EXPENSE',
+    title: `Quan Thit • ${label} (${category})`,
+    message: `${personName} ghi ${label.toLowerCase()} ${sign}${entry.amount.toLocaleString('vi-VN')}đ • ${category}${note ? ` (${note})` : ''}`,
+    amount: entry.amount,
+    actorName: actorUser.name,
+    actorRole: actorUser.role,
+    createdAt,
+  });
+
+  res.status(201).json(entry);
+});
+
+function updateCashbookEntry(req, res) {
+  const idx = db.cashbook.findIndex((c) => c.id === req.params.id);
+  if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy phiếu thu chi' });
+
+  const current = db.cashbook[idx];
+  const body = req.body || {};
+  const nextType = body.type !== undefined ? String(body.type).trim().toUpperCase() : current.type;
+  if (nextType !== 'INCOME' && nextType !== 'EXPENSE') {
+    return res.status(400).json({ statusCode: 400, message: 'Loại phiếu phải là INCOME hoặc EXPENSE' });
+  }
+  const nextAmount = body.amount !== undefined ? Number(body.amount) : current.amount;
+  if (!Number.isFinite(nextAmount) || nextAmount <= 0) {
+    return res.status(400).json({ statusCode: 400, message: 'Số tiền phải lớn hơn 0' });
+  }
+  const nextMethod = body.method !== undefined
+    ? (String(body.method).trim().toUpperCase() === 'VIETQR' ? 'VIETQR' : 'CASH')
+    : current.method;
+
+  const updated = {
+    ...current,
+    type: nextType,
+    category: body.category !== undefined ? String(body.category).trim() : current.category,
+    amount: Math.round(nextAmount),
+    method: nextMethod,
+    personId: body.personId !== undefined ? body.personId : current.personId,
+    personName: body.personName !== undefined ? String(body.personName).trim() : current.personName,
+    note: body.note !== undefined ? String(body.note).trim() : current.note,
+    date: body.date !== undefined ? String(body.date).trim() : current.date,
+    updatedAt: nowIso(),
+  };
+  db.cashbook[idx] = updated;
+  realtime.to(`store:${updated.storeId || 'store-1'}`).emit('sync.money', computeLiveMoneySummary(updated.storeId || 'store-1'));
+  res.json(updated);
+}
+
+api.patch('/cashbook/:id', updateCashbookEntry);
+api.put('/cashbook/:id', updateCashbookEntry);
+
+api.delete('/cashbook/:id', (req, res) => {
+  const idx = db.cashbook.findIndex((c) => c.id === req.params.id);
+  if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy phiếu thu chi' });
+  const [removed] = db.cashbook.splice(idx, 1);
+  realtime.to(`store:${removed.storeId || 'store-1'}`).emit('sync.money', computeLiveMoneySummary(removed.storeId || 'store-1'));
+  res.json({ deleted: true, id: removed.id });
+});
+
+// ======================== STAFF PAYROLL (TÍNH LƯƠNG TỪNG NHÂN VIÊN) ========================
+const VALID_SALARY_TYPES = ['THEO_CA', 'THEO_NGAY', 'THEO_GIO', 'CO_DINH'];
+const DEFAULT_PAYROLL_MONTH = '2026-12';
+
+function computePayrollTotal(p) {
+  const salaryType = VALID_SALARY_TYPES.includes(p.salaryType) ? p.salaryType : 'THEO_CA';
+  const baseRate = Math.max(0, Number(p.baseRate || 0));
+  const workUnits = Math.max(0, Number(p.workUnits || 0));
+  const bonus = Math.max(0, Number(p.bonus || 0));
+  const allowance = Math.max(0, Number(p.allowance || 0));
+  const advance = Math.max(0, Number(p.advance || 0));
+  const penalty = Math.max(0, Number(p.penalty || 0));
+  const basePay = salaryType === 'CO_DINH' ? baseRate : baseRate * workUnits;
+  return Math.max(0, Math.round(basePay + bonus + allowance - advance - penalty));
+}
+
+function defaultPayrollConfigForUser(user, month) {
+  const existingTemplate = db.payrolls.find((p) => p.userId === user.id && p.month === DEFAULT_PAYROLL_MONTH);
+  if (existingTemplate) {
+    return {
+      salaryType: existingTemplate.salaryType,
+      baseRate: existingTemplate.baseRate,
+      workUnits: existingTemplate.workUnits,
+      bonus: existingTemplate.bonus,
+      allowance: existingTemplate.allowance,
+      advance: existingTemplate.advance,
+      penalty: existingTemplate.penalty,
+      note: existingTemplate.note || '',
+    };
+  }
+  if (user.role === 'OWNER') {
+    return { salaryType: 'CO_DINH', baseRate: 15000000, workUnits: 26, bonus: 0, allowance: 0, advance: 0, penalty: 0, note: 'Lương cố định chủ quán' };
+  }
+  if (user.role === 'MANAGER') {
+    return { salaryType: 'CO_DINH', baseRate: 9000000, workUnits: 26, bonus: 0, allowance: 500000, advance: 0, penalty: 0, note: 'Quản lý ca tối ngoài sân' };
+  }
+  return { salaryType: 'THEO_CA', baseRate: 250000, workUnits: 0, bonus: 0, allowance: 0, advance: 0, penalty: 0, note: `Bảng lương tháng ${month}` };
+}
+
+function ensurePayrollEntriesForMonth(month, storeId = 'store-1') {
+  const targetMonth = String(month || DEFAULT_PAYROLL_MONTH).trim();
+  for (const user of db.users) {
+    if (user.active === false) continue;
+    const existing = db.payrolls.find((p) => p.userId === user.id && p.month === targetMonth);
+    if (!existing) {
+      const defaults = defaultPayrollConfigForUser(user, targetMonth);
+      const entry = {
+        id: `pay-${targetMonth}-${user.id}`,
+        storeId,
+        userId: user.id,
+        staffName: user.name || user.fullName || 'Nhân viên',
+        staffPhone: user.phone || '',
+        role: user.role || 'CASHIER',
+        month: targetMonth,
+        salaryType: defaults.salaryType,
+        baseRate: defaults.baseRate,
+        workUnits: defaults.workUnits,
+        bonus: defaults.bonus,
+        allowance: defaults.allowance,
+        advance: defaults.advance,
+        penalty: defaults.penalty,
+        totalSalary: 0,
+        status: 'DRAFT',
+        paidAt: null,
+        paidMethod: null,
+        cashbookId: null,
+        note: defaults.note,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      };
+      entry.totalSalary = computePayrollTotal(entry);
+      db.payrolls.push(entry);
+    } else if (existing.status !== 'PAID') {
+      existing.staffName = user.name || user.fullName || existing.staffName;
+      existing.staffPhone = user.phone || existing.staffPhone;
+      existing.role = user.role || existing.role;
+      existing.totalSalary = computePayrollTotal(existing);
+    }
+  }
+}
+
+api.get('/payroll', (req, res) => {
+  const storeId = getStoreId(req);
+  const month = String(req.query.month || DEFAULT_PAYROLL_MONTH).trim() || DEFAULT_PAYROLL_MONTH;
+  ensurePayrollEntriesForMonth(month, storeId);
+
+  const monthAll = db.payrolls.filter((p) => p.month === month);
+  let list = monthAll;
+  const statusFilter = String(req.query.status || '').trim().toUpperCase();
+  if (statusFilter === 'DRAFT' || statusFilter === 'PAID') {
+    list = list.filter((p) => p.status === statusFilter);
+  }
+  const q = String(req.query.q || '').trim().toLowerCase();
+  if (q) {
+    list = list.filter((p) =>
+      `${p.staffName || ''} ${p.staffPhone || ''} ${p.role || ''} ${p.note || ''}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }
+
+  const totalPayroll = monthAll.reduce((s, p) => s + Number(p.totalSalary || 0), 0);
+  const totalPaid = monthAll
+    .filter((p) => p.status === 'PAID')
+    .reduce((s, p) => s + Number(p.totalSalary || 0), 0);
+  const totalUnpaid = monthAll
+    .filter((p) => p.status !== 'PAID')
+    .reduce((s, p) => s + Number(p.totalSalary || 0), 0);
+
+  res.json({
+    data: list,
+    month,
+    total: list.length,
+    summary: {
+      totalPayroll,
+      totalPaid,
+      totalUnpaid,
+      staffCount: monthAll.length,
+    },
+  });
+});
+
+api.post('/payroll', (req, res) => {
+  const storeId = req.body?.storeId || getStoreId(req);
+  const body = req.body || {};
+  const month = String(body.month || DEFAULT_PAYROLL_MONTH).trim() || DEFAULT_PAYROLL_MONTH;
+  const salaryType = String(body.salaryType || 'THEO_CA').trim().toUpperCase();
+  if (!VALID_SALARY_TYPES.includes(salaryType)) {
+    return res.status(400).json({
+      statusCode: 400,
+      message: `Hình thức lương không hợp lệ. Hỗ trợ: ${VALID_SALARY_TYPES.join(', ')}`,
+    });
+  }
+
+  const linkedUser = body.userId ? db.users.find((u) => u.id === body.userId) : null;
+  const existing = body.userId
+    ? db.payrolls.find((p) => p.userId === body.userId && p.month === month)
+    : null;
+
+  if (existing) {
+    existing.staffName = String(body.staffName || linkedUser?.name || existing.staffName).trim();
+    existing.staffPhone = body.staffPhone !== undefined ? String(body.staffPhone).trim() : (linkedUser?.phone || existing.staffPhone);
+    existing.role = body.role || linkedUser?.role || existing.role;
+    existing.salaryType = salaryType;
+    existing.baseRate = Math.max(0, Number(body.baseRate ?? existing.baseRate));
+    existing.workUnits = Math.max(0, Number(body.workUnits ?? existing.workUnits));
+    existing.bonus = Math.max(0, Number(body.bonus ?? existing.bonus));
+    existing.allowance = Math.max(0, Number(body.allowance ?? existing.allowance));
+    existing.advance = Math.max(0, Number(body.advance ?? existing.advance));
+    existing.penalty = Math.max(0, Number(body.penalty ?? existing.penalty));
+    if (body.note !== undefined) existing.note = String(body.note).trim();
+    existing.totalSalary = computePayrollTotal(existing);
+    existing.updatedAt = nowIso();
+    return res.status(200).json(existing);
+  }
+
+  const staffName = String(body.staffName || linkedUser?.name || '').trim();
+  if (!staffName) {
+    return res.status(400).json({ statusCode: 400, message: 'Tên nhân viên không được để trống' });
+  }
+
+  const entry = {
+    id: uid(),
+    storeId,
+    userId: linkedUser?.id || body.userId || null,
+    staffName,
+    staffPhone: String(body.staffPhone || linkedUser?.phone || '').trim(),
+    role: body.role || linkedUser?.role || 'CASHIER',
+    month,
+    salaryType,
+    baseRate: Math.max(0, Number(body.baseRate || 0)),
+    workUnits: Math.max(0, Number(body.workUnits || 0)),
+    bonus: Math.max(0, Number(body.bonus || 0)),
+    allowance: Math.max(0, Number(body.allowance || 0)),
+    advance: Math.max(0, Number(body.advance || 0)),
+    penalty: Math.max(0, Number(body.penalty || 0)),
+    totalSalary: 0,
+    status: 'DRAFT',
+    paidAt: null,
+    paidMethod: null,
+    cashbookId: null,
+    note: String(body.note || '').trim(),
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  };
+  entry.totalSalary = computePayrollTotal(entry);
+  db.payrolls.push(entry);
+  res.status(201).json(entry);
+});
+
+function updatePayrollEntry(req, res) {
+  const entry = db.payrolls.find((p) => p.id === req.params.id);
+  if (!entry) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy bảng lương nhân viên' });
+
+  const body = req.body || {};
+  if (body.salaryType !== undefined) {
+    const nextType = String(body.salaryType).trim().toUpperCase();
+    if (!VALID_SALARY_TYPES.includes(nextType)) {
+      return res.status(400).json({
+        statusCode: 400,
+        message: `Hình thức lương không hợp lệ. Hỗ trợ: ${VALID_SALARY_TYPES.join(', ')}`,
+      });
+    }
+    entry.salaryType = nextType;
+  }
+  if (body.staffName !== undefined) entry.staffName = String(body.staffName).trim() || entry.staffName;
+  if (body.staffPhone !== undefined) entry.staffPhone = String(body.staffPhone).trim();
+  if (body.role !== undefined) entry.role = String(body.role).trim() || entry.role;
+  if (body.baseRate !== undefined) entry.baseRate = Math.max(0, Number(body.baseRate || 0));
+  if (body.workUnits !== undefined) entry.workUnits = Math.max(0, Number(body.workUnits || 0));
+  if (body.bonus !== undefined) entry.bonus = Math.max(0, Number(body.bonus || 0));
+  if (body.allowance !== undefined) entry.allowance = Math.max(0, Number(body.allowance || 0));
+  if (body.advance !== undefined) entry.advance = Math.max(0, Number(body.advance || 0));
+  if (body.penalty !== undefined) entry.penalty = Math.max(0, Number(body.penalty || 0));
+  if (body.note !== undefined) entry.note = String(body.note).trim();
+  if (body.status === 'DRAFT' || body.status === 'PAID') entry.status = body.status;
+
+  entry.totalSalary = computePayrollTotal(entry);
+  entry.updatedAt = nowIso();
+  res.json(entry);
+}
+
+api.patch('/payroll/:id', updatePayrollEntry);
+api.put('/payroll/:id', updatePayrollEntry);
+
+api.delete('/payroll/:id', (req, res) => {
+  const idx = db.payrolls.findIndex((p) => p.id === req.params.id);
+  if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy bảng lương nhân viên' });
+  const [removed] = db.payrolls.splice(idx, 1);
+  res.json({ deleted: true, id: removed.id });
+});
+
+api.post('/payroll/:id/pay', (req, res) => {
+  const entry = db.payrolls.find((p) => p.id === req.params.id);
+  if (!entry) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy bảng lương nhân viên' });
+  if (entry.status === 'PAID') {
+    return res.status(400).json({ statusCode: 400, message: 'Nhân viên này đã được thanh toán lương trong tháng' });
+  }
+
+  const actorUser = getActorUser(req);
+  const storeId = entry.storeId || getStoreId(req);
+  const method = String(req.body?.method || 'CASH').trim().toUpperCase() === 'VIETQR' ? 'VIETQR' : 'CASH';
+  const payNote = String(req.body?.note || '').trim();
+  const paidAt = nowIso();
+
+  entry.totalSalary = computePayrollTotal(entry);
+  entry.status = 'PAID';
+  entry.paidAt = paidAt;
+  entry.paidMethod = method;
+  if (payNote) {
+    entry.note = entry.note ? `${entry.note} | ${payNote}` : payNote;
+  }
+  entry.updatedAt = paidAt;
+
+  const cashbookEntry = {
+    id: uid(),
+    storeId,
+    type: 'EXPENSE',
+    category: 'Trả lương nhân viên',
+    amount: entry.totalSalary,
+    method,
+    personId: entry.userId || null,
+    personName: entry.staffName,
+    note: payNote || `Trả lương tháng ${entry.month} - ${entry.staffName}`,
+    date: paidAt.slice(0, 10),
+    payrollId: entry.id,
+    createdById: actorUser.id,
+    createdByName: actorUser.name,
+    createdAt: paidAt,
+  };
+  db.cashbook.unshift(cashbookEntry);
+  entry.cashbookId = cashbookEntry.id;
+
+  const methodLabel = method === 'VIETQR' ? 'Chuyển khoản VietQR' : 'Tiền mặt';
+  pushAndBroadcastNotification(storeId, {
+    type: 'PAYROLL_PAID',
+    title: `Quan Thit • Trả lương nhân viên (${entry.staffName})`,
+    message: `${actorUser.name} đã trả lương tháng ${entry.month} cho ${entry.staffName}: ${entry.totalSalary.toLocaleString('vi-VN')}đ (${methodLabel})`,
+    amount: entry.totalSalary,
+    actorName: actorUser.name,
+    actorRole: actorUser.role,
+    createdAt: paidAt,
+  });
+
+  res.json({ ok: true, payroll: entry, cashbookEntry });
+});
+
 // ======================== NOTIFICATIONS & REALTIME MONEY SYNC ========================
 api.get('/notifications', (req, res) => {
   const storeId = getStoreId(req);
@@ -2669,7 +3352,9 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`  Web POS (PC & Mobile): http://localhost:${PORT}`);
   console.log(`  Tài khoản đăng nhập:   admin@demo.vn / 123456`);
   console.log(`  VietQR MB Bank:        6522082003 (BUI VAN DAT)`);
-  console.log(`  Sơ đồ bàn/phòng:       16 bàn (Tầng 1, Tầng 2, Sân vườn, VIP)`);
+  console.log(`  Sơ đồ bàn:             15 bàn (Ngoài sân — Bàn 01 → Bàn 15)`);
+  console.log(`  Thực đơn:              Món nướng & Đồ uống (17 món)`);
+  console.log(`  Sổ Thu Chi & Lương:    /api/v1/cashbook & /api/v1/payroll`);
   console.log(`  Hóa đơn điện tử NĐ70:  MobiFone / CyberLotus / XCyber / VNPT / Viettel`);
   console.log(`  VietQR Demo:           Tự động xác nhận, phát loa & trống bàn sau 6s!`);
   console.log(`=============================================================\n`);

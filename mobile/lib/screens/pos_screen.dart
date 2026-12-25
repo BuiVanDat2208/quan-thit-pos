@@ -72,27 +72,36 @@ class _PosScreenState extends ConsumerState<PosScreen> {
 
   List<Product> _filterProducts(List<Product> all) {
     final q = _searchQuery.trim();
+    // Chỉ giữ Món nướng + Đồ uống (loại bỏ phòng VIP tính giờ nếu có từ cache cũ)
+    final grillOnly = all
+        .where(
+          (p) =>
+              !p.isTimed &&
+              (p.categoryName ?? '').trim().toLowerCase() != 'phòng vip',
+        )
+        .toList();
+
     List<Product> base;
     if (_selectedCategory == 'Tất cả') {
-      base = all;
+      base = grillOnly;
     } else if (_selectedCategory == _bestSellerCategory) {
-      final nonTimed = all.where((p) => !p.isTimed).toList();
-      final preferred = nonTimed.where((p) {
+      final preferred = grillOnly.where((p) {
         final k = searchKey('${p.name} ${p.sku ?? ''}');
-        return k.contains('bbq') ||
-            k.contains('ba chi') ||
+        return k.contains('ba chi') ||
             k.contains('nam bo') ||
             k.contains('suon sun') ||
-            k.contains('lau thai') ||
-            k.contains('khoai tay') ||
+            k.contains('combo') ||
+            k.contains('bach tuoc') ||
             k.contains('tiger') ||
             k.contains('coca');
       }).toList();
       base = preferred.isNotEmpty
           ? preferred
-          : nonTimed.take(8).toList();
+          : grillOnly.take(8).toList();
     } else {
-      base = all.where((p) => p.categoryName == _selectedCategory).toList();
+      base = grillOnly
+          .where((p) => p.categoryName == _selectedCategory)
+          .toList();
     }
 
     if (q.isEmpty) return base;
@@ -110,9 +119,9 @@ class _PosScreenState extends ConsumerState<PosScreen> {
         scored.add((p, score));
       }
     }
-    // Nếu đang ở tab danh mục hẹp mà không khớp, tự tìm trên toàn bộ thực đơn
+    // Nếu đang ở tab danh mục hẹp mà không khớp, tự tìm trên toàn bộ thực đơn nướng & đồ uống
     if (scored.isEmpty && _selectedCategory != 'Tất cả') {
-      for (final p in all) {
+      for (final p in grillOnly) {
         final score = fastSearchScore(
           q,
           name: p.name,
@@ -132,18 +141,14 @@ class _PosScreenState extends ConsumerState<PosScreen> {
   void _onSearchSubmitted(String q, List<Product> visible) {
     if (q.trim().isEmpty || visible.isEmpty) return;
     final top = visible.first;
-    if (top.isTimed) {
-      _openItemCustomization(top);
-    } else {
-      ref.read(posCartProvider.notifier).addProduct(top);
-      ScaffoldMessenger.of(context).clearSnackBars();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          duration: const Duration(milliseconds: 1400),
-          content: Text('+1 ${top.name} (${fmtMoney(top.price)})'),
-        ),
-      );
-    }
+    ref.read(posCartProvider.notifier).addProduct(top);
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(milliseconds: 1400),
+        content: Text('+1 ${top.name} (${fmtMoney(top.price)})'),
+      ),
+    );
     _searchCtrl.clear();
     setState(() => _searchQuery = '');
   }
@@ -421,8 +426,6 @@ class _PosScreenState extends ConsumerState<PosScreen> {
       existingItem?.modifiers ?? const <ItemModifier>[],
     );
     final noteCtrl = TextEditingController(text: existingItem?.note ?? '');
-    int rounding = existingItem?.roundingMinutes ?? product.roundingMinutes;
-    int timedMinutes = existingItem?.timedMinutes ?? 60;
     int qty = existingItem?.qty ?? 1;
 
     final confirmed = await showModalBottomSheet<bool>(
@@ -436,13 +439,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
         builder: (ctx, setDlg) {
           final modsExtra =
               selectedMods.fold<int>(0, (s, m) => s + m.extraPrice);
-          final previewTotal = product.isTimed
-              ? computeTimedCharge(
-                  hourlyRate: product.price,
-                  rawMinutes: timedMinutes,
-                  roundingMinutes: rounding,
-                )
-              : (product.price + modsExtra) * qty;
+          final previewTotal = (product.price + modsExtra) * qty;
 
           return Padding(
             padding: EdgeInsets.fromLTRB(
@@ -468,9 +465,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                         ),
                       ),
                       Text(
-                        product.isTimed
-                            ? '${fmtMoney(product.price)}/giờ'
-                            : fmtMoney(product.price),
+                        fmtMoney(product.price),
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           color: Theme.of(ctx).colorScheme.primary,
@@ -479,114 +474,60 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                     ],
                   ),
                   const Divider(height: 20),
-                  if (product.isTimed) ...[
-                    const Text(
-                      'Món / Phòng tính giờ — Làm tròn thời gian',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      children: [15, 30, 60].map((m) {
-                        return ChoiceChip(
-                          label: Text('Làm tròn $m phút'),
-                          selected: rounding == m,
-                          onSelected: (_) => setDlg(() => rounding = m),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 12),
+                  if (existingItem == null) ...[
                     Row(
                       children: [
                         const Text(
-                          'Thời gian tạm tính:',
+                          'Số lượng:',
                           style: TextStyle(fontWeight: FontWeight.w600),
                         ),
                         const Spacer(),
                         IconButton(
                           icon: const Icon(Icons.remove_circle_outline),
-                          onPressed: timedMinutes > 15
-                              ? () => setDlg(() => timedMinutes -= 15)
-                              : null,
+                          onPressed:
+                              qty > 1 ? () => setDlg(() => qty--) : null,
                         ),
                         Text(
-                          '$timedMinutes phút',
+                          '$qty',
                           style: const TextStyle(
                             fontWeight: FontWeight.bold,
-                            fontSize: 15,
+                            fontSize: 16,
                           ),
                         ),
                         IconButton(
                           icon: const Icon(Icons.add_circle_outline),
-                          onPressed: () => setDlg(() => timedMinutes += 15),
+                          onPressed: () => setDlg(() => qty++),
                         ),
                       ],
                     ),
-                    Text(
-                      'Sau làm tròn: ${computeRoundedMinutes(timedMinutes, rounding)} phút = ${fmtMoney(previewTotal)}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.deepPurple.shade700,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                  ] else ...[
-                    if (existingItem == null) ...[
-                      Row(
-                        children: [
-                          const Text(
-                            'Số lượng:',
-                            style: TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                          const Spacer(),
-                          IconButton(
-                            icon: const Icon(Icons.remove_circle_outline),
-                            onPressed:
-                                qty > 1 ? () => setDlg(() => qty--) : null,
-                          ),
-                          Text(
-                            '$qty',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
-                            ),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.add_circle_outline),
-                            onPressed: () => setDlg(() => qty++),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    const Text(
-                      'Tùy chọn / Topping',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
                     const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: defaultQuanThitModifiers.map((mod) {
-                        final isSel = selectedMods.contains(mod);
-                        return FilterChip(
-                          label: Text(mod.displayLabel),
-                          selected: isSel,
-                          onSelected: (v) {
-                            setDlg(() {
-                              if (v) {
-                                selectedMods.add(mod);
-                              } else {
-                                selectedMods.remove(mod);
-                              }
-                            });
-                          },
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 12),
                   ],
+                  const Text(
+                    'Tùy chọn / Topping',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: defaultQuanThitModifiers.map((mod) {
+                      final isSel = selectedMods.contains(mod);
+                      return FilterChip(
+                        label: Text(mod.displayLabel),
+                        selected: isSel,
+                        onSelected: (v) {
+                          setDlg(() {
+                            if (v) {
+                              selectedMods.add(mod);
+                            } else {
+                              selectedMods.remove(mod);
+                            }
+                          });
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 12),
                   TextField(
                     controller: noteCtrl,
                     decoration: const InputDecoration(
@@ -626,8 +567,6 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             lineId: existingItem.lineId,
             modifiers: selectedMods.toList(),
             note: noteText,
-            timedMinutes: timedMinutes,
-            roundingMinutes: rounding,
           );
     } else {
       ref.read(posCartProvider.notifier).addProduct(
@@ -635,8 +574,6 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             qty: qty,
             modifiers: selectedMods.toList(),
             note: noteText,
-            timedMinutes: timedMinutes,
-            roundingMinutes: rounding,
           );
     }
   }
@@ -686,14 +623,12 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                 ...tables.map(
                   (t) => ListTile(
                     leading: Icon(
-                      t.isTimedRoom
-                          ? Icons.meeting_room_outlined
-                          : Icons.table_restaurant_outlined,
+                      Icons.table_restaurant_outlined,
                       color: t.isOccupied
                           ? Theme.of(context).colorScheme.primary
                           : null,
                     ),
-                    title: Text('${t.name} (${t.area})'),
+                    title: Text('${t.name} • 🌿 ${t.area}'),
                     subtitle: t.isOccupied
                         ? Text(
                             'Đang ngồi • ${t.totalItemCount} món • ${fmtMoney(t.provisionalTotal)}',
@@ -733,8 +668,9 @@ class _PosScreenState extends ConsumerState<PosScreen> {
 
     final categories = <String>{_bestSellerCategory, 'Tất cả'};
     for (final p in products.items) {
-      if (p.categoryName != null && p.categoryName!.trim().isNotEmpty) {
-        categories.add(p.categoryName!.trim());
+      final cat = p.categoryName?.trim() ?? '';
+      if (!p.isTimed && cat.isNotEmpty && cat.toLowerCase() != 'phòng vip') {
+        categories.add(cat);
       }
     }
     final catList = categories.toList();
@@ -810,7 +746,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
           ),
         ),
 
-        // Thanh tìm kiếm không dấu + viết tắt (VD: "bc" -> Ba chỉ, "lau" -> Lẩu) + Quét mã
+        // Thanh tìm kiếm không dấu + viết tắt (VD: "bc" -> Ba chỉ, "nam" -> Nầm bò) + Quét mã
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
           child: Row(
@@ -822,7 +758,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                   onChanged: _onSearchChanged,
                   onSubmitted: (q) => _onSearchSubmitted(q, visibleProducts),
                   decoration: InputDecoration(
-                    hintText: 'Tìm nhanh: "bc", "lau", tên món... (Enter thêm)',
+                    hintText: 'Tìm nhanh: "bc", "nam bo", "bia"... (Enter thêm)',
                     prefixIcon: const Icon(Icons.search, size: 20),
                     suffixIcon: _searchQuery.isNotEmpty
                         ? IconButton(
@@ -1153,13 +1089,8 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                               .fold<int>(0, (s, c) => s + c.qty);
                           return InkWell(
                             borderRadius: BorderRadius.circular(12),
-                            onTap: () {
-                              if (p.isTimed) {
-                                _openItemCustomization(p);
-                              } else {
-                                ref.read(posCartProvider.notifier).addProduct(p);
-                              }
-                            },
+                            onTap: () =>
+                                ref.read(posCartProvider.notifier).addProduct(p),
                             onLongPress: () => _openItemCustomization(p),
                             child: Card(
                               margin: EdgeInsets.zero,
@@ -1221,9 +1152,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                                       children: [
                                         Expanded(
                                           child: Text(
-                                            p.isTimed
-                                                ? '${fmtNum(p.price)}đ/h (${p.roundingMinutes}p)'
-                                                : fmtMoney(p.price),
+                                            fmtMoney(p.price),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
@@ -1256,7 +1185,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                                       ],
                                     ),
                                     const Spacer(),
-                                    if (inCart > 0 && !p.isTimed)
+                                    if (inCart > 0)
                                       Container(
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 4,
@@ -1327,30 +1256,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                                     else
                                       Row(
                                         children: [
-                                          if (p.isTimed)
-                                            Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                horizontal: 5,
-                                                vertical: 1,
-                                              ),
-                                              decoration: BoxDecoration(
-                                                color:
-                                                    Colors.deepPurple.shade50,
-                                                borderRadius:
-                                                    BorderRadius.circular(4),
-                                              ),
-                                              child: Text(
-                                                'Tính giờ ${p.roundingMinutes}p',
-                                                style: TextStyle(
-                                                  fontSize: 10,
-                                                  color: Colors
-                                                      .deepPurple.shade700,
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                              ),
-                                            )
-                                          else if (p.categoryName != null)
+                                          if (p.categoryName != null)
                                             Expanded(
                                               child: Text(
                                                 p.categoryName!,

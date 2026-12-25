@@ -15,6 +15,7 @@ import '../widgets/update_dialog.dart';
 import 'customers_debts_screen.dart';
 import 'dashboard_screen.dart';
 import 'einvoice_screen.dart';
+import 'finance_payroll_screen.dart';
 import 'inventory_screen.dart';
 import 'orders_screen.dart';
 import 'pos_screen.dart';
@@ -240,7 +241,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           'Bàn mới';
       final areaName = asStr(payload['areaName']) ??
           asStr(payload['area']) ??
-          'Tầng 1';
+          'Ngoài sân';
       final action = asStr(payload['action']) ?? 'Tạo bàn mới';
       final staffName = asStr(payload['staffName']) ??
           asStr(payload['createdByName']);
@@ -354,7 +355,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         screen: DashboardScreen(),
       ),
       const _NavItem(
-        title: 'Sơ đồ Bàn / Phòng',
+        title: 'Sơ đồ bàn • Ngoài sân',
         label: 'Sơ đồ bàn',
         icon: Icons.table_restaurant_outlined,
         selectedIcon: Icons.table_restaurant_rounded,
@@ -601,6 +602,13 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               ),
             if (isManagerOrOwner)
               ListTile(
+                leading: const Icon(Icons.account_balance_wallet_outlined),
+                title: const Text('💰 Thu chi & Lương'),
+                subtitle: const Text('Sổ mua đồ theo người & tính lương NV'),
+                onTap: () => _openExtraScreen(const FinancePayrollScreen()),
+              ),
+            if (isManagerOrOwner)
+              ListTile(
                 leading: const Icon(Icons.manage_accounts_outlined),
                 title: const Text('Nhân viên'),
                 subtitle: const Text('Tạo & quản lý tài khoản bằng SĐT'),
@@ -802,7 +810,7 @@ class _MoreMenuTab extends ConsumerWidget {
                 ListTile(
                   leading: Icon(Icons.restaurant_menu_outlined, color: cs.primary),
                   title: const Text('Sản phẩm & Thực đơn'),
-                  subtitle: const Text('Quản lý món ăn, giá bán, món tính giờ'),
+                  subtitle: const Text('Quản lý món nướng, đồ uống & giá bán'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _push(
                     context,
@@ -811,6 +819,17 @@ class _MoreMenuTab extends ConsumerWidget {
                       body: const ProductsScreen(),
                     ),
                   ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(
+                    Icons.account_balance_wallet_outlined,
+                    color: Colors.green.shade700,
+                  ),
+                  title: const Text('💰 Thu chi & Lương'),
+                  subtitle: const Text('Sổ mua đồ theo người & tính lương nhân viên'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _push(context, const FinancePayrollScreen()),
                 ),
                 const Divider(height: 1),
                 ListTile(

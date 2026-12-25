@@ -15,7 +15,7 @@ class LocalDb {
     final fullPath = p.join(dbPath, 'quan_thit_offline.db');
     _db = await openDatabase(
       fullPath,
-      version: 5,
+      version: 6,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE products (
@@ -93,6 +93,7 @@ class LocalDb {
         await _createV3Tables(db);
         await _createV4Tables(db);
         await _createV5Tables(db);
+        await _createV6Tables(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -118,6 +119,10 @@ class LocalDb {
         }
         if (oldVersion < 5) {
           await _createV5Tables(db);
+        }
+        if (oldVersion < 6) {
+          await _createV6Tables(db);
+          await _migrateToV6OutdoorGrillOnly(db);
         }
       },
     );
@@ -198,6 +203,64 @@ class LocalDb {
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_takeaway_updated ON takeaway_orders(updatedAt)',
     );
+  }
+
+  Future<void> _createV6Tables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS cashbook_entries (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL DEFAULT 'EXPENSE',
+        category TEXT NOT NULL,
+        amount INTEGER NOT NULL DEFAULT 0,
+        method TEXT NOT NULL DEFAULT 'CASH',
+        personId TEXT,
+        personName TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        date TEXT NOT NULL,
+        updatedAt TEXT NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_cashbook_date ON cashbook_entries(date)',
+    );
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS staff_payroll (
+        id TEXT PRIMARY KEY,
+        userId TEXT NOT NULL,
+        staffName TEXT NOT NULL,
+        staffPhone TEXT NOT NULL DEFAULT '',
+        role TEXT NOT NULL DEFAULT 'CASHIER',
+        month TEXT NOT NULL,
+        salaryType TEXT NOT NULL DEFAULT 'THEO_CA',
+        baseRate INTEGER NOT NULL DEFAULT 250000,
+        workUnits REAL NOT NULL DEFAULT 0,
+        bonus INTEGER NOT NULL DEFAULT 0,
+        allowance INTEGER NOT NULL DEFAULT 0,
+        advance INTEGER NOT NULL DEFAULT 0,
+        penalty INTEGER NOT NULL DEFAULT 0,
+        totalSalary INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'DRAFT',
+        paidAt TEXT,
+        note TEXT NOT NULL DEFAULT '',
+        updatedAt TEXT NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_payroll_month ON staff_payroll(month)',
+    );
+  }
+
+  Future<void> _migrateToV6OutdoorGrillOnly(Database db) async {
+    // Dọn sạch bàn nhiều tầng / phòng VIP cũ & thực đơn Lẩu / Phòng VIP cũ
+    await db.delete('dining_tables');
+    await db.delete('products');
+
+    await _seedProductsInDb(db);
+    await _seedTablesInDb(db);
+    await _seedLocalUsersInDb(db);
+    await _seedCashbookInDb(db);
+    await _seedPayrollInDb(db);
   }
 
   Future<void> _seedLocalUsersInDb(Database db) async {
@@ -690,6 +753,89 @@ class LocalDb {
     await db.delete('dining_tables');
     await db.delete('einvoices');
     await db.delete('takeaway_orders');
+    await db.delete('cashbook_entries');
+    await db.delete('staff_payroll');
+  }
+
+  // ---------------- Cashbook (Thu chi mua đồ theo người) ----------------
+  Future<List<CashbookEntry>> getCashbookEntries({
+    String? type,
+    String? personName,
+    int limit = 300,
+  }) async {
+    final db = await database;
+    final whereParts = <String>[];
+    final whereArgs = <Object?>[];
+    if (type != null && type.trim().isNotEmpty && type != 'ALL') {
+      whereParts.add('type = ?');
+      whereArgs.add(type.toUpperCase());
+    }
+    if (personName != null && personName.trim().isNotEmpty) {
+      whereParts.add('personName = ?');
+      whereArgs.add(personName.trim());
+    }
+    final rows = await db.query(
+      'cashbook_entries',
+      where: whereParts.isEmpty ? null : whereParts.join(' AND '),
+      whereArgs: whereArgs.isEmpty ? null : whereArgs,
+      orderBy: 'date DESC, updatedAt DESC',
+      limit: limit,
+    );
+    return rows.map(CashbookEntry.fromDbMap).toList();
+  }
+
+  Future<void> upsertCashbookEntry(CashbookEntry entry) async {
+    final db = await database;
+    await db.insert(
+      'cashbook_entries',
+      entry.toDbMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteCashbookEntry(String id) async {
+    final db = await database;
+    await db.delete(
+      'cashbook_entries',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  // ---------------- Staff Payroll (Tính lương nhân viên theo tháng) ----------------
+  Future<List<StaffPayroll>> getPayrolls(String month) async {
+    final db = await database;
+    final rows = await db.query(
+      'staff_payroll',
+      where: 'month = ?',
+      whereArgs: [month],
+      orderBy: 'staffName ASC',
+    );
+    return rows.map(StaffPayroll.fromDbMap).toList();
+  }
+
+  Future<void> upsertPayroll(StaffPayroll payroll) async {
+    final db = await database;
+    await db.insert(
+      'staff_payroll',
+      payroll.toDbMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> markPayrollPaid(String id, {DateTime? paidAt}) async {
+    final db = await database;
+    final nowIso = (paidAt ?? DateTime.now()).toIso8601String();
+    await db.update(
+      'staff_payroll',
+      {
+        'status': 'PAID',
+        'paidAt': nowIso,
+        'updatedAt': nowIso,
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
   }
 
   // ---------------- Active Takeaway Orders ----------------
@@ -850,112 +996,145 @@ class LocalDb {
     await db.delete('notifications');
   }
 
-  // ---------------- Demo seed for Quan Thit F&B POS ----------------
+  // ---------------- Demo seed for Quan Thit Grill POS (ONLY Món nướng + Đồ uống) ----------------
   static const List<Product> quanThitSeedProducts = [
     Product(
       id: 'qt-sp-01',
-      sku: 'BBQ-DACBIET',
+      sku: 'NR-BACHIBO',
       barcode: '8936100000001',
-      name: 'Thịt nướng BBQ đặc biệt',
+      name: 'Ba chỉ bò Mỹ nướng',
       unit: 'Đĩa',
-      price: 189000,
-      cost: 95000,
-      stock: 80,
-      categoryName: 'Món nướng',
-    ),
-    Product(
-      id: 'qt-sp-02',
-      sku: 'BBQ-BACHI',
-      barcode: '8936100000002',
-      name: 'Ba chỉ nướng sốt Hàn',
-      unit: 'Đĩa',
-      price: 145000,
-      cost: 72000,
+      price: 155000,
+      cost: 82000,
       stock: 90,
       categoryName: 'Món nướng',
     ),
     Product(
+      id: 'qt-sp-02',
+      sku: 'NR-BACHIHEO',
+      barcode: '8936100000002',
+      name: 'Ba chỉ heo nướng',
+      unit: 'Đĩa',
+      price: 125000,
+      cost: 62000,
+      stock: 95,
+      categoryName: 'Món nướng',
+    ),
+    Product(
       id: 'qt-sp-03',
-      sku: 'BBQ-NAMBO',
+      sku: 'NR-NAMBO',
       barcode: '8936100000003',
       name: 'Nầm bò nướng bơ tỏi',
       unit: 'Đĩa',
       price: 135000,
       cost: 68000,
-      stock: 65,
+      stock: 75,
       categoryName: 'Món nướng',
     ),
     Product(
       id: 'qt-sp-04',
-      sku: 'BBQ-SUONSUN',
+      sku: 'NR-BOCUON',
       barcode: '8936100000004',
-      name: 'Sườn sụn nướng mật ong',
-      unit: 'Đĩa',
-      price: 125000,
-      cost: 62000,
-      stock: 60,
-      categoryName: 'Món nướng',
-    ),
-    Product(
-      id: 'qt-sp-05',
-      sku: 'BBQ-BOCUON',
-      barcode: '8936100000005',
       name: 'Bò cuộn nấm kim châm',
       unit: 'Đĩa',
       price: 115000,
       cost: 55000,
+      stock: 80,
+      categoryName: 'Món nướng',
+    ),
+    Product(
+      id: 'qt-sp-05',
+      sku: 'NR-SUONSUN',
+      barcode: '8936100000005',
+      name: 'Sườn sụn nướng mật ong',
+      unit: 'Đĩa',
+      price: 125000,
+      cost: 62000,
       stock: 70,
       categoryName: 'Món nướng',
     ),
     Product(
       id: 'qt-sp-06',
-      sku: 'LAU-THAI',
+      sku: 'NR-THITDAI',
       barcode: '8936100000006',
-      name: 'Lẩu Thái Tomyum hải sản',
-      unit: 'Nồi',
-      price: 280000,
-      cost: 145000,
-      stock: 40,
-      categoryName: 'Lẩu',
+      name: 'Thịt dải heo nướng',
+      unit: 'Đĩa',
+      price: 130000,
+      cost: 65000,
+      stock: 65,
+      categoryName: 'Món nướng',
     ),
     Product(
       id: 'qt-sp-07',
-      sku: 'LAU-RIEUCUA',
+      sku: 'NR-LONGNON',
       barcode: '8936100000007',
-      name: 'Lẩu riêu cua bắp bò',
-      unit: 'Nồi',
-      price: 295000,
-      cost: 155000,
-      stock: 35,
-      categoryName: 'Lẩu',
+      name: 'Lòng non nướng giòn',
+      unit: 'Đĩa',
+      price: 110000,
+      cost: 52000,
+      stock: 70,
+      categoryName: 'Món nướng',
     ),
     Product(
       id: 'qt-sp-08',
-      sku: 'KV-KHOAI',
+      sku: 'NR-BACHTUOC',
       barcode: '8936100000008',
-      name: 'Khoai tây chiên bơ tỏi',
+      name: 'Bạch tuộc nướng sa tế',
       unit: 'Đĩa',
-      price: 45000,
-      cost: 16000,
-      stock: 100,
-      categoryName: 'Khai vị',
+      price: 145000,
+      cost: 75000,
+      stock: 60,
+      categoryName: 'Món nướng',
     ),
     Product(
       id: 'qt-sp-09',
-      sku: 'KV-SALAD',
+      sku: 'NR-COMBO2',
       barcode: '8936100000009',
-      name: 'Salad rau trộn dầu giấm',
-      unit: 'Đĩa',
-      price: 40000,
-      cost: 15000,
-      stock: 85,
-      categoryName: 'Khai vị',
+      name: 'Combo nướng 2 người',
+      unit: 'Combo',
+      price: 299000,
+      cost: 155000,
+      stock: 50,
+      categoryName: 'Món nướng',
     ),
     Product(
       id: 'qt-sp-10',
+      sku: 'NR-COMBO4',
+      barcode: '8936100000010',
+      name: 'Combo nướng 4 người',
+      unit: 'Combo',
+      price: 559000,
+      cost: 290000,
+      stock: 40,
+      categoryName: 'Món nướng',
+    ),
+    Product(
+      id: 'qt-sp-11',
+      sku: 'NR-BANHMI',
+      barcode: '8936100000011',
+      name: 'Bánh mì bơ nướng',
+      unit: 'Phần',
+      price: 20000,
+      cost: 6000,
+      stock: 150,
+      categoryName: 'Món nướng',
+    ),
+    Product(
+      id: 'qt-sp-12',
+      sku: 'NR-RAUCU',
+      barcode: '8936100000012',
+      name: 'Rau củ & Đậu bắp nướng',
+      unit: 'Đĩa',
+      price: 35000,
+      cost: 12000,
+      stock: 120,
+      categoryName: 'Món nướng',
+    ),
+    Product(
+      id: 'qt-sp-13',
       sku: 'DU-TIGER',
       barcode: '8934822212339',
-      name: 'Bia Tiger Crystal lon',
+      name: 'Bia Tiger',
       unit: 'Lon',
       price: 25000,
       cost: 16500,
@@ -963,32 +1142,32 @@ class LocalDb {
       categoryName: 'Đồ uống',
     ),
     Product(
-      id: 'qt-sp-11',
-      sku: 'DU-HEINEKEN',
+      id: 'qt-sp-14',
+      sku: 'DU-HANOI',
       barcode: '8934822212346',
-      name: 'Bia Heineken Silver lon',
+      name: 'Bia Hà Nội',
       unit: 'Lon',
-      price: 30000,
-      cost: 20500,
+      price: 20000,
+      cost: 13500,
+      stock: 240,
+      categoryName: 'Đồ uống',
+    ),
+    Product(
+      id: 'qt-sp-15',
+      sku: 'DU-COCA',
+      barcode: '8935049501541',
+      name: 'Coca-Cola',
+      unit: 'Lon',
+      price: 18000,
+      cost: 9000,
       stock: 180,
       categoryName: 'Đồ uống',
     ),
     Product(
-      id: 'qt-sp-12',
-      sku: 'DU-COCA',
-      barcode: '8935049501541',
-      name: 'Coca-Cola lon 330ml',
-      unit: 'Lon',
-      price: 18000,
-      cost: 9000,
-      stock: 160,
-      categoryName: 'Đồ uống',
-    ),
-    Product(
-      id: 'qt-sp-13',
-      sku: 'DU-LAVIE',
+      id: 'qt-sp-16',
+      sku: 'DU-NUOCSUOI',
       barcode: '8935001712018',
-      name: 'Nước suối LaVie 500ml',
+      name: 'Nước suối',
       unit: 'Chai',
       price: 12000,
       cost: 4500,
@@ -996,46 +1175,228 @@ class LocalDb {
       categoryName: 'Đồ uống',
     ),
     Product(
-      id: 'qt-sp-14',
+      id: 'qt-sp-17',
       sku: 'DU-TRADA',
-      barcode: '8936100000014',
-      name: 'Trà đá / Khăn lạnh',
-      unit: 'Phần',
-      price: 5000,
-      cost: 1500,
+      barcode: '8936100000017',
+      name: 'Trà đá',
+      unit: 'Ca',
+      price: 10000,
+      cost: 2000,
       stock: 500,
       trackStock: false,
       categoryName: 'Đồ uống',
     ),
-    Product(
-      id: 'qt-sp-15',
-      sku: 'VIP-STD',
-      barcode: '8936100000015',
-      name: 'Phòng VIP tiêu chuẩn (tính giờ)',
-      unit: 'Giờ',
-      price: 150000,
-      cost: 0,
-      stock: 99,
-      trackStock: false,
-      categoryName: 'Phòng VIP',
-      isTimed: true,
-      roundingMinutes: 15,
-    ),
-    Product(
-      id: 'qt-sp-16',
-      sku: 'VIP-LARGE',
-      barcode: '8936100000016',
-      name: 'Phòng VIP tiệc lớn (tính giờ)',
-      unit: 'Giờ',
-      price: 250000,
-      cost: 0,
-      stock: 99,
-      trackStock: false,
-      categoryName: 'Phòng VIP',
-      isTimed: true,
-      roundingMinutes: 30,
-    ),
   ];
+
+  Future<void> _seedProductsInDb(Database db) async {
+    final batch = db.batch();
+    for (final item in quanThitSeedProducts) {
+      batch.insert(
+        'products',
+        {
+          'id': item.id,
+          'sku': item.sku,
+          'barcode': item.barcode,
+          'name': item.name,
+          'searchKey': searchKey(
+            '${item.name} ${item.sku ?? ''} ${item.barcode ?? ''} ${item.categoryName ?? ''}',
+          ),
+          'unit': item.unit,
+          'price': item.price,
+          'cost': item.cost,
+          'stock': item.stock,
+          'trackStock': item.trackStock ? 1 : 0,
+          'imageUrl': item.imageUrl,
+          'categoryId': item.categoryId,
+          'rawJson': jsonEncode(item.toJson()),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<void> _seedTablesInDb(Database db) async {
+    final now = DateTime.now();
+    final baChiBo = quanThitSeedProducts[0];
+    final namBo = quanThitSeedProducts[2];
+    final tiger = quanThitSeedProducts[12];
+
+    final tables = <DiningTable>[
+      for (int i = 1; i <= 15; i++)
+        if (i == 2)
+          DiningTable(
+            id: 'tbl-02',
+            name: 'Bàn 02',
+            area: outdoorAreaName,
+            status: 'OCCUPIED',
+            guestCount: 4,
+            isTimedRoom: false,
+            startedAt: now.subtract(const Duration(minutes: 25)),
+            items: [
+              TableOrderItem(
+                lineId: 'seed-l1',
+                product: baChiBo,
+                qty: 2,
+                modifiers: const [
+                  ItemModifier(name: 'Cay vừa'),
+                  ItemModifier(name: 'Thêm rau', extraPrice: 10000),
+                ],
+                sentToKitchen: true,
+              ),
+              TableOrderItem(
+                lineId: 'seed-l2',
+                product: namBo,
+                qty: 1,
+                sentToKitchen: true,
+              ),
+              TableOrderItem(
+                lineId: 'seed-l3',
+                product: tiger,
+                qty: 4,
+                modifiers: const [ItemModifier(name: 'Ít đá')],
+                sentToKitchen: true,
+              ),
+            ],
+            updatedAt: now,
+          )
+        else
+          DiningTable(
+            id: 'tbl-${i.toString().padLeft(2, '0')}',
+            name: 'Bàn ${i.toString().padLeft(2, '0')}',
+            area: outdoorAreaName,
+            status: 'EMPTY',
+            isTimedRoom: false,
+            updatedAt: now,
+          ),
+    ];
+
+    final batch = db.batch();
+    for (final t in tables) {
+      batch.insert(
+        'dining_tables',
+        t.toDbMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<void> _seedCashbookInDb(Database db) async {
+    final count = Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) FROM cashbook_entries'),
+        ) ??
+        0;
+    if (count > 0) return;
+
+    final now = DateTime.now();
+    final samples = <CashbookEntry>[
+      CashbookEntry(
+        id: 'cb-seed-01',
+        type: 'EXPENSE',
+        category: 'Mua thịt & nguyên liệu',
+        amount: 1850000,
+        method: 'CASH',
+        personId: 'local-owner',
+        personName: 'Bùi Văn Đạt (Chủ quán)',
+        note: 'Nhập 12kg ba chỉ bò Mỹ, nầm bò & sườn sụn sáng nay',
+        date: now.subtract(const Duration(hours: 4)),
+      ),
+      CashbookEntry(
+        id: 'cb-seed-02',
+        type: 'EXPENSE',
+        category: 'Mua than/gas/đá',
+        amount: 320000,
+        method: 'CASH',
+        personId: 'local-cashier-1',
+        personName: 'Lê Thu Ngân',
+        note: 'Mua 4 bao than hoa không khói & 3 túi đá viên',
+        date: now.subtract(const Duration(hours: 3)),
+      ),
+      CashbookEntry(
+        id: 'cb-seed-03',
+        type: 'EXPENSE',
+        category: 'Mua rau/gia vị',
+        amount: 245000,
+        method: 'TRANSFER',
+        personId: 'local-cashier-1',
+        personName: 'Lê Thu Ngân',
+        note: 'Rau sống, đậu bắp, nấm kim châm, bơ tỏi & sa tế',
+        date: now.subtract(const Duration(hours: 2)),
+      ),
+    ];
+
+    final batch = db.batch();
+    for (final entry in samples) {
+      batch.insert(
+        'cashbook_entries',
+        entry.toDbMap(),
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<void> _seedPayrollInDb(Database db) async {
+    final count = Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) FROM staff_payroll'),
+        ) ??
+        0;
+    if (count > 0) return;
+
+    final now = DateTime.now();
+    final monthStr =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    final users = await db.query('local_users');
+    final staffUsers = users
+        .where((u) => (u['role'] as String? ?? '').toUpperCase() != 'OWNER')
+        .toList();
+
+    final batch = db.batch();
+    for (final u in staffUsers) {
+      final uid = u['id'] as String? ?? '';
+      final name = u['name'] as String? ?? 'Nhân viên';
+      final phone = u['phone'] as String? ?? '';
+      final role = (u['role'] as String? ?? 'CASHIER').toUpperCase();
+      final baseRate = role == 'MANAGER' ? 350000 : 250000;
+      const double workUnits = 20.0;
+      const int bonus = 200000;
+      const int allowance = 300000;
+      const int advance = 500000;
+      final total = StaffPayroll.computeTotalSalary(
+        salaryType: 'THEO_CA',
+        baseRate: baseRate,
+        workUnits: workUnits,
+        bonus: bonus,
+        allowance: allowance,
+        advance: advance,
+      );
+      final record = StaffPayroll(
+        id: 'pay-$monthStr-$uid',
+        userId: uid,
+        staffName: name,
+        staffPhone: phone,
+        role: role,
+        month: monthStr,
+        salaryType: 'THEO_CA',
+        baseRate: baseRate,
+        workUnits: workUnits,
+        bonus: bonus,
+        allowance: allowance,
+        advance: advance,
+        penalty: 0,
+        totalSalary: total,
+        status: 'DRAFT',
+        note: 'Bảng lương mặc định tháng $monthStr',
+      );
+      batch.insert(
+        'staff_payroll',
+        record.toDbMap(),
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
 
   Future<void> seedTablesIfEmpty() async {
     final db = await database;
@@ -1044,113 +1405,14 @@ class LocalDb {
         ) ??
         0;
     if (tableCount > 0) return;
+    await _seedTablesInDb(db);
+  }
 
-    final now = DateTime.now();
-    final bbq = quanThitSeedProducts[0];
-    final bachi = quanThitSeedProducts[1];
-    final lauThai = quanThitSeedProducts[5];
-    final tiger = quanThitSeedProducts[9];
-    final coca = quanThitSeedProducts[11];
-
-    final tables = <DiningTable>[
-      // Tầng 1: 6 bàn
-      DiningTable(id: 'tbl-01', name: 'Bàn 01', area: 'Tầng 1'),
-      DiningTable(
-        id: 'tbl-02',
-        name: 'Bàn 02',
-        area: 'Tầng 1',
-        status: 'OCCUPIED',
-        guestCount: 4,
-        startedAt: now.subtract(const Duration(minutes: 28)),
-        items: [
-          TableOrderItem(
-            lineId: 'seed-l1',
-            product: bbq,
-            qty: 1,
-            modifiers: const [
-              ItemModifier(name: 'Cay vừa'),
-              ItemModifier(name: 'Thêm rau', extraPrice: 10000),
-            ],
-            sentToKitchen: true,
-          ),
-          TableOrderItem(
-            lineId: 'seed-l2',
-            product: bachi,
-            qty: 1,
-            sentToKitchen: true,
-          ),
-          TableOrderItem(
-            lineId: 'seed-l3',
-            product: tiger,
-            qty: 4,
-            modifiers: const [ItemModifier(name: 'Ít đá')],
-            sentToKitchen: true,
-          ),
-        ],
-      ),
-      DiningTable(id: 'tbl-03', name: 'Bàn 03', area: 'Tầng 1'),
-      DiningTable(id: 'tbl-04', name: 'Bàn 04', area: 'Tầng 1'),
-      DiningTable(id: 'tbl-05', name: 'Bàn 05', area: 'Tầng 1'),
-      DiningTable(id: 'tbl-06', name: 'Bàn 06', area: 'Tầng 1'),
-      // Tầng 2: 4 bàn
-      DiningTable(id: 'tbl-07', name: 'Bàn 07', area: 'Tầng 2'),
-      DiningTable(id: 'tbl-08', name: 'Bàn 08', area: 'Tầng 2'),
-      DiningTable(id: 'tbl-09', name: 'Bàn 09', area: 'Tầng 2'),
-      DiningTable(id: 'tbl-10', name: 'Bàn 10', area: 'Tầng 2'),
-      // Sân vườn: 3 bàn
-      DiningTable(id: 'tbl-11', name: 'Sân vườn 01', area: 'Sân vườn'),
-      DiningTable(id: 'tbl-12', name: 'Sân vườn 02', area: 'Sân vườn'),
-      DiningTable(id: 'tbl-13', name: 'Sân vườn 03', area: 'Sân vườn'),
-      // Phòng VIP (tính giờ): 3 phòng
-      DiningTable(
-        id: 'tbl-14',
-        name: 'VIP 01',
-        area: 'Phòng VIP',
-        status: 'OCCUPIED',
-        guestCount: 6,
-        isTimedRoom: true,
-        hourlyRate: 150000,
-        roundingMinutes: 15,
-        startedAt: now.subtract(const Duration(minutes: 42)),
-        items: [
-          TableOrderItem(
-            lineId: 'seed-v1',
-            product: lauThai,
-            qty: 1,
-            modifiers: const [
-              ItemModifier(name: 'Ít cay'),
-              ItemModifier(name: 'Thêm bún', extraPrice: 15000),
-            ],
-            note: 'Ít sa tế, nhiều rau muống',
-            sentToKitchen: true,
-          ),
-          TableOrderItem(
-            lineId: 'seed-v2',
-            product: coca,
-            qty: 4,
-            sentToKitchen: true,
-          ),
-        ],
-      ),
-      DiningTable(
-        id: 'tbl-15',
-        name: 'VIP 02',
-        area: 'Phòng VIP',
-        isTimedRoom: true,
-        hourlyRate: 150000,
-        roundingMinutes: 30,
-      ),
-      DiningTable(
-        id: 'tbl-16',
-        name: 'VIP 03 (Tiệc lớn)',
-        area: 'Phòng VIP',
-        isTimedRoom: true,
-        hourlyRate: 250000,
-        roundingMinutes: 60,
-      ),
-    ];
-
-    await upsertTables(tables);
+  Future<void> seedFinanceDemoIfEmpty() async {
+    final db = await database;
+    await _seedLocalUsersInDb(db);
+    await _seedCashbookInDb(db);
+    await _seedPayrollInDb(db);
   }
 
   Future<void> seedDemoDataIfEmpty() async {
@@ -1160,7 +1422,7 @@ class LocalDb {
         ) ??
         0;
     if (prodCount == 0) {
-      await upsertProducts(quanThitSeedProducts);
+      await _seedProductsInDb(db);
     }
 
     final custCount = Sqflite.firstIntValue(
@@ -1198,6 +1460,7 @@ class LocalDb {
 
     await seedTablesIfEmpty();
     await seedLocalUsersIfEmpty();
+    await seedFinanceDemoIfEmpty();
 
     final einvCount = Sqflite.firstIntValue(
           await db.rawQuery('SELECT COUNT(*) FROM einvoices'),

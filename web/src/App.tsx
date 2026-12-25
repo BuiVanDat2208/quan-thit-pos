@@ -9,6 +9,7 @@ import Dashboard from './pages/Dashboard';
 import Tables from './pages/Tables';
 import Pos from './pages/Pos';
 import Orders from './pages/Orders';
+import Finance from './pages/Finance';
 import EInvoice from './pages/EInvoice';
 import Products from './pages/Products';
 import Categories from './pages/Categories';
@@ -43,6 +44,7 @@ export default function App() {
           <Route path="/tables" element={<Tables />} />
           <Route path="/pos" element={<Pos />} />
           <Route path="/orders" element={<Orders />} />
+          <Route path="/finance" element={<Finance />} />
           <Route path="/einvoice" element={<EInvoice />} />
           <Route path="/products" element={<Products />} />
           <Route path="/categories" element={<Categories />} />

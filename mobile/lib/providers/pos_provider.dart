@@ -16,7 +16,7 @@ const List<String> quickPackagingTags = [
   'Kèm đũa thìa',
 ];
 
-// ---------------- Danh sách bàn POS ----------------
+// ---------------- Danh sách bàn POS (Ngoài sân + Mang về) ----------------
 const List<String> posTableOptions = [
   'Mang về',
   'Bàn 01',
@@ -29,12 +29,11 @@ const List<String> posTableOptions = [
   'Bàn 08',
   'Bàn 09',
   'Bàn 10',
-  'Sân vườn 01',
-  'Sân vườn 02',
-  'Sân vườn 03',
-  'VIP 01',
-  'VIP 02',
-  'VIP 03 (Tiệc lớn)',
+  'Bàn 11',
+  'Bàn 12',
+  'Bàn 13',
+  'Bàn 14',
+  'Bàn 15',
 ];
 
 // ---------------- Giỏ hàng POS (hỗ trợ Modifiers / Toppings & Món tính giờ) ----------------

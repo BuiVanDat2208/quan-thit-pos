@@ -296,7 +296,7 @@ export function alertTableEvent(opts: {
       : `Mở bàn mới • ${opts.tableName}`;
   const body =
     opts.kind === 'created'
-      ? `Khu vực: ${opts.area || 'Tầng 1'}${opts.seats ? ` • ${opts.seats} ghế` : ''}`
+      ? `Khu vực: ${opts.area || 'Ngoài sân'}${opts.seats ? ` • ${opts.seats} ghế` : ''}`
       : `${opts.actorName || 'Nhân viên'} vừa mở bàn${opts.orderCode ? ` • ĐH #${opts.orderCode}` : ''}`;
 
   pushPhoneAlert({

@@ -1,8 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:quan_thit/core/local_db.dart';
 import 'package:quan_thit/core/utils.dart';
 import 'package:quan_thit/core/vietqr_local.dart';
+import 'package:quan_thit/models/finance.dart';
 import 'package:quan_thit/models/order.dart';
 import 'package:quan_thit/models/product.dart';
+import 'package:quan_thit/models/table_model.dart';
 import 'package:quan_thit/models/user.dart';
 import 'package:quan_thit/providers/pos_provider.dart';
 
@@ -18,20 +21,35 @@ void main() {
     expect(numberToVietnameseWords(150000), 'một trăm năm mươi nghìn');
   });
 
-  test('Fast Vietnamese diacritic & initials search matches dishes instantly', () {
-    expect(removeVietnameseDiacritics('Ba chỉ nướng'), 'Ba chi nuong');
+  test('Fast Vietnamese diacritic & initials search matches grill dishes instantly', () {
+    expect(removeVietnameseDiacritics('Ba chỉ bò Mỹ nướng'), 'Ba chi bo My nuong');
     expect(
-      matchesFastSearch('bc', name: 'Ba chỉ nướng sốt Hàn'),
+      matchesFastSearch('bc', name: 'Ba chỉ bò Mỹ nướng'),
       isTrue,
     );
     expect(
-      matchesFastSearch('lau', name: 'Lẩu Thái Tomyum hải sản'),
+      matchesFastSearch('nam', name: 'Nầm bò nướng bơ tỏi'),
       isTrue,
     );
     expect(
-      matchesFastSearch('xyz', name: 'Ba chỉ nướng sốt Hàn'),
+      matchesFastSearch('xyz', name: 'Ba chỉ bò Mỹ nướng'),
       isFalse,
     );
+  });
+
+  test('Seed menu has 17 grill & drink items only (zero hotpot, zero VIP rooms)', () {
+    expect(tableAreas, equals(const ['Ngoài sân']));
+    final products = LocalDb.quanThitSeedProducts;
+    expect(products.length, 17);
+    for (final p in products) {
+      expect(p.isTimed, isFalse);
+      expect(
+        p.categoryName == 'Món nướng' || p.categoryName == 'Đồ uống',
+        isTrue,
+      );
+      expect(p.name.toLowerCase().contains('lẩu'), isFalse);
+      expect(p.name.toLowerCase().contains('vip'), isFalse);
+    }
   });
 
   test('Order model parses TAKEAWAY metadata accurately', () {
@@ -102,5 +120,62 @@ void main() {
     });
     expect(localLocked.isActive, false);
     expect(localLocked.isManagerOrOwner, true);
+  });
+
+  test('CashbookEntry and StaffPayroll compute and serialize accurately', () {
+    final now = DateTime(2026, 12, 25, 10, 30);
+    final entry = CashbookEntry(
+      id: 'cb-1',
+      type: 'EXPENSE',
+      category: 'Mua thịt & nguyên liệu',
+      amount: 1500000,
+      method: 'CASH',
+      personId: 'local-owner',
+      personName: 'Bùi Văn Đạt',
+      note: 'Ba chỉ bò Mỹ',
+      date: now,
+    );
+    final roundTrip = CashbookEntry.fromDbMap(entry.toDbMap());
+    expect(roundTrip.id, 'cb-1');
+    expect(roundTrip.isExpense, isTrue);
+    expect(roundTrip.amount, 1500000);
+    expect(roundTrip.personName, 'Bùi Văn Đạt');
+
+    final totalShift = StaffPayroll.computeTotalSalary(
+      salaryType: 'THEO_CA',
+      baseRate: 250000,
+      workUnits: 20,
+      bonus: 200000,
+      allowance: 300000,
+      advance: 500000,
+      penalty: 100000,
+    );
+    expect(totalShift, 4900000);
+
+    final totalFixed = StaffPayroll.computeTotalSalary(
+      salaryType: 'CO_DINH',
+      baseRate: 8000000,
+      workUnits: 26,
+      advance: 9000000,
+    );
+    expect(totalFixed, 0);
+
+    final payroll = StaffPayroll(
+      id: 'pay-2026-12-u1',
+      userId: 'u1',
+      staffName: 'Lê Thu Ngân',
+      staffPhone: '0903333444',
+      role: 'CASHIER',
+      month: '2026-12',
+      salaryType: 'THEO_CA',
+      baseRate: 250000,
+      workUnits: 10,
+      totalSalary: 2500000,
+    );
+    final updated = payroll.copyWith(workUnits: 11);
+    expect(updated.totalSalary, 2750000);
+    final parsed = StaffPayroll.fromDbMap(updated.toDbMap());
+    expect(parsed.workUnits, 11.0);
+    expect(parsed.totalSalary, 2750000);
   });
 }

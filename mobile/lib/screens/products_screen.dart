@@ -453,7 +453,7 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
               TextFormField(
                 controller: _categoryCtrl,
                 decoration: const InputDecoration(
-                  labelText: 'Nhóm thực đơn (VD: Món nướng, Lẩu, Đồ uống, Phòng VIP)',
+                  labelText: 'Nhóm thực đơn (VD: Món nướng, Đồ uống)',
                   border: OutlineInputBorder(),
                 ),
               ),

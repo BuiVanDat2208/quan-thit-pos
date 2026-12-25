@@ -49,6 +49,7 @@ const NAV: { to: string; icon: string; label: string; shortLabel: string; roles?
   { to: '/tables', icon: '🍽️', label: '🍽️ Sơ đồ bàn', shortLabel: 'Sơ đồ bàn' },
   { to: '/pos', icon: '🛒', label: '🛒 Bán hàng POS', shortLabel: 'Bán hàng' },
   { to: '/orders', icon: '🧾', label: '🧾 Đơn hàng', shortLabel: 'Đơn hàng' },
+  { to: '/finance', icon: '💰', label: '💰 Thu chi & Lương', shortLabel: 'Thu chi', roles: ['OWNER', 'MANAGER'] },
   { to: '/einvoice', icon: '📑', label: '📑 Hóa đơn điện tử', shortLabel: 'HĐĐT', roles: ['OWNER', 'MANAGER'] },
   { to: '/products', icon: '🥩', label: '🥩 Thực đơn / Món', shortLabel: 'Thực đơn', roles: ['OWNER', 'MANAGER'] },
   { to: '/categories', icon: '🗂️', label: '🗂️ Danh mục', shortLabel: 'Danh mục', roles: ['OWNER', 'MANAGER'] },
@@ -551,7 +552,7 @@ export default function Layout() {
   const mobilePrimaryPaths =
     user?.role === 'CASHIER'
       ? ['/dashboard', '/tables', '/pos', '/orders', '/shifts']
-      : ['/dashboard', '/tables', '/pos', '/orders', '/einvoice'];
+      : ['/dashboard', '/tables', '/pos', '/orders', '/finance'];
   const mobilePrimary = mobilePrimaryPaths
     .map((p) => items.find((i) => i.to === p))
     .filter((x): x is (typeof NAV)[number] => Boolean(x));

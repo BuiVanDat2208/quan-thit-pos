@@ -6,6 +6,9 @@ import '../models/models.dart';
 import 'app_providers.dart';
 import 'notification_provider.dart';
 
+const String outdoorAreaChip = '🌿 Ngoài sân';
+const String takeawayAreaChip = '🛍️ Mang về';
+
 class TablesState {
   final bool loading;
   final List<DiningTable> tables;
@@ -15,12 +18,16 @@ class TablesState {
   const TablesState({
     this.loading = false,
     this.tables = const [],
-    this.selectedArea = 'Tất cả',
+    this.selectedArea = outdoorAreaChip,
     this.tick = 0,
   });
 
   List<DiningTable> get filteredTables {
-    if (selectedArea == 'Tất cả') return tables;
+    if (selectedArea == outdoorAreaChip ||
+        selectedArea == outdoorAreaName ||
+        selectedArea == 'Tất cả') {
+      return tables;
+    }
     return tables.where((t) => t.area == selectedArea).toList();
   }
 
@@ -77,7 +84,7 @@ class TablesNotifier extends StateNotifier<TablesState> {
     state = state.copyWith(selectedArea: area);
   }
 
-  /// Cập nhật bộ đếm phút cho các phòng VIP tính giờ.
+  /// Cập nhật thời gian ngồi thực tế cho các bàn đang phục vụ.
   void refreshTick() {
     state = state.copyWith(tick: state.tick + 1);
   }
@@ -106,23 +113,22 @@ class TablesNotifier extends StateNotifier<TablesState> {
     }
   }
 
-  /// Tạo bàn / phòng mới (lưu SQLite + đồng bộ online + thông báo nổi hệ thống).
+  /// Tạo bàn Ngoài sân mới (lưu SQLite + đồng bộ online + thông báo nổi hệ thống).
   Future<DiningTable> createTable({
     required String name,
-    required String area,
-    bool isTimedRoom = false,
-    int hourlyRate = 0,
-    int roundingMinutes = 15,
+    String area = outdoorAreaName,
   }) async {
     final now = DateTime.now();
+    final effectiveArea =
+        area.trim().isEmpty ? outdoorAreaName : area.trim();
     final newTable = DiningTable(
       id: 'tbl-${now.millisecondsSinceEpoch}',
       name: name.trim(),
-      area: area.trim().isEmpty ? 'Tầng 1' : area.trim(),
+      area: effectiveArea,
       status: 'EMPTY',
-      isTimedRoom: isTimedRoom,
-      hourlyRate: isTimedRoom ? hourlyRate : 0,
-      roundingMinutes: roundingMinutes,
+      isTimedRoom: false,
+      hourlyRate: 0,
+      roundingMinutes: 15,
       updatedAt: now,
     );
 
@@ -136,9 +142,8 @@ class TablesNotifier extends StateNotifier<TablesState> {
           'id': newTable.id,
           'name': newTable.name,
           'area': newTable.area,
-          'isTimedRoom': newTable.isTimedRoom,
-          'hourlyRate': newTable.hourlyRate,
-          'roundingMinutes': newTable.roundingMinutes,
+          'isTimedRoom': false,
+          'hourlyRate': 0,
         });
       } catch (_) {}
     }

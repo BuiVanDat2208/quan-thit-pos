@@ -120,11 +120,11 @@ export default function Dashboard() {
       : 50;
 
   const quickActions = [
-    { icon: '🍽️', title: 'Sơ đồ bàn', desc: `${occupiedTables.length}/${tables.length} bàn đang dùng`, to: '/tables', color: 'from-brand-600 to-brand-500' },
+    { icon: '🌿', title: 'Sơ đồ Ngoài sân', desc: `${occupiedTables.length}/${tables.length} bàn đang dùng`, to: '/tables', color: 'from-brand-600 to-brand-500' },
     { icon: '🛍️', title: 'Đặt Mang về', desc: `${pendingTakeaways.length} đơn đang chờ lấy`, to: '/pos?mode=takeaway', color: 'from-amber-500 to-orange-600' },
-    { icon: '🛒', title: 'Bán nhanh POS', desc: 'Chọn món 1 chạm siêu tốc', to: '/pos', color: 'from-emerald-500 to-teal-600' },
+    { icon: '🛒', title: 'Bán nhanh POS', desc: 'Món nướng 1 chạm siêu tốc', to: '/pos', color: 'from-emerald-500 to-teal-600' },
     ...(isOwnerOrManager
-      ? [{ icon: '🧾', title: 'Hóa đơn điện tử', desc: 'Nghị định 70 — Máy tính tiền', to: '/einvoice', color: 'from-violet-500 to-purple-600' }]
+      ? [{ icon: '💰', title: 'Thu chi & Lương', desc: 'Chi mua đồ & tính lương NV', to: '/finance', color: 'from-amber-600 to-rose-600' }]
       : [{ icon: '📋', title: 'Đơn hàng', desc: 'Xem & in lại hóa đơn', to: '/orders', color: 'from-violet-500 to-purple-600' }]),
     { icon: '🐷', title: 'Loa báo tiền', desc: 'Loa Heo Vàng • MB Bank QR', to: '/settings#speaker', color: 'from-sky-500 to-blue-600' },
     ...(isOwnerOrManager
@@ -203,7 +203,7 @@ export default function Dashboard() {
         </div>
 
         <div className="card border-l-4 border-l-amber-500">
-          <div className="text-xs font-medium text-slate-500">Bàn / Phòng đang phục vụ</div>
+          <div className="text-xs font-medium text-slate-500">Bàn Ngoài sân đang phục vụ</div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="text-2xl font-extrabold text-amber-600">{occupiedTables.length}</span>
             <span className="text-sm font-medium text-slate-400">/ {tables.length} bàn</span>
@@ -301,14 +301,9 @@ export default function Dashboard() {
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="font-bold text-slate-900">{t.name}</span>
-                        <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 border">
-                          {t.area}
+                        <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-emerald-700 border border-emerald-200">
+                          🌿 {t.area || 'Ngoài sân'}
                         </span>
-                        {t.isTimedRoom && (
-                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                            ⏱️ Tính giờ
-                          </span>
-                        )}
                       </div>
                       <div className="mt-1 text-xs text-slate-500">
                         #{ord.code} • {itemCount} món • ⏱️ {formatElapsed(t.occupiedSince || ord.createdAt, nowMs)}

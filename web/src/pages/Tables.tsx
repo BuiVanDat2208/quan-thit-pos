@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
 import { fmt, money } from '../lib/format';
-import { getLocalDefaultBankAccountNo, LocalDiningTable, LocalOrder, roundTimedHours } from '../lib/localDb';
+import { getLocalDefaultBankAccountNo, LocalDiningTable, LocalOrder } from '../lib/localDb';
 import { alertPaymentReceived, alertTableEvent } from '../lib/notify';
 import { broadcastLocalEvent } from '../lib/realtimeBus';
 import { announcePayment } from '../lib/speech';
@@ -39,7 +39,6 @@ export default function Tables() {
   const [viewTab, setViewTab] = useState<'tables' | 'takeaway'>(
     searchParams.get('tab') === 'takeaway' ? 'takeaway' : 'tables',
   );
-  const [selectedArea, setSelectedArea] = useState('Tất cả');
   const [nowMs, setNowMs] = useState(Date.now());
   const [activeTableId, setActiveTableId] = useState<string | null>(searchParams.get('tableId'));
 
@@ -50,16 +49,11 @@ export default function Tables() {
   const [takeawayQrInfo, setTakeawayQrInfo] = useState<VietQrInfo | null>(null);
   const [takeawayPaying, setTakeawayPaying] = useState(false);
 
-  // Add Table / Area modal
+  // Add Outdoor Table modal
   const [addOpen, setAddOpen] = useState(false);
   const [newTable, setNewTable] = useState({
     name: '',
-    area: 'Tầng 1',
-    customArea: '',
     seats: 4,
-    isTimedRoom: false,
-    hourlyRate: 150000,
-    roundMinutes: 15,
   });
 
   // Sub-modals for occupied table actions
@@ -101,17 +95,6 @@ export default function Tables() {
   const tables = tablesData || [];
   const takeawayOrders = takeawayData || [];
 
-  const areas = useMemo(() => {
-    const base = ['Tầng 1', 'Tầng 2', 'Sân vườn', 'Phòng VIP'];
-    const dynamic = tables.map((t) => t.area);
-    return ['Tất cả', ...Array.from(new Set([...base, ...dynamic]))];
-  }, [tables]);
-
-  const filteredTables = useMemo(() => {
-    if (selectedArea === 'Tất cả') return tables;
-    return tables.filter((t) => t.area === selectedArea);
-  }, [tables, selectedArea]);
-
   const selectedTable = useMemo(
     () => tables.find((t) => t.id === activeTableId) || null,
     [tables, activeTableId],
@@ -147,40 +130,36 @@ export default function Tables() {
   // Mutations
   const createTableMut = useMutation({
     mutationFn: async () => {
-      const areaName = newTable.customArea.trim() || newTable.area;
       return (
         await api.post('/tables', {
           name: newTable.name.trim(),
-          area: areaName,
+          area: 'Ngoài sân',
           seats: Number(newTable.seats || 4),
-          isTimedRoom: newTable.isTimedRoom,
-          hourlyRate: newTable.isTimedRoom ? Number(newTable.hourlyRate || 150000) : undefined,
-          roundMinutes: newTable.isTimedRoom ? Number(newTable.roundMinutes || 15) : undefined,
+          isTimedRoom: false,
         })
       ).data;
     },
     onSuccess: (created: EnrichedTable) => {
       const createdName = created?.name || newTable.name.trim();
-      const createdArea = created?.area || newTable.customArea.trim() || newTable.area;
       const createdSeats = created?.seats || Number(newTable.seats || 4);
       alertTableEvent({
         kind: 'created',
         tableId: created?.id,
         tableName: createdName,
-        area: createdArea,
+        area: 'Ngoài sân',
         seats: createdSeats,
       });
       broadcastLocalEvent('table.created', {
         storeId: storeId || undefined,
         tableId: created?.id,
         tableName: createdName,
-        area: createdArea,
+        area: 'Ngoài sân',
         seats: createdSeats,
         at: new Date().toISOString(),
       });
-      toast.success(`Đã thêm ${createdName}`, { skipNotif: true });
+      toast.success(`Đã thêm ${createdName} (Ngoài sân)`, { skipNotif: true });
       setAddOpen(false);
-      setNewTable({ name: '', area: 'Tầng 1', customArea: '', seats: 4, isTimedRoom: false, hourlyRate: 150000, roundMinutes: 15 });
+      setNewTable({ name: '', seats: 4 });
       qc.invalidateQueries({ queryKey: ['tables'] });
     },
     onError: (e) => toast.error(errMsg(e)),
@@ -487,7 +466,7 @@ export default function Tables() {
 
   const handleAddTableSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!newTable.name.trim()) return toast.error('Vui lòng nhập tên bàn / phòng');
+    if (!newTable.name.trim()) return toast.error('Vui lòng nhập tên bàn ngoài sân');
     createTableMut.mutate();
   };
 
@@ -499,9 +478,9 @@ export default function Tables() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">🍽️ Sơ đồ Bàn &amp; Đơn Mang về</h1>
+          <h1 className="text-xl font-bold text-slate-900">🌿 Sơ đồ Bàn Ngoài sân &amp; Đơn Mang về</h1>
           <p className="text-xs text-slate-500">
-            Đang phục vụ: <b className="text-brand-600">{occupiedCount}</b> / {tables.length} bàn • Trống:{' '}
+            Đang phục vụ: <b className="text-brand-600">{occupiedCount}</b> / {tables.length} bàn ngoài sân • Trống:{' '}
             <b className="text-emerald-600">{Math.max(0, tables.length - occupiedCount)}</b> • Mang về chờ lấy:{' '}
             <b className="text-amber-600">{takeawayOrders.length}</b>
           </p>
@@ -514,13 +493,20 @@ export default function Tables() {
           >
             🛍️ + Đặt Mang về
           </button>
-          <button type="button" className="btn-primary" onClick={() => setAddOpen(true)}>
-            + Thêm bàn / khu vực
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => {
+              setNewTable({ name: `Bàn ${String(tables.length + 1).padStart(2, '0')}`, seats: 4 });
+              setAddOpen(true);
+            }}
+          >
+            + Thêm bàn ngoài sân
           </button>
         </div>
       </div>
 
-      {/* Primary View Switcher: Sơ đồ bàn vs Đơn Mang về (with live badge!) */}
+      {/* Clean 2-Tab View Switcher: 🌿 Ngoài sân vs 🛍️ Đơn Mang về */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
         <button
           type="button"
@@ -535,7 +521,7 @@ export default function Tables() {
               : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
           }`}
         >
-          <span>🍽️ Sơ đồ Bàn / Phòng</span>
+          <span>🌿 Ngoài sân</span>
           <span
             className={`rounded-full px-2 py-0.5 text-xs ${
               viewTab === 'tables' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
@@ -710,69 +696,25 @@ export default function Tables() {
         </div>
       ) : (
         <>
-          {/* Area Tabs */}
-          <div className="flex gap-1.5 overflow-x-auto pb-1">
-            {areas.map((area) => {
-              const countInArea = area === 'Tất cả' ? tables.length : tables.filter((t) => t.area === area).length;
-              const occInArea =
-                area === 'Tất cả'
-                  ? occupiedCount
-                  : tables.filter((t) => t.area === area && t.status === 'OCCUPIED').length;
-              const active = selectedArea === area;
-              return (
-                <button
-                  key={area}
-                  type="button"
-                  onClick={() => setSelectedArea(area)}
-                  className={`flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-                    active
-                      ? 'bg-brand-600 text-white shadow-sm'
-                      : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <span>{area}</span>
-                  <span
-                    className={`rounded-full px-1.5 py-0.2 text-[10px] ${
-                      active ? 'bg-white/25 text-white' : 'bg-slate-100 text-slate-600'
-                    }`}
-                  >
-                    {occInArea}/{countInArea}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
           {/* Legend */}
           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-3 w-3 rounded-full border border-emerald-400 bg-emerald-100" /> Bàn trống (Chạm để gọi món)
+              <span className="h-3 w-3 rounded-full border border-emerald-400 bg-emerald-100" /> Bàn trống (Chạm để gọi món nướng)
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-3 w-3 rounded-full bg-brand-600" /> Đang phục vụ (Chạm để quản lý bàn &amp; thanh toán)
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-3 w-3 rounded-full bg-amber-400" /> Phòng VIP tính giờ
+              <span className="h-3 w-3 rounded-full bg-brand-600" /> Đang phục vụ (Chạm để gọi thêm, gửi bếp &amp; thanh toán)
             </span>
           </div>
 
-          {/* Visual Table Grid */}
+          {/* Visual Outdoor Table Grid */}
           {isLoading ? (
-            <div className="card py-12 text-center text-sm text-slate-400">Đang tải sơ đồ bàn...</div>
+            <div className="card py-12 text-center text-sm text-slate-400">Đang tải sơ đồ bàn ngoài sân...</div>
           ) : (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-              {filteredTables.map((t) => {
+              {tables.map((t) => {
                 const occupied = t.status === 'OCCUPIED' && !!t.activeOrder;
                 const ord = t.activeOrder;
                 const itemCount = ord ? ord.items.reduce((s, i) => s + Number(i.qty || 1), 0) : 0;
-                const elapsedMins =
-                  occupied && (t.occupiedSince || ord?.createdAt)
-                    ? Math.max(1, Math.floor((nowMs - new Date(t.occupiedSince || ord!.createdAt).getTime()) / 60000))
-                    : 0;
-                const liveTimedEstimate =
-                  occupied && t.isTimedRoom && t.hourlyRate
-                    ? Math.round(roundTimedHours(elapsedMins, t.roundMinutes || 15) * t.hourlyRate)
-                    : 0;
 
                 return (
                   <button
@@ -796,7 +738,7 @@ export default function Tables() {
                         <div>
                           <div className="text-base font-extrabold text-slate-900">{t.name}</div>
                           <div className="text-[11px] text-slate-500">
-                            {t.area} • {t.seats} ghế
+                            🌿 Ngoài sân • {t.seats} ghế
                           </div>
                         </div>
                         <span
@@ -807,12 +749,6 @@ export default function Tables() {
                           {occupied ? 'Có khách' : 'Trống'}
                         </span>
                       </div>
-
-                      {t.isTimedRoom && (
-                        <div className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                          ⏱️ {money(t.hourlyRate || 150000)}/giờ
-                        </div>
-                      )}
                     </div>
 
                     {occupied && ord ? (
@@ -830,11 +766,6 @@ export default function Tables() {
                         <div className="pt-0.5 text-right text-base font-extrabold text-brand-600">
                           {money(ord.total)}
                         </div>
-                        {liveTimedEstimate > 0 && (
-                          <div className="text-right text-[10px] text-amber-700">
-                            Giờ phòng hiện tại ~ {money(liveTimedEstimate)}
-                          </div>
-                        )}
                       </div>
                     ) : (
                       <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-2 text-xs text-emerald-700">
@@ -864,11 +795,9 @@ export default function Tables() {
               <div className="space-y-0.5">
                 <div className="font-semibold text-slate-800">
                   ⏱️ Đã ngồi: <b className="text-brand-700">{formatElapsed(selectedTable.occupiedSince || order.createdAt, nowMs)}</b>
-                  {selectedTable.isTimedRoom && (
-                    <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800">
-                      Phòng tính giờ ({money(selectedTable.hourlyRate || 150000)}/h • làm tròn {selectedTable.roundMinutes || 15}p)
-                    </span>
-                  )}
+                  <span className="ml-2 rounded bg-emerald-100 px-1.5 py-0.5 text-xs text-emerald-800">
+                    🌿 Ngoài sân • {selectedTable.seats} ghế
+                  </span>
                 </div>
                 <div className="text-xs text-slate-500">
                   Nhân viên: {order.createdByName || order.user?.name || '—'} •{' '}
@@ -1368,41 +1297,19 @@ export default function Tables() {
           ))}
       </Modal>
 
-      {/* Add Table / Area Modal */}
-      <Modal open={addOpen} onClose={() => setAddOpen(false)} title="+ Thêm bàn / Phòng / Khu vực">
+      {/* Add Outdoor Table Modal */}
+      <Modal open={addOpen} onClose={() => setAddOpen(false)} title="+ Thêm bàn ngoài sân">
         <form onSubmit={handleAddTableSubmit} className="space-y-3">
           <div>
-            <label className="label">Tên bàn / phòng *</label>
+            <label className="label">Tên bàn ngoài sân *</label>
             <input
               className="input"
               required
-              placeholder="VD: Bàn 11, Phòng VIP 3..."
+              autoFocus
+              placeholder="VD: Bàn 16, Bàn 17..."
               value={newTable.name}
               onChange={(e) => setNewTable({ ...newTable, name: e.target.value })}
             />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="label">Chọn khu vực</label>
-              <select
-                className="input"
-                value={newTable.area}
-                onChange={(e) => setNewTable({ ...newTable, area: e.target.value })}
-              >
-                {areas.filter((a) => a !== 'Tất cả').map((a) => (
-                  <option key={a} value={a}>{a}</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="label">Hoặc tạo khu vực mới</label>
-              <input
-                className="input"
-                placeholder="VD: Sân thượng..."
-                value={newTable.customArea}
-                onChange={(e) => setNewTable({ ...newTable, customArea: e.target.value })}
-              />
-            </div>
           </div>
           <div>
             <label className="label">Số ghế ngồi</label>
@@ -1414,44 +1321,13 @@ export default function Tables() {
               onChange={(e) => setNewTable({ ...newTable, seats: Number(e.target.value) })}
             />
           </div>
-          <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-slate-700">
-            <input
-              type="checkbox"
-              className="h-4 w-4 accent-brand-500"
-              checked={newTable.isTimedRoom}
-              onChange={(e) => setNewTable({ ...newTable, isTimedRoom: e.target.checked })}
-            />
-            Đây là phòng VIP / dịch vụ tính theo giờ
-          </label>
-          {newTable.isTimedRoom && (
-            <div className="grid grid-cols-2 gap-3 rounded-lg bg-amber-50 p-3">
-              <div>
-                <label className="label">Giá mỗi giờ (VND)</label>
-                <input
-                  type="number"
-                  className="input"
-                  value={newTable.hourlyRate}
-                  onChange={(e) => setNewTable({ ...newTable, hourlyRate: Number(e.target.value) })}
-                />
-              </div>
-              <div>
-                <label className="label">Làm tròn (phút)</label>
-                <select
-                  className="input"
-                  value={newTable.roundMinutes}
-                  onChange={(e) => setNewTable({ ...newTable, roundMinutes: Number(e.target.value) })}
-                >
-                  <option value={15}>15 phút</option>
-                  <option value={30}>30 phút</option>
-                  <option value={60}>60 phút</option>
-                </select>
-              </div>
-            </div>
-          )}
+          <div className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+            🌿 Bàn mới sẽ được thêm trực tiếp vào khu vực <b>Ngoài sân</b>.
+          </div>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" className="btn-outline" onClick={() => setAddOpen(false)}>Huỷ</button>
             <button type="submit" className="btn-primary" disabled={createTableMut.isPending}>
-              Lưu bàn mới
+              Lưu bàn ngoài sân
             </button>
           </div>
         </form>
