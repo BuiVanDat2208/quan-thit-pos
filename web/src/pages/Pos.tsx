@@ -1141,7 +1141,7 @@ export default function Pos() {
           className="btn-primary fixed inset-x-3 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-30 min-h-12 shadow-lg lg:hidden">
           {submitting ? 'Đang lưu…' : `Gửi bếp · ${selectedTable.name} · ${cart.reduce((n, i) => n + i.qty, 0)} món`}
         </button>
-      )
+      )}
       {/* Left: Ultra-Fast Product Catalog */}
       <div className="flex min-h-0 flex-col lg:col-span-7 xl:col-span-8">
         {scanMode && (
