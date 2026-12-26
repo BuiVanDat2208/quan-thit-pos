@@ -1,3 +1,8 @@
+import { useState, useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Navigate } from 'react-router-dom';
+import { api, errMsg } from '../lib/api';
+import { useAuth } from '../store/auth';
 import CrudPage from '../components/CrudPage';
 import { dt, money } from '../lib/format';
 
@@ -27,10 +32,77 @@ function toLocalDatetime(iso?: string): string {
   return z.toISOString().slice(0, 16);
 }
 
+interface Offer {
+  day: string;
+  percent: number;
+  revision: string | null;
+  serverTime: number;
+  expiresAt: number;
+}
+
+export function useDailyOffer() {
+  const {storeId, standaloneMode} = useAuth();
+  const query = useQuery({
+    queryKey: ['daily-offer', storeId], enabled: !!storeId && !standaloneMode,
+    queryFn: async () => (await api.get<Offer>('/daily-offer')).data,
+    refetchOnWindowFocus: 'always', refetchInterval: 30000, retry: 1,
+  });
+  const {data, refetch} = query;
+  useEffect(() => {
+    if (!data || standaloneMode) return;
+    const timer = window.setTimeout(() => void refetch(), Math.max(1000, data.expiresAt - data.serverTime + 50));
+    return () => window.clearTimeout(timer);
+  }, [data, refetch, standaloneMode]);
+  return {...query, data: standaloneMode ? undefined : data};
+}
+
 export default function Promotions() {
+  const {user, standaloneMode} = useAuth();
+  const {data, refetch} = useDailyOffer();
+  const [percent,setPercent] = useState('');
+  const [password,setPassword] = useState('');
+  const [busy,setBusy] = useState(false);
+  const [message,setMessage] = useState('');
+  if (user?.role !== 'OWNER') return <Navigate to="/dashboard" replace />;
+  const save = async (value: number) => {
+    if (!data || busy || !password) return;
+    if (!window.confirm(value ? `Giảm ${value}% cho bill mới đến hết ngày ${data.day} (giờ Việt Nam)?` : 'Dừng giảm giá cho bill mới?')) return;
+    setBusy(true);
+    try {
+      await api.post('/daily-offer', {day:data.day, revision:data.revision, percent:value, password});
+      setMessage('Đã lưu. Các bill đã mở giữ nguyên mức giảm.');
+      setPercent('');
+    } catch (e) { setMessage(errMsg(e)); }
+    finally { setPassword(''); await refetch(); setBusy(false); }
+  };
+  return <div className="space-y-5">
+    <section className="card space-y-3 p-4">
+      <h1 className="text-lg font-bold">Khuyến mại hôm nay</h1>
+      {!data ? <p>{standaloneMode ? 'Cần kết nối máy chủ của quán.' : 'Đang kiểm tra chương trình với máy chủ…'}</p> : <>
+        <p className="rounded-xl bg-emerald-50 p-3 font-semibold text-emerald-900">
+          {data.day.split('-').reverse().join('/')} · {data.percent ? `Đang giảm ${data.percent}%` : 'Chưa áp dụng giảm tự động'}
+        </p>
+        <p className="text-sm text-slate-600">Áp dụng cho bill mới tại bàn và mang về đến 0 giờ Việt Nam. Không cộng thêm giảm giá khác trên bill. Bill đã lưu giữ nguyên tỷ lệ khi gọi thêm món.</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label>Mức giảm (%)<input className="input" value={percent} inputMode="numeric" placeholder="Từ 1 đến 99" onChange={e=>setPercent(e.target.value)} /></label>
+          <label>Mật khẩu chủ quán<input className="input" type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} /></label>
+        </div>
+        {/^[1-9][0-9]?$/.test(percent) && <p>Bill 100.000 đ còn <b>{money(100000 - Number(percent)*1000)}</b></p>}
+        <div className="flex flex-wrap gap-2">
+          <button className="btn-primary" disabled={busy || !password || !/^[1-9][0-9]?$/.test(percent)} onClick={()=>save(Number(percent))}>Áp dụng hôm nay</button>
+          {!!data.percent && <button className="btn-outline" disabled={busy || !password} onClick={()=>save(0)}>Dừng khuyến mại</button>}
+        </div>
+      </>}
+      <p role="status">{message}</p>
+    </section>
+    <ManualPromotions />
+  </div>;
+}
+
+function ManualPromotions() {
   return (
     <CrudPage<Promotion>
-      title="Khuyến mãi"
+      title="Khuyến mại chọn thủ công"
       endpoint="/promotions"
       queryKey="promotions"
       columns={[

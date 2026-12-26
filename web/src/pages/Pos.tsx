@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { useDailyOffer } from './Promotions';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
@@ -601,14 +602,19 @@ export default function Pos() {
   };
 
   const subtotal = cart.reduce((s, i) => s + itemLineTotal(i), 0);
-  const selectedPromo = (promotions || []).find((p) => p.id === promoId);
+  const daily = useDailyOffer();
+  const dailyPercent = (existingActiveOrder ? existingActiveOrder.dailyPercent : daily.data?.percent) || 0;
+  const dailyDiscount = Math.round(((existingActiveOrder?.subtotal || 0) + subtotal) * dailyPercent / 100);
+  const selectedPromo = dailyPercent ? undefined : (promotions || []).find((p) => p.id === promoId);
   const promoDiscount = calcPromoDiscount(selectedPromo, subtotal, cart);
   const discountBase = subtotal + (existingActiveOrder?.total || 0);
-  const manualDiscountAmount =
+  const manualDiscountAmount = dailyPercent ? 0 :
     discountType === 'PERCENT'
       ? Math.round((discountBase * Math.min(100, Math.max(0, Number(manualDiscount || 0)))) / 100)
       : Math.max(0, Math.round(Number(manualDiscount || 0)));
-  const totalDiscount = Math.min(discountBase, promoDiscount + manualDiscountAmount);
+  const totalDiscount = dailyPercent
+    ? dailyDiscount - (existingActiveOrder?.discount || 0)
+    : Math.min(discountBase, promoDiscount + manualDiscountAmount);
   const total = Math.max(0, subtotal - Math.min(subtotal, totalDiscount));
   const grandTotalWithExisting = Math.max(0, discountBase - totalDiscount);
 
@@ -782,8 +788,9 @@ export default function Pos() {
     storeId,
     orderType: orderMode,
     customerId: customerId || undefined,
-    promotionId: promoId || undefined,
-    discountType,
+    expectedDailyPercent: dailyPercent,
+    promotionId: selectedPromo?.id,
+    discountType: dailyPercent ? 'AMOUNT' : discountType,
     discountPercent: discountType === 'PERCENT' ? Math.min(100, Math.max(0, Number(manualDiscount || 0))) : undefined,
     discount: totalDiscount,
     tableId: orderMode === 'DINE_IN' ? selectedTable?.id || undefined : undefined,
@@ -978,7 +985,7 @@ export default function Pos() {
       return toast.error('Đơn mang về không còn trong danh sách chờ. Vui lòng tải lại.');
     }
     if (!navigator.onLine && !standaloneMode) {
-      if (existingActiveOrder || method === 'VIETQR') return toast.error('Cần kết nối máy chủ để thanh toán đơn này.');
+      if (dailyPercent || existingActiveOrder || method === 'VIETQR') return toast.error('Cần kết nối máy chủ để thanh toán đơn này.');
       await saveOffline(method, paidAmt);
       return;
     }
@@ -1039,7 +1046,7 @@ export default function Pos() {
 
       const settlement = {
         amount: payTargetTotal,
-        discountType: existingActiveOrder?.discount || promoDiscount ? 'AMOUNT' : discountType,
+        discountType: dailyPercent || existingActiveOrder?.discount || promoDiscount ? 'AMOUNT' : discountType,
         discountPercent: discountType === 'PERCENT' ? Math.min(100, Math.max(0, Number(manualDiscount || 0))) : undefined,
         discount: totalDiscount + Number(existingActiveOrder?.discount || 0),
       };
@@ -1175,6 +1182,9 @@ export default function Pos() {
       )}
       {/* Left: Ultra-Fast Product Catalog */}
       <div className="flex min-h-0 flex-col lg:col-span-7 xl:col-span-8">
+        {!!dailyPercent && <div className="mb-2 rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-900">
+          Khuyến mại {dailyPercent}% · Giảm {money(dailyDiscount)} · Còn {money(payTargetTotal)}
+        </div>}
         {history && <div className="lg:hidden">{history}</div>}
         {scanMode && (
           <div className="mb-2 flex items-center justify-between rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">
@@ -1645,6 +1655,7 @@ export default function Pos() {
               </option>
             ))}
           </select>
+          {dailyPercent ? <div className="rounded-xl bg-emerald-50 p-2 text-sm font-bold text-emerald-800">Giảm tự động {dailyPercent}%</div> :
           <select className="input py-1 text-xs" value={promoId} onChange={(e) => setPromoId(e.target.value)}>
             <option value="">-- Khuyến mãi --</option>
             {(promotions || []).map((p) => (
@@ -1652,7 +1663,7 @@ export default function Pos() {
                 {p.name}
               </option>
             ))}
-          </select>
+          </select>}
         </div>
 
         {/* Cart items with quick qty chips (+1, +2, +5, click qty to type) */}
@@ -1776,7 +1787,7 @@ export default function Pos() {
           {existingActiveOrder && (
             <div className="flex justify-between text-amber-700">
               <span>Đã gọi trước</span>
-              <span>{money(existingActiveOrder.total)}</span>
+              <span>{money(dailyPercent ? existingActiveOrder.subtotal : existingActiveOrder.total)}</span>
             </div>
           )}
           {promoDiscount > 0 && (
@@ -1785,6 +1796,7 @@ export default function Pos() {
               <span>-{money(promoDiscount)}</span>
             </div>
           )}
+          {dailyPercent ? <div className="flex justify-between text-emerald-700"><span>Khuyến mại {dailyPercent}% trên cả bill</span><b>−{money(dailyDiscount)}</b></div> :
           <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2">
             <div className="flex items-center justify-between gap-2 text-slate-700">
               <span className="shrink-0 text-xs font-semibold">Giảm giá</span>
@@ -1866,7 +1878,7 @@ export default function Pos() {
                 </span>
               )}
             </div>
-          </div>
+          </div>}
           <div className="flex justify-between pt-0.5 text-base font-extrabold text-slate-900 sm:text-lg">
             <span>TỔNG CỘNG</span>
             <span className="text-brand-600">{money(grandTotalWithExisting)}</span>

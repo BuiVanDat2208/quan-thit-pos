@@ -1376,6 +1376,7 @@ export default function Tables() {
               </div>
 
               {/* Giảm giá (% hoặc đ) trực tiếp khi thanh toán bàn */}
+              {order.dailyPercent ? <p className="rounded-xl bg-emerald-50 p-3 font-bold text-emerald-900">Khuyến mại {order.dailyPercent}% · −{money(order.discount)}</p> :
               <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-700">Giảm giá</span>
@@ -1460,7 +1461,7 @@ export default function Tables() {
                     <span className="text-xs font-bold text-emerald-700">−{money(tableDisc.discountAmt)}</span>
                   )}
                 </div>
-              </div>
+              </div>}
 
               <div className="flex items-center justify-between rounded-xl bg-brand-50 p-3 border border-brand-200">
                 <span className="text-sm font-medium text-slate-700">Khách cần thanh toán</span>
@@ -1570,6 +1571,7 @@ export default function Tables() {
               </div>
 
               {/* Giảm giá (% hoặc đ) trực tiếp khi thanh toán Mang về */}
+              {takeawayPayOrder.dailyPercent ? <p className="rounded-xl bg-emerald-50 p-3 font-bold text-emerald-900">Khuyến mại {takeawayPayOrder.dailyPercent}% · −{money(takeawayPayOrder.discount)}</p> :
               <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-700">Giảm giá</span>
@@ -1656,7 +1658,7 @@ export default function Tables() {
                     <span className="text-xs font-bold text-emerald-700">−{money(takeawayDisc.discountAmt)}</span>
                   )}
                 </div>
-              </div>
+              </div>}
 
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-200 bg-brand-50 p-3">
                 <span className="text-sm font-medium text-slate-700">Khách cần thanh toán</span>

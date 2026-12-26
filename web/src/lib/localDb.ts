@@ -202,6 +202,7 @@ interface LocalPayment {
 }
 
 export interface LocalOrder {
+  dailyPercent?: number;
   id: string;
   clientId?: string;
   code: string;
