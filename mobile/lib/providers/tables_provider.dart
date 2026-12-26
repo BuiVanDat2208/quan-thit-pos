@@ -138,6 +138,7 @@ class TablesNotifier extends StateNotifier<TablesState> {
           'status': updated.status,
           'guestCount': updated.guestCount,
           if (expectedDailyPercent != null) 'expectedDailyPercent': expectedDailyPercent,
+          if (expectedDailyPercent != null) 'expectedOrderId': updated.activeOrderId,
           'discount': updated.discount,
           'note': updated.note,
           'isTimedRoom': updated.isTimedRoom,

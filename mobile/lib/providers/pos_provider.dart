@@ -168,6 +168,7 @@ final dailyOfferProvider = FutureProvider<Map<String, dynamic>>((ref) async {
 class CartState {
   final int dailyPercent;
   final bool savedBill;
+  final String? savedTableOrderId;
   final List<CartItem> items;
   final Customer? customer;
   final String discountType; // AMOUNT | PERCENT
@@ -187,6 +188,7 @@ class CartState {
   const CartState({
     this.dailyPercent = 0,
     this.savedBill = false,
+    this.savedTableOrderId,
     this.items = const [],
     this.customer,
     this.discountType = 'AMOUNT',
@@ -258,6 +260,7 @@ class CartState {
       CartState(
         dailyPercent: dailyPercent ?? this.dailyPercent,
         savedBill: savedBill ?? this.savedBill,
+        savedTableOrderId: savedTableOrderId,
         items: items ?? this.items,
         customer: clearCustomer ? null : (customer ?? this.customer),
         discountType: discountType ?? this.discountType,
@@ -433,6 +436,7 @@ class PosCartNotifier extends StateNotifier<CartState> {
   void setNote(String n) => state = state.copyWith(note: n);
 
   void setOrderType(String type) {
+    if (state.savedBill) return;
     final normalized = type.toUpperCase() == 'TAKEAWAY' ? 'TAKEAWAY' : 'DINE_IN';
     if (normalized == 'TAKEAWAY') {
       state = state.copyWith(
@@ -540,6 +544,7 @@ class PosCartNotifier extends StateNotifier<CartState> {
   }
 
   void setTable(String name, {String? tableId}) {
+    if (state.savedBill) return;
     final isTa = searchKey(name).contains('mang ve');
     state = state.copyWith(
       tableName: name,
@@ -571,7 +576,7 @@ class PosCartNotifier extends StateNotifier<CartState> {
             isTimed: t.isTimed,
             timedMinutes: t.isTimed ? t.elapsedMinutesAt(now) : 60,
             roundingMinutes: t.roundingMinutes,
-            sentToKitchen: t.sentToKitchen,
+            sentToKitchen: table.activeOrderId != null || t.sentToKitchen,
             startedAt: t.startedAt,
           ),
         )
@@ -580,6 +585,7 @@ class PosCartNotifier extends StateNotifier<CartState> {
       items: cartItems,
       customer: table.customer,
       savedBill: table.isOccupied,
+      savedTableOrderId: table.activeOrderId,
       dailyPercent: table.isOccupied ? table.dailyPercent : _today,
       discount: table.discount,
       note: table.note,

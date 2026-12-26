@@ -1706,6 +1706,9 @@ api.patch('/tables/:id', (req, res) => {
   const storeId = table.storeId || getStoreId(req);
 
   const offer = dailyOffer(storeId);
+  if (body.expectedOrderId !== undefined && (table.activeOrderId ?? null) !== body.expectedOrderId) {
+    return res.status(409).json({message:'Bàn đã đổi đơn. Hãy tải lại bàn trước khi lưu.'});
+  }
   if (!table.activeOrderId && body.items?.length && !checkOffer(req,res,offer)) return;
   if (body.name !== undefined && String(body.name).trim()) {
     table.name = String(body.name).trim();
@@ -2200,8 +2203,8 @@ api.post('/tables/split', (req, res) => {
       createdAt: nowIso(),
     };
     stampOffer(toOrder, {percent:fromOrder.dailyPercent,revision:fromOrder.dailyOfferId,day:fromOrder.dailyDay});
-  recalculateOrderTotals(toOrder);
-  db.orders.unshift(toOrder);
+    recalculateOrderTotals(toOrder);
+    db.orders.unshift(toOrder);
     toTable.status = 'OCCUPIED';
     toTable.activeOrderId = toOrder.id;
     toTable.openedAt = nowIso();
@@ -2338,6 +2341,9 @@ api.post('/orders', (req, res) => {
   const linkedTable = req.body.tableId ? db.tables.find((t) => t.id === req.body.tableId) : null;
 
   const rawOrderType = String(req.body.orderType || '').toUpperCase();
+  if (req.body.tableId && rawOrderType !== 'TAKEAWAY' && (!linkedTable || linkedTable.activeOrderId || linkedTable.storeId !== storeId)) {
+    return res.status(409).json({message:'Bàn không còn trống. Tải lại bàn trước khi gọi món.'});
+  }
   const orderType =
     rawOrderType === 'TAKEAWAY' || rawOrderType === 'DINE_IN'
       ? rawOrderType
@@ -3993,8 +3999,9 @@ api.post('/tables/:id/split', (req, res) => {
 api.post('/orders/:id/items', (req, res) => {
   const order = db.orders.find((o) => o.id === req.params.id);
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
-  if (isTakeawayOrder(order) && !isOpenTakeaway(order)) {
-    return res.status(409).json({ message: 'Đơn mang về đã đóng. Vui lòng tải lại danh sách.' });
+  if (!isOpenTakeaway(order) ||
+      (order.tableId && !db.tables.some(t => t.id === order.tableId && t.activeOrderId === order.id))) {
+    return res.status(409).json({ message: 'Đơn đã đóng hoặc chuyển bàn. Vui lòng tải lại danh sách.' });
   }
   const actorUser = getActorUser(req);
   const rawItems = Array.isArray(req.body?.items)

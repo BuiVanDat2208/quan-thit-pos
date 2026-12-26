@@ -193,6 +193,12 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   const table=await call('/tables',{name:'A'},201);
   const dine=await call('/orders',{...create,orderType:'DINE_IN',tableId:table.id},201);
   assert.equal(dine.total,240300);
+  await call('/orders',{...create,orderType:'DINE_IN',tableId:table.id},409);
+  const off=await call(url,{...active,percent:0,password},200,owner);
+  assert.equal(off.percent,0);
+  assert.equal((await call('/orders',{items,expectedDailyPercent:0},201)).total,267000);
+  await call(url,{...off,percent:10,password},200,owner);
+  assert.equal((await call('/orders/'+dine.id)).total,240300);
   const path='/orders/'+bill.id;
   await call(path+'/pay',{method:'CASH',amount:200000,discount:67000},409);
   await call(path+'/vietqr',{amount:267000},409);
@@ -208,5 +214,6 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   assert.equal(paid.status,'PAID');
   assert.equal(paid.discount,27701);
   assert.equal((await call('/orders/'+dine.id+'/pay',{method:'CARD',amount:240300})).status,'PAID');
+  await call('/orders/'+dine.id+'/items',{items},409);
   t.diagnostic('Daily offer: permissions, stale prices, rounding, midnight, reopened tickets and store isolation passed');
 });

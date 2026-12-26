@@ -25,6 +25,9 @@ Future<void> _commitTable(BuildContext context, DiningTable table,
   final container = ProviderScope.containerOf(context, listen: false);
   final cart = container.read(posCartProvider);
   if (cart.items.isEmpty || cart.isTakeaway) return;
+  if (cart.savedTableOrderId != table.activeOrderId) {
+    throw StateError('Bàn đã đổi khách. Hãy mở lại bàn.');
+  }
   final items = cart.items.map((e) => e.toTableOrderItem()).toList();
   final kitchen = items.where((item) => !item.sentToKitchen).toList();
   final settings = container.read(settingsProvider);
@@ -778,7 +781,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                     ),
                   ],
                   selected: {cart.orderType},
-                  onSelectionChanged: (sel) {
+                  onSelectionChanged: cart.savedBill ? null : (sel) {
                     ref.read(posCartProvider.notifier).setOrderType(sel.first);
                     if (sel.first == 'TAKEAWAY') {
                       setState(() => _takeawayBarExpanded = true);
@@ -1686,7 +1689,11 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
     }
     if (activeTableId != null) {
       try {
-        await ref.read(tablesProvider.notifier).clearTable(activeTableId);
+        if (ref.read(settingsProvider).standaloneMode || paidOrder.isOfflinePending) {
+          await ref.read(tablesProvider.notifier).clearTable(activeTableId);
+        } else {
+          await ref.read(tablesProvider.notifier).load();
+        }
       } catch (_) {}
     }
     if (activeTakeawayOrderId != null) {
@@ -1897,6 +1904,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       if (cart.isTakeaway && cart.packagingNote.trim().isNotEmpty)
         'packagingNote': cart.packagingNote.trim(),
       'tableName': cart.effectiveTableName,
+      if (!cart.isTakeaway && cart.activeTableId != null) 'tableId': cart.activeTableId,
       'expectedDailyPercent': cart.dailyPercent,
       'discountType': cart.discountType,
       if (cart.isPercentDiscount) 'discountPercent': cart.discountValue,
@@ -1926,7 +1934,26 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       final existingId = cart.isTakeaway ? cart.activeTakeawayOrderId : null;
       final reuse = existingId != null && !existingId.startsWith('ta-');
       Order order;
-      if (reuse && cart.items.any((e) => !e.sentToKitchen)) {
+      final tableId = cart.activeTableId;
+      if (!cart.isTakeaway && tableId != null && cart.savedBill) {
+        final id = cart.savedTableOrderId;
+        if (id == null || ref.read(tablesProvider).findById(tableId)?.activeOrderId != id) {
+          throw StateError('Bàn đã đổi khách. Hãy mở lại bàn.');
+        }
+        final added = cart.items.where((item) => !item.sentToKitchen).toList();
+        final result = added.isEmpty
+            ? await api.get('/orders/$id')
+            : await api.post('/orders/$id/items', {
+                'items': added.map((item) => item.toOrderItem().toJson()).toList(),
+                'sendToKitchen': true,
+              });
+        order = Order.fromJson(asMap(result.data));
+        if (added.isNotEmpty) {
+          await ref.read(tablesProvider.notifier).load();
+          final current = ref.read(tablesProvider).findById(tableId);
+          if (current?.activeOrderId == id) ref.read(posCartProvider.notifier).loadFromTable(current!);
+        }
+      } else if (reuse && cart.items.any((e) => !e.sentToKitchen)) {
         order = await ref.read(takeawayOrdersProvider.notifier)
             .saveTakeawayOrder(cart: cart, orderNote: _orderNoteCtrl.text.trim());
         ref.read(posCartProvider.notifier).loadFromTakeawayOrder(order);
@@ -1935,6 +1962,15 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
             ? await api.get('/orders/$existingId')
             : await api.post('/orders', orderPayload);
         order = Order.fromJson(asMap(orderRes.data));
+      }
+      if (!cart.isTakeaway && tableId != null && !cart.savedBill) {
+        await ref.read(tablesProvider.notifier).load();
+        final current = ref.read(tablesProvider).findById(tableId);
+        if (current?.activeOrderId == order.id) ref.read(posCartProvider.notifier).loadFromTable(current!);
+      }
+      if (!cart.isTakeaway && (order.status == 'PAID' || order.subtotal != cart.subtotal ||
+          order.dailyPercent != cart.dailyPercent || order.paid != 0)) {
+        throw StateError('Bill đã thay đổi. Kiểm tra lại trước khi thanh toán.');
       }
       if (cart.isTakeaway) {
         if (order.id.isEmpty || order.status == 'PAID' ||
@@ -1959,7 +1995,9 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       if (_method == 'VIETQR') {
         VietQrResult qr;
         try {
-          final qrRes = await api.post('/orders/${order.id}/vietqr', {'amount': _amountDue(cart)});
+          final qrRes = await api.post('/orders/${order.id}/vietqr', {
+            'amount': _amountDue(cart), 'settle': true, 'discount': cart.effectiveDiscount, 'discountType': 'AMOUNT',
+          });
           qr = VietQrResult.fromJson(asMap(qrRes.data));
           if (qr.qrString.isEmpty) {
             qr = buildLocalVietQr(
@@ -1972,7 +2010,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
             );
           }
         } catch (_) {
-          if (cart.isTakeaway) rethrow;
+          if (cart.isTakeaway || tableId != null || cart.dailyPercent > 0) rethrow;
           qr = buildLocalVietQr(
             orderCode: order.code,
             amount: _amountDue(cart),
@@ -2011,6 +2049,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       }
 
       final result = await api.post('/orders/${order.id}/pay', {
+        'settle': true, 'discount': cart.effectiveDiscount, 'discountType': 'AMOUNT',
         'method': _method,
         'amount': _method == 'DEBT' ? _amountDue(cart) : payAmount,
       });
@@ -2082,7 +2121,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
         }
       }
     } catch (e) {
-      if (!cart.isTakeaway && cart.dailyPercent == 0 && isNetworkError(e)) {
+      if (!cart.isTakeaway && cart.activeTableId == null && cart.dailyPercent == 0 && isNetworkError(e)) {
         await _checkoutOfflineOrStandalone(
           cart: cart,
           clientId: clientId,
