@@ -11,6 +11,10 @@ function validate(data) {
   for (const key of ['orders','users','products','stores','tables','categories']) {
     assert(Array.isArray(data?.[key]), 'Bản lưu thiếu ' + key);
   }
+  for (const key of ['areas','bankAccounts','inventory','purchaseOrders','suppliers','customers',
+      'promotions','shifts','debts','cashbook','payrolls','einvoices','kitchenTickets','notifications']) {
+    if (Object.hasOwn(data, key)) assert(Array.isArray(data[key]), 'Bản lưu lỗi tại ' + key);
+  }
   assert(data.users.some(u => u.role === 'OWNER' && u.active !== false), 'Thiếu tài khoản chủ quán');
   assert(data.stores.length > 0, 'Thiếu cửa hàng');
 }
@@ -45,6 +49,16 @@ function storage(pool, serialize) {
     const {rows:[row]} = await pool.query("SELECT payload,revision FROM quanthit_state WHERE id='main'");
     assert(row, 'Chưa chuyển dữ liệu cũ sang PostgreSQL. Dừng khởi động.');
     validate(row.payload);
+    // Keep a validated pre-release copy, once per Render commit. Never restore
+    // automatically: the previous instance can still be completing a sale.
+    const release = process.env.RENDER_GIT_COMMIT;
+    if (release) {
+      await pool.query(`INSERT INTO quanthit_state(id,payload,revision)
+        SELECT $1,payload,revision FROM quanthit_state WHERE id='main' AND revision=$2
+        ON CONFLICT (id) DO NOTHING`, ['before:' + release, row.revision]);
+      const check = await pool.query("SELECT revision FROM quanthit_state WHERE id='main'");
+      assert.equal(check.rows[0]?.revision, row.revision, 'Dữ liệu thay đổi trong lúc nâng cấp');
+    }
     revision = row.revision;
     lastSaved = JSON.stringify(comparable(row.payload));
     return row.payload;

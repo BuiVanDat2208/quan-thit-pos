@@ -14,3 +14,11 @@ Dùng một tiến trình máy chủ với một PostgreSQL riêng, duy trì cù
 ## Vận hành
 
 Dữ liệu nằm trong quanthit_state, khóa main. Khi xảy ra xung đột phiên bản hoặc lỗi ghi, API trả 503. Kiểm tra đơn trước khi thử lại. Xác nhận đúng PostgreSQL và khởi động lại tiến trình lỗi. Tránh triển khai khi đang ghi đơn. Không chạy nhiều bản máy chủ đồng thời. Theo dõi hạn mức và sao lưu riêng. Các kiểm thử tự động dùng PostgreSQL mô phỏng.
+
+## Bản sao trước khi cập nhật
+
+Khi Render cung cấp `RENDER_GIT_COMMIT`, máy chủ giữ một bản sao PostgreSQL cho mỗi phiên bản tại `quanthit_state`, khóa `before:<commit>`. Khởi động lại cùng phiên bản không ghi đè bản sao đó. Theo dõi dung lượng vì mỗi bản sao chứa toàn bộ dữ liệu. Giới hạn quyền truy cập như với dữ liệu chính. Sao lưu độc lập ngoài cơ sở dữ liệu vẫn cần thiết. Không dùng bản sao cũ để ghi đè đơn mới.
+
+Máy chủ nội bộ dùng tệp JSON giữ bản hợp lệ lúc khởi động ở `DATA_FILE.before-upgrade`. Đặt `POS_REQUIRE_EXISTING_DATA=1` sau khi khởi tạo lần đầu để chặn khởi động khi thiếu tệp. Nếu tệp hỏng, giữ cả hai tệp, đối chiếu bản sao và lịch sử giao dịch trước khi phục hồi.
+
+Khi cập nhật iPhone, giữ nguyên định danh ứng dụng và cài đè. Không gỡ ứng dụng trước. Với web ngoại tuyến, giữ nguyên tên miền và hồ sơ trình duyệt. Không xóa dữ liệu trang. Sao lưu từ tài khoản chủ quán trước khi cập nhật.
