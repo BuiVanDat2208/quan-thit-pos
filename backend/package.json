@@ -12,6 +12,7 @@
     "prisma:migrate": "prisma migrate deploy",
     "prisma:push": "prisma db push",
     "prisma:seed": "ts-node prisma/seed.ts",
+    "pretest": "node --test takeaway.test.cjs",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage"
