@@ -31,7 +31,8 @@ Future<void> _commitTable(BuildContext context, DiningTable table,
   final printer = container.read(printerServiceProvider);
   final tables = container.read(tablesProvider.notifier);
   final updated = await tables.saveTableOrder(
-    tableId: table.id, items: items, discount: cart.discount,
+    tableId: table.id, items: items, discount: cart.effectiveDiscount,
+    expectedDailyPercent: cart.dailyPercent,
     note: note, customer: cart.customer, guestCount: cart.guestCount,
     sendToKitchen: true,
   );
@@ -1074,6 +1075,14 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             ),
           ),
 
+        if (cart.dailyPercent > 0)
+          Container(
+            width: double.infinity, margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: Colors.green.shade50, borderRadius: BorderRadius.circular(12)),
+            child: Text('Giảm tự động ${cart.dailyPercent}% · −${fmtMoney(cart.effectiveDiscount)}',
+              style: TextStyle(color: Colors.green.shade900, fontWeight: FontWeight.w700)),
+          ),
         if (previous.isNotEmpty)
           Container(
             margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
@@ -1888,6 +1897,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       if (cart.isTakeaway && cart.packagingNote.trim().isNotEmpty)
         'packagingNote': cart.packagingNote.trim(),
       'tableName': cart.effectiveTableName,
+      'expectedDailyPercent': cart.dailyPercent,
       'discountType': cart.discountType,
       if (cart.isPercentDiscount) 'discountPercent': cart.discountValue,
       'discount': cart.effectiveDiscount,
@@ -2072,7 +2082,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
         }
       }
     } catch (e) {
-      if (!cart.isTakeaway && isNetworkError(e)) {
+      if (!cart.isTakeaway && cart.dailyPercent == 0 && isNetworkError(e)) {
         await _checkoutOfflineOrStandalone(
           cart: cart,
           clientId: clientId,
@@ -2343,7 +2353,10 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                // Giảm giá đơn: hỗ trợ cả % và tiền mặt (đ) + không để số 0 đứng trước
+                if (cart.dailyPercent > 0)
+                  Text('Khuyến mại ${cart.dailyPercent}% · −${fmtMoney(cart.effectiveDiscount)}',
+                    style: TextStyle(color: Colors.green.shade800, fontWeight: FontWeight.bold))
+                else
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(

@@ -14,11 +14,9 @@ import '../providers/pos_provider.dart';
 import '../providers/tables_provider.dart';
 import '../widgets/notification_sheet.dart';
 import '../widgets/update_dialog.dart';
-import 'customers_debts_screen.dart';
 import 'dashboard_screen.dart';
 import 'einvoice_screen.dart';
 import 'finance_payroll_screen.dart';
-import 'inventory_screen.dart';
 import 'orders_screen.dart';
 import 'pos_screen.dart';
 import 'products_screen.dart';
@@ -95,6 +93,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
         });
       }
       if (connected) {
+        ref.invalidate(dailyOfferProvider);
         _reloadAllSyncedProviders();
         _scheduleCloudMirrorSync(const Duration(seconds: 2));
       }
@@ -897,11 +896,11 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
                   ),
                 ),
               ),
-            if (isManagerOrOwner)
+            if (user?.role == 'OWNER')
               ListTile(
-                leading: const Icon(Icons.warehouse_outlined),
-                title: const Text('Tồn kho & Kiểm kho'),
-                onTap: () => _openExtraScreen(const InventoryScreen()),
+                leading: const Icon(Icons.local_offer_outlined),
+                title: const Text('Khuyến mại hôm nay'),
+                onTap: () => _openExtraScreen(const DailyOfferScreen()),
               ),
             if (isManagerOrOwner)
               ListTile(
@@ -916,12 +915,6 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
                 title: const Text('Nhân viên'),
                 subtitle: const Text('Tạo & quản lý tài khoản bằng SĐT'),
                 onTap: () => _openExtraScreen(const StaffScreen()),
-              ),
-            if (isManagerOrOwner)
-              ListTile(
-                leading: const Icon(Icons.people_outline),
-                title: const Text('Khách hàng & Công nợ'),
-                onTap: () => _openExtraScreen(const CustomersDebtsScreen()),
               ),
             if (isManagerOrOwner)
               ListTile(
@@ -1138,14 +1131,16 @@ class _MoreMenuTab extends ConsumerWidget {
                   onTap: () => _push(context, const FinancePayrollScreen()),
                 ),
                 const Divider(height: 1),
-                ListTile(
-                  leading: Icon(Icons.warehouse_outlined, color: Colors.orange.shade800),
-                  title: const Text('Tồn kho & Kiểm kho'),
-                  subtitle: const Text('Nhập kho, xuất kho, điều chỉnh tồn'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _push(context, const InventoryScreen()),
-                ),
-                const Divider(height: 1),
+                if (user?.role == 'OWNER') ...[
+                  ListTile(
+                    leading: Icon(Icons.local_offer_outlined, color: cs.primary),
+                    title: const Text('Khuyến mại hôm nay'),
+                    subtitle: const Text('Tự động giảm cho bill mới đến hết ngày'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _push(context, const DailyOfferScreen()),
+                  ),
+                  const Divider(height: 1),
+                ],
                 ListTile(
                   leading: Icon(Icons.manage_accounts_outlined, color: Colors.deepOrange.shade700),
                   title: const Text('Quản lý nhân viên (SĐT)'),
@@ -1156,14 +1151,6 @@ class _MoreMenuTab extends ConsumerWidget {
                 const Divider(height: 1),
               ],
               if (isManagerOrOwner) ...[
-                ListTile(
-                  leading: Icon(Icons.people_outline, color: Colors.blue.shade700),
-                  title: const Text('Khách hàng & Công nợ'),
-                  subtitle: const Text('Tích điểm thành viên & thu/trả công nợ'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _push(context, const CustomersDebtsScreen()),
-                ),
-                const Divider(height: 1),
                 ListTile(
                   leading: Icon(Icons.schedule_outlined, color: Colors.teal.shade700),
                   title: const Text('Ca làm việc (Mở / Đóng ca)'),
@@ -1225,6 +1212,94 @@ class _MoreMenuTab extends ConsumerWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+
+class DailyOfferScreen extends ConsumerStatefulWidget {
+  const DailyOfferScreen({super.key});
+  @override
+  ConsumerState<DailyOfferScreen> createState() => _DailyOfferScreenState();
+}
+
+class _DailyOfferScreenState extends ConsumerState<DailyOfferScreen> {
+  final password = TextEditingController();
+  String input = '';
+  String message = '';
+  bool busy = false;
+
+  @override
+  void dispose() {
+    password.dispose();
+    super.dispose();
+  }
+
+  Future<void> save(Map<String, dynamic> offer, int rate) async {
+    if (busy || password.text.isEmpty) return;
+    final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      scrollable: true,
+      title: const Text('Xác nhận khuyến mại'),
+      content: Text(rate == 0 ? 'Dừng giảm cho các bill mới?' :
+        'Giảm $rate% cho bill mới đến hết ngày ${offer["day"]} theo giờ Việt Nam?'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Xác nhận')),
+      ],
+    ));
+    if (!mounted || confirmed != true) return;
+    setState(() => busy = true);
+    try {
+      await ref.read(apiClientProvider).post('/daily-offer', {
+        'day': offer['day'], 'revision': offer['revision'], 'percent': rate,
+        'password': password.text,
+      });
+      message = 'Đã lưu. Bill đã mở giữ nguyên mức giảm.';
+    } catch (e) {
+      message = apiErrorMessage(e);
+    } finally {
+      if (mounted) {
+        password.clear();
+        ref.invalidate(dailyOfferProvider);
+        setState(() => busy = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final data = ref.watch(dailyOfferProvider).valueOrNull;
+    final rate = int.tryParse(input) ?? 0;
+    final valid = rate >= 1 && rate <= 99;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Khuyến mại hôm nay')),
+      body: SafeArea(child: SingleChildScrollView(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (data == null || data.isEmpty) const Text('Cần kết nối máy chủ của quán.')
+        else ...[
+          Card(child: Padding(padding: const EdgeInsets.all(16), child: Text(
+            '${data["day"]} · ${asInt(data["percent"]) == 0 ? "Chưa áp dụng" : "Đang giảm ${data["percent"]}%"}',
+            style: Theme.of(context).textTheme.titleMedium,
+          ))),
+          const SizedBox(height: 12),
+          const Text('Áp dụng cho bill mới tại bàn và mang về đến 0 giờ Việt Nam. Không cộng dồn. Bill đã lưu giữ nguyên tỷ lệ khi thêm món.'),
+          const SizedBox(height: 16),
+          TextField(keyboardType: TextInputType.number, maxLength: 2,
+            decoration: const InputDecoration(labelText: 'Mức giảm từ 1 đến 99', suffixText: '%', border: OutlineInputBorder()),
+            onChanged: (v) => setState(() => input = v)),
+          if (valid) Text('Bill 100.000 đ còn ${fmtMoney(100000 - 1000 * rate)}'),
+          const SizedBox(height: 12),
+          TextField(controller: password, obscureText: true, enableSuggestions: false, autocorrect: false,
+            onChanged: (_) => setState(() {}),
+            decoration: const InputDecoration(labelText: 'Mật khẩu chủ quán', border: OutlineInputBorder())),
+          const SizedBox(height: 16),
+          FilledButton(onPressed: !busy && valid && password.text.isNotEmpty ? () => save(data, rate) : null,
+            child: const Text('Áp dụng hôm nay')),
+          if (asInt(data['percent']) > 0)
+            OutlinedButton(onPressed: !busy && password.text.isNotEmpty ? () => save(data, 0) : null,
+              child: const Text('Dừng khuyến mại')),
+        ],
+        if (message.isNotEmpty) Text(message),
+      ]))),
     );
   }
 }

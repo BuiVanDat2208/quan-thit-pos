@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../core/settings.dart';
@@ -142,7 +143,31 @@ class CartItem {
       );
 }
 
+// The server owns the clock. Reconnect and store changes refresh this preview.
+final dailyOfferProvider = FutureProvider<Map<String, dynamic>>((ref) async {
+  final store = ref.watch(selectedStoreIdProvider);
+  if (ref.watch(settingsProvider.select((s) => s.standaloneMode)) || store == null) return {};
+  final api = ref.watch(apiClientProvider);
+  final subscription = ref.watch(socketServiceProvider).dataChangedStream.listen((event) {
+    if (event['resource'] == 'promotions') ref.invalidateSelf();
+  });
+  Timer? timer;
+  var disposed = false;
+  ref.onDispose(() { disposed = true; timer?.cancel(); subscription.cancel(); });
+  var delay = 30000;
+  try {
+    final data = asMap((await api.get('/daily-offer')).data);
+    if (data['storeId'] != store) throw StateError('Kiểm tra lại cửa hàng.');
+    delay = (asInt(data['expiresAt']) - asInt(data['serverTime']) + 50).clamp(500,30000).toInt();
+    return data;
+  } finally {
+    if (!disposed) timer = Timer(Duration(milliseconds: delay), () => ref.invalidateSelf());
+  }
+});
+
 class CartState {
+  final int dailyPercent;
+  final bool savedBill;
   final List<CartItem> items;
   final Customer? customer;
   final String discountType; // AMOUNT | PERCENT
@@ -160,6 +185,8 @@ class CartState {
   final String? activeTakeawayOrderId;
 
   const CartState({
+    this.dailyPercent = 0,
+    this.savedBill = false,
     this.items = const [],
     this.customer,
     this.discountType = 'AMOUNT',
@@ -184,6 +211,7 @@ class CartState {
   int get subtotal => items.fold(0, (s, e) => s + e.lineTotal);
   int get effectiveDiscount {
     final sub = subtotal;
+    if (dailyPercent > 0) return (sub * dailyPercent + 50) ~/ 100;
     if (isPercentDiscount) {
       final pct = discountValue.clamp(0, 100).toInt();
       return ((sub * pct) / 100).round().clamp(0, sub).toInt();
@@ -205,6 +233,8 @@ class CartState {
   }
 
   CartState copyWith({
+    int? dailyPercent,
+    bool? savedBill,
     List<CartItem>? items,
     Customer? customer,
     bool clearCustomer = false,
@@ -226,6 +256,8 @@ class CartState {
     bool clearActiveTakeawayOrderId = false,
   }) =>
       CartState(
+        dailyPercent: dailyPercent ?? this.dailyPercent,
+        savedBill: savedBill ?? this.savedBill,
         items: items ?? this.items,
         customer: clearCustomer ? null : (customer ?? this.customer),
         discountType: discountType ?? this.discountType,
@@ -252,6 +284,13 @@ class CartState {
 
 class PosCartNotifier extends StateNotifier<CartState> {
   PosCartNotifier() : super(const CartState());
+  int _today = 0;
+  void previewDaily(int percent) {
+    _today = percent;
+    if (!state.savedBill && state.dailyPercent != percent) {
+      state = state.copyWith(dailyPercent: percent, discount: 0, discountValue: 0);
+    }
+  }
   static const _uuid = Uuid();
 
   static String generateTakeawayCode() {
@@ -446,6 +485,7 @@ class PosCartNotifier extends StateNotifier<CartState> {
   /// Khởi tạo nhanh một đơn Mang về mới (dùng từ nút "+ Đặt Mang về").
   void startNewTakeaway() {
     state = CartState(
+      dailyPercent: _today,
       orderType: 'TAKEAWAY',
       tableName: 'Mang về',
       takeawayCode: generateTakeawayCode(),
@@ -484,6 +524,8 @@ class PosCartNotifier extends StateNotifier<CartState> {
         .toList();
     state = CartState(
       items: cartItems,
+      savedBill: true,
+      dailyPercent: order.dailyPercent,
       discount: order.discount,
       discountValue: order.discount,
       note: order.note ?? '',
@@ -537,6 +579,8 @@ class PosCartNotifier extends StateNotifier<CartState> {
     state = CartState(
       items: cartItems,
       customer: table.customer,
+      savedBill: table.isOccupied,
+      dailyPercent: table.isOccupied ? table.dailyPercent : _today,
       discount: table.discount,
       note: table.note,
       tableName: table.name,
@@ -546,11 +590,17 @@ class PosCartNotifier extends StateNotifier<CartState> {
     );
   }
 
-  void clear() => state = const CartState();
+  void clear() => state = CartState(dailyPercent: _today);
 }
 
 final posCartProvider = StateNotifierProvider<PosCartNotifier, CartState>(
-  (_) => PosCartNotifier(),
+  (ref) {
+    final cart = PosCartNotifier();
+    ref.listen(dailyOfferProvider, (_, next) {
+      if (next.hasValue) cart.previewDaily(asInt(next.valueOrNull?['percent']));
+    }, fireImmediately: true);
+    return cart;
+  },
 );
 
 // ---------------- Danh sách đơn Mang về đang hoạt động (SQLite + Online) ----------------
@@ -707,6 +757,7 @@ class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
     } else if (online && existingId == null) {
       final payload = {
         'clientId': id,
+        'expectedDailyPercent': cart.dailyPercent,
         'sendToKitchen': true,
         if (storeId != null) 'storeId': storeId,
         if (cart.customer != null) 'customerId': cart.customer!.id,

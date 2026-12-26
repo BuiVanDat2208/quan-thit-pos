@@ -151,6 +151,7 @@ class DiningTable {
   final String name;
   final String area; // Ngoài sân
   final String status; // EMPTY | OCCUPIED
+  final int dailyPercent;
   final String? activeOrderId;
   final int guestCount;
   final bool isTimedRoom;
@@ -168,6 +169,7 @@ class DiningTable {
     required this.name,
     required this.area,
     this.status = 'EMPTY',
+    this.dailyPercent = 0,
     this.activeOrderId,
     this.guestCount = 0,
     this.isTimedRoom = false,
@@ -266,6 +268,7 @@ class DiningTable {
         name: name ?? this.name,
         area: area ?? this.area,
         status: status ?? this.status,
+        dailyPercent: status == 'EMPTY' ? 0 : dailyPercent,
         activeOrderId: status == 'EMPTY' ? null : activeOrderId,
         guestCount: guestCount ?? this.guestCount,
         isTimedRoom: isTimedRoom ?? this.isTimedRoom,
@@ -357,6 +360,7 @@ class DiningTable {
       name: asStr(j['name']) ?? '',
       area: asStr(j['area']) ?? outdoorAreaName,
       status: (asStr(j['status']) ?? 'EMPTY').toUpperCase(),
+      dailyPercent: asInt(j['dailyPercent']),
       activeOrderId: asStr(j['activeOrderId']),
       guestCount: asInt(j['guestCount']),
       isTimedRoom: isTimed,

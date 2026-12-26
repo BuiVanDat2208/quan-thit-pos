@@ -196,6 +196,7 @@ class Order {
   final String? recipientName;
   final String? recipientPhone;
   final String? packagingNote;
+  final int dailyPercent;
   final int subtotal;
   final int discount;
   final int total;
@@ -222,6 +223,7 @@ class Order {
     this.recipientName,
     this.recipientPhone,
     this.packagingNote,
+    this.dailyPercent = 0,
     required this.subtotal,
     this.discount = 0,
     required this.total,
@@ -283,6 +285,7 @@ class Order {
       recipientName: asStr(j['recipientName']),
       recipientPhone: asStr(j['recipientPhone']),
       packagingNote: asStr(j['packagingNote']),
+      dailyPercent: asInt(j['dailyPercent']),
       subtotal: asInt(j['subtotal']),
       discount: asInt(j['discount']),
       total: asInt(j['total']),
@@ -315,6 +318,7 @@ class Order {
           'recipientPhone': recipientPhone,
         if (packagingNote != null && packagingNote!.isNotEmpty)
           'packagingNote': packagingNote,
+        'dailyPercent': dailyPercent,
         'subtotal': subtotal,
         'discount': discount,
         'total': total,
@@ -366,6 +370,7 @@ class Order {
         recipientName: recipientName ?? this.recipientName,
         recipientPhone: recipientPhone ?? this.recipientPhone,
         packagingNote: packagingNote ?? this.packagingNote,
+        dailyPercent: dailyPercent,
         subtotal: subtotal ?? this.subtotal,
         discount: discount ?? this.discount,
         total: total ?? this.total,

@@ -124,7 +124,7 @@ class TablesNotifier extends StateNotifier<TablesState> {
     state = state.copyWith(tick: state.tick + 1);
   }
 
-  Future<void> _persistAndSync(DiningTable updated) async {
+  Future<void> _persistAndSync(DiningTable updated, {int? expectedDailyPercent}) async {
     DiningTable persisted = updated;
 
     // Khi đang ở chế độ Online (!standaloneMode), LUÔN gửi lên máy chủ trước
@@ -137,6 +137,7 @@ class TablesNotifier extends StateNotifier<TablesState> {
           'area': updated.area,
           'status': updated.status,
           'guestCount': updated.guestCount,
+          if (expectedDailyPercent != null) 'expectedDailyPercent': expectedDailyPercent,
           'discount': updated.discount,
           'note': updated.note,
           'isTimedRoom': updated.isTimedRoom,
@@ -228,6 +229,7 @@ class TablesNotifier extends StateNotifier<TablesState> {
     required String tableId,
     required List<TableOrderItem> items,
     int discount = 0,
+    int? expectedDailyPercent,
     String note = '',
     Customer? customer,
     int? guestCount,
@@ -256,9 +258,10 @@ class TablesNotifier extends StateNotifier<TablesState> {
       updatedAt: now,
     );
 
-    await _persistAndSync(updated);
-    unawaited(_notifySavedTable(updated, wasEmpty, sendToKitchen).catchError((Object _) {}));
-    return updated;
+    await _persistAndSync(updated, expectedDailyPercent: expectedDailyPercent);
+    final confirmed = state.findById(updated.id) ?? updated;
+    unawaited(_notifySavedTable(confirmed, wasEmpty, sendToKitchen).catchError((Object _) {}));
+    return confirmed;
   }
 
   Future<void> _notifySavedTable(DiningTable updated, bool wasEmpty, bool sendToKitchen) async {

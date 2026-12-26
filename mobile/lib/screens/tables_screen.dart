@@ -336,6 +336,8 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (order.dailyPercent > 0)
+                    Text('Khuyến mại ${order.dailyPercent}% · −${fmtMoney(order.discount)}'),
                   Text(
                     'Tổng thanh toán: ${fmtMoney(due)}',
                     style: TextStyle(
@@ -1531,6 +1533,11 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
     required bool clearTableAfterPay,
     String? titleOverride,
   }) async {
+    if (table.dailyPercent > 0 && !clearTableAfterPay) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Hãy tách bàn trước khi thanh toán để giữ đúng mức giảm.')));
+      return;
+    }
     String method = 'CASH';
     String discountType = 'AMOUNT';
     int discountVal = discount;
@@ -1565,7 +1572,9 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Giảm giá % hoặc đ trực tiếp khi thanh toán bàn
+                  if (table.dailyPercent > 0)
+                    Text('Khuyến mại ${table.dailyPercent}% đã được lưu trên bill')
+                  else ...[
                   Row(
                     children: [
                       const Text(
@@ -1666,6 +1675,7 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
                             )),
                     ],
                   ),
+                  ],
                   if (currentDiscount > 0) ...[
                     const SizedBox(height: 4),
                     Text(
