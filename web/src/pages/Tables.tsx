@@ -532,6 +532,12 @@ export default function Tables() {
         discount: discountAmt,
       });
       if (result.data.status !== 'PAID') throw new Error('Đơn chưa được thanh toán hết.');
+      // Clear the confirmed ticket before printing or playing an alert, even offline.
+      const queryKey = ['takeaway-orders', storeId];
+      void qc.cancelQueries({ queryKey, exact: true }, { revert: false });
+      qc.setQueryData<LocalOrder[]>(queryKey, rows => rows?.filter(row => row.id !== ord.id));
+      setTakeawayPayOrder(null);
+      setTakeawayQrInfo(null);
       const rec = buildOrderReceipt({ ...ord, discount: discountAmt, total: finalTotal }, placeLabel, m, remain, takeawayCashGiven, true);
       const itemCount = ord.items.reduce((s, it) => s + Number(it.qty || 1), 0);
       announcePayment(remain, undefined, false, ord.id);
@@ -567,8 +573,6 @@ export default function Tables() {
               receipt: rec,
             }
           : null;
-      setTakeawayPayOrder(null);
-      setTakeawayQrInfo(null);
       qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['shift-current'] });

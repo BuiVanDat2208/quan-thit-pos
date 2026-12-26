@@ -572,7 +572,17 @@ export default function Layout() {
     };
 
     const handleInv = () => queueRefresh('inventory');
-    const handleOrderUpdated = () => {
+    const handleOrderUpdated = (order?: { id?: string; status?: string; storeId?: string }) => {
+      if (order?.storeId && order.storeId !== storeId) return;
+      // Only a terminal order update closes a ticket. A payment alert may be partial.
+      if (order?.id && order.status === 'PAID') {
+        const queryKey = ['takeaway-orders', storeId];
+        const rows = qc.getQueryData<{ id: string }[]>(queryKey);
+        if (rows?.some(row => row.id === order.id)) {
+          void qc.cancelQueries({ queryKey, exact: true }, { revert: false });
+          qc.setQueryData(queryKey, rows.filter(row => row.id !== order.id));
+        }
+      }
       queueRefresh('orders', 'takeaway-orders', 'tables', 'reports', 'report-summary');
     };
 
