@@ -68,6 +68,29 @@ void main() {
     expect(order.packagingNote, 'Đóng hộp riêng • Ít cay');
   });
 
+  test('Outdoor table keeps sent food and only queues new servings', () {
+    final table = DiningTable.fromJson(const {
+      'id':'outside-01', 'name':'Bàn 01', 'area':'Ngoài sân', 'status':'OCCUPIED',
+      'items':[
+        {'lineId':'old','qty':2,'sentToKitchen':true,
+         'product':{'id':'p1','name':'Ba chỉ nướng','price':95000}},
+      ],
+    });
+    final cart = PosCartNotifier()..loadFromTable(table);
+    addTearDown(cart.dispose);
+    expect(cart.state.activeTableId, table.id);
+    expect(cart.state.isTakeaway, isFalse);
+    final dish = cart.state.items.first.product;
+    cart.addProduct(dish);
+    cart.addProduct(dish);
+    expect(cart.state.items.length, 2);
+    expect(cart.state.items.first.qty, 2);
+    final ticket = cart.state.items.map((i) => i.toTableOrderItem())
+        .where((i) => !i.sentToKitchen);
+    expect(ticket.single.qty, 2);
+    expect(cart.state.itemCount, 4);
+  });
+
   test('PosCartNotifier supports 1-tap +/- and takeaway packaging tags', () {
     final cart = PosCartNotifier();
     const dish = Product(

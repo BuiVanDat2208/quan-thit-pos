@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../core/settings.dart';
@@ -133,12 +134,10 @@ class TablesNotifier extends StateNotifier<TablesState> {
           'customer': updated.customer?.toJson(),
         });
         final remoteMap = asMap(res.data);
-        if (remoteMap.isNotEmpty && asStr(remoteMap['id']) != null) {
-          final parsed = DiningTable.fromJson(remoteMap);
-          if (parsed.id.isNotEmpty) {
-            persisted = parsed;
-          }
+        if (asStr(remoteMap['id']) != updated.id) {
+          throw Exception('Máy chủ chưa xác nhận đúng bàn.');
         }
+        persisted = DiningTable.fromJson(remoteMap);
       } catch (e) {
         throw Exception(apiErrorMessage(e));
       }
@@ -245,6 +244,11 @@ class TablesNotifier extends StateNotifier<TablesState> {
     );
 
     await _persistAndSync(updated);
+    unawaited(_notifySavedTable(updated, wasEmpty, sendToKitchen).catchError((Object _) {}));
+    return updated;
+  }
+
+  Future<void> _notifySavedTable(DiningTable updated, bool wasEmpty, bool sendToKitchen) async {
     final staffName = _ref.read(authProvider).user?.name;
     await _ref.read(notificationProvider.notifier).notify(
           sendToKitchen
@@ -268,7 +272,6 @@ class TablesNotifier extends StateNotifier<TablesState> {
         staffName: staffName,
       );
     }
-    return updated;
   }
 
   /// Mở phòng VIP tính giờ ngay (kể cả chưa gọi món).

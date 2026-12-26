@@ -52,7 +52,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
 
   void _openTableSheet(DiningTable table) {
     if (!table.isOccupied) {
-      _showEmptyTableOptions(table);
+      _addDishes(table);
       return;
     }
     showModalBottomSheet<void>(
@@ -66,63 +66,30 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
     );
   }
 
-  void _showEmptyTableOptions(DiningTable table) {
-    showModalBottomSheet<void>(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.table_restaurant_outlined,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '${table.name} • 🌿 ${table.area}',
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                  const Chip(
-                    label: Text('Bàn trống', style: TextStyle(fontSize: 11)),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  ref.read(posCartProvider.notifier).loadFromTable(table);
-                  ref.read(homeTabIndexProvider.notifier).state = 2; // POS
-                  SystemNotificationService.instance.showTableAlert(
-                    tableName: table.name,
-                    areaName: table.area,
-                    action: 'Mở bàn',
-                    staffName: ref.read(authProvider).user?.name,
-                  );
-                },
-                icon: const Icon(Icons.restaurant_menu),
-                label: const Text('Mở bàn & Gọi món ngay'),
-              ),
-            ],
-          ),
+  Future<void> _addDishes(DiningTable table) async {
+    final cart = ref.read(posCartProvider);
+    if (cart.items.isNotEmpty && cart.activeTableId != table.id) {
+      final replace = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Đang có món trong giỏ'),
+          content: Text('Bỏ giỏ hiện tại để gọi món cho ${table.name}?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Giữ giỏ')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Đổi bàn')),
+          ],
         ),
-      ),
-    );
+      );
+      if (replace != true || !mounted) return;
+    }
+    final current = ref.read(tablesProvider).findById(table.id);
+    if (current == null) return;
+    if (cart.activeTableId != table.id || cart.items.isEmpty) {
+      ref.read(posCartProvider.notifier).loadFromTable(current);
+    }
+    ref.read(homeTabIndexProvider.notifier).state = 2;
   }
+
 
   Future<void> _showCreateTableDialog() async {
     final nextNum = ref.read(tablesProvider).tables.length + 1;
@@ -131,7 +98,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
     );
     String? errText;
 
-    final created = await showDialog<bool>(
+    await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
@@ -235,14 +202,6 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
     );
     nameCtrl.dispose();
 
-    if (created == true && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          backgroundColor: Colors.green,
-          content: Text('Đã tạo bàn Ngoài sân mới thành công!'),
-        ),
-      );
-    }
   }
 
   Future<void> _printTakeawayKitchen(Order order) async {
@@ -812,11 +771,12 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
                       : GridView.builder(
                           padding: const EdgeInsets.all(12),
                           gridDelegate:
-                              const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 2,
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: MediaQuery.sizeOf(context).width < 350 ||
+                                MediaQuery.textScalerOf(context).scale(14) > 18 ? 1 : 2,
                             mainAxisSpacing: 10,
                             crossAxisSpacing: 10,
-                            childAspectRatio: 1.15,
+                            mainAxisExtent: 132 + MediaQuery.textScalerOf(context).scale(48),
                           ),
                           itemCount: filtered.length,
                           itemBuilder: (_, i) {
@@ -824,6 +784,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
                             return _TableCard(
                               table: table,
                               onTap: () => _openTableSheet(table),
+                              onAdd: () => _addDishes(table),
                             );
                           },
                         ),
@@ -864,7 +825,8 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
 }
 
 class _TableCard extends StatelessWidget {
-  const _TableCard({required this.table, required this.onTap});
+  const _TableCard({required this.table, required this.onTap, required this.onAdd});
+  final VoidCallback onAdd;
   final DiningTable table;
   final VoidCallback onTap;
 
@@ -929,10 +891,19 @@ class _TableCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 4),
-            Text(
-              '🌿 ${table.area}',
-              style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
-            ),
+            if (occ)
+              SizedBox(
+                height: 40,
+                width: double.infinity,
+                child: FilledButton.tonalIcon(
+                  onPressed: onAdd,
+                  icon: const Icon(Icons.add, size: 17),
+                  label: const Text('Thêm món'),
+                  style: FilledButton.styleFrom(padding: EdgeInsets.zero),
+                ),
+              )
+            else
+              Text('🌿 ${table.area}', style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
             const Spacer(),
             if (occ) ...[
               Row(
@@ -996,7 +967,7 @@ class _TableCard extends StatelessWidget {
               ),
             ] else ...[
               Text(
-                'Chạm để mở bàn gọi món',
+                'Chạm để gọi món',
                 style: TextStyle(
                   fontSize: 12,
                   color: Colors.grey.shade500,

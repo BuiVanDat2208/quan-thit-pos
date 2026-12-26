@@ -166,7 +166,6 @@ export default function Tables() {
         seats: createdSeats,
         at: new Date().toISOString(),
       });
-      toast.success(`Đã thêm ${createdName} (Ngoài sân)`, { skipNotif: true });
       setAddOpen(false);
       setNewTable({ name: '', seats: 4 });
       qc.invalidateQueries({ queryKey: ['tables'] });
@@ -416,7 +415,6 @@ export default function Tables() {
               receipt: rec,
             }
           : null;
-      toast.success(`✅ Thanh toán xong ${tbl.name} (${money(remain)}) — Đã giải phóng bàn!`, { skipNotif: true });
       setPayOpen(false);
       setQrInfo(null);
       closePanel();
@@ -543,7 +541,6 @@ export default function Tables() {
               receipt: rec,
             }
           : null;
-      toast.success(`✅ Đã thanh toán & giao khách ${placeLabel} (${money(remain)})!`, { skipNotif: true });
       setTakeawayPayOrder(null);
       setTakeawayQrInfo(null);
       qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
@@ -598,9 +595,6 @@ export default function Tables() {
           cashier: user?.name || user?.phone || user?.email,
           receipt: rec,
         };
-        toast.success(`✅ Thanh toán VietQR xong ${tbl.name} (${money(remain)}) — Đã giải phóng bàn!`, {
-          skipNotif: true,
-        });
         setPayOpen(false);
         setQrInfo(null);
         closePanel();
@@ -659,9 +653,6 @@ export default function Tables() {
           recipientName: ord.recipientName || ord.customer?.name,
           receipt: rec,
         };
-        toast.success(`✅ Đã thanh toán VietQR & giao khách ${placeLabel} (${money(remain)})!`, {
-          skipNotif: true,
-        });
         setTakeawayPayOrder(null);
         setTakeawayQrInfo(null);
         qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
@@ -934,8 +925,8 @@ export default function Tables() {
                 const itemCount = ord ? ord.items.reduce((s, i) => s + Number(i.qty || 1), 0) : 0;
 
                 return (
+                  <div key={t.id} className="flex min-w-0 flex-col gap-1.5">
                   <button
-                    key={t.id}
                     type="button"
                     onClick={() => {
                       if (!occupied) {
@@ -944,7 +935,7 @@ export default function Tables() {
                         setActiveTableId(t.id);
                       }
                     }}
-                    className={`group relative flex flex-col justify-between rounded-2xl border-2 p-3.5 text-left transition active:scale-[0.98] ${
+                    className={`group relative flex w-full flex-1 flex-col justify-between rounded-2xl border-2 p-3.5 text-left transition active:scale-[0.98] ${
                       occupied
                         ? 'border-brand-500 bg-gradient-to-br from-brand-50 via-white to-orange-50 shadow-md hover:shadow-lg'
                         : 'border-slate-200 bg-white shadow-sm hover:border-emerald-400 hover:bg-emerald-50/30'
@@ -991,6 +982,14 @@ export default function Tables() {
                       </div>
                     )}
                   </button>
+                  {occupied && ord && (
+                    <button type="button" aria-label={`Thêm món cho ${t.name}`}
+                      className="btn-primary min-h-11 w-full text-sm"
+                      onClick={() => nav(`/pos?tableId=${encodeURIComponent(t.id)}&orderId=${encodeURIComponent(ord.id)}`)}>
+                      + Thêm món
+                    </button>
+                  )}
+                  </div>
                 );
               })}
             </div>

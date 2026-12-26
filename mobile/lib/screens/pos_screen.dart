@@ -19,6 +19,54 @@ import '../widgets/vietqr_payment_dialog.dart';
 
 const String _bestSellerCategory = '⭐ Bán chạy';
 
+// Use the same save path from the menu and the checkout sheet.
+Future<void> _commitTable(BuildContext context, DiningTable table,
+    String note, {required bool sheet}) async {
+  final container = ProviderScope.containerOf(context, listen: false);
+  final cart = container.read(posCartProvider);
+  if (cart.items.isEmpty || cart.isTakeaway) return;
+  final items = cart.items.map((e) => e.toTableOrderItem()).toList();
+  final kitchen = items.where((item) => !item.sentToKitchen).toList();
+  final settings = container.read(settingsProvider);
+  final printer = container.read(printerServiceProvider);
+  final tables = container.read(tablesProvider.notifier);
+  final updated = await tables.saveTableOrder(
+    tableId: table.id, items: items, discount: cart.discount,
+    note: note, customer: cart.customer, guestCount: cart.guestCount,
+    sendToKitchen: true,
+  );
+  if (updated == null) throw Exception('Bàn không còn tồn tại. Hãy chọn lại bàn.');
+  if (identical(container.read(posCartProvider), cart)) {
+    container.read(posCartProvider.notifier).clear();
+    tables.selectArea(outdoorAreaChip);
+    if (sheet && context.mounted && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop();
+    }
+    container.read(homeTabIndexProvider.notifier).state = 1;
+  }
+  if (settings.printerMac != null && kitchen.isNotEmpty) {
+    unawaited(() async {
+      try {
+        if (await printer.printKitchenTicket(table: updated, items: kitchen,
+            paper80: settings.paper80, macAddress: settings.printerMac)) return;
+      } catch (_) {
+        // The order was saved. A printer fault must not trigger a second save.
+      }
+      await SystemNotificationService.instance.showNotification(
+        title: 'Đã lưu ${updated.name}', body: 'Chưa in được phiếu bếp. Kiểm tra máy in.',
+      );
+    }());
+  }
+}
+
+Future<void> _tableSaveError(BuildContext context, Object error) async {
+  await showDialog<void>(context: context, builder: (ctx) => AlertDialog(
+    title: const Text('Chưa xác nhận lưu bàn'),
+    content: Text(apiErrorMessage(error)),
+    actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Giữ giỏ món'))],
+  ));
+}
+
 class PosScreen extends ConsumerStatefulWidget {
   const PosScreen({super.key});
 
@@ -35,6 +83,26 @@ class _PosScreenState extends ConsumerState<PosScreen> {
   String _selectedCategory = 'Tất cả';
   bool _takeawayBarExpanded = false;
   bool _savingTakeaway = false;
+  bool _savingTable = false;
+
+  Future<void> _quickSaveTable() async {
+    final cart = ref.read(posCartProvider);
+    if (_savingTable || cart.isTakeaway || cart.activeTableId == null ||
+        !cart.items.any((item) => !item.sentToKitchen)) return;
+    final table = ref.read(tablesProvider).findById(cart.activeTableId!);
+    if (table == null) {
+      await _tableSaveError(context, Exception('Bàn không còn tồn tại.'));
+      return;
+    }
+    setState(() => _savingTable = true);
+    try {
+      await _commitTable(context, table, cart.note, sheet: false);
+    } catch (error) {
+      if (mounted) await _tableSaveError(context, error);
+    } finally {
+      if (mounted) setState(() => _savingTable = false);
+    }
+  }
 
   @override
   void initState() {
@@ -144,13 +212,6 @@ class _PosScreenState extends ConsumerState<PosScreen> {
     if (q.trim().isEmpty || visible.isEmpty) return;
     final top = visible.first;
     ref.read(posCartProvider.notifier).addProduct(top);
-    ScaffoldMessenger.of(context).clearSnackBars();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        duration: const Duration(milliseconds: 1400),
-        content: Text('+1 ${top.name} (${fmtMoney(top.price)})'),
-      ),
-    );
     _searchCtrl.clear();
     setState(() => _searchQuery = '');
   }
@@ -164,7 +225,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
     String? errText;
     const quickPrices = <int>[10000, 20000, 50000, 100000, 150000, 200000];
 
-    final added = await showModalBottomSheet<bool>(
+    await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -355,15 +416,6 @@ class _PosScreenState extends ConsumerState<PosScreen> {
     priceCtrl.dispose();
     noteCtrl.dispose();
 
-    if (added == true && mounted) {
-      ScaffoldMessenger.of(context).clearSnackBars();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          duration: Duration(milliseconds: 1600),
-          content: Text('⚡ Đã thêm món nhanh vào giỏ hàng'),
-        ),
-      );
-    }
   }
 
   /// Lưu nhanh đơn Mang về (Gửi bếp) trực tiếp từ thanh giỏ hàng POS.
@@ -384,16 +436,6 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             );
       }
       ref.read(posCartProvider.notifier).clear();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: Colors.deepOrange.shade700,
-            content: Text(
-              '🛍️ Đã lưu đơn Mang về ${saved.takeawayCode ?? saved.code} & gửi bếp!',
-            ),
-          ),
-        );
-      }
     } finally {
       if (mounted) setState(() => _savingTakeaway = false);
     }
@@ -408,12 +450,6 @@ class _PosScreenState extends ConsumerState<PosScreen> {
     if (!mounted) return;
     if (product != null) {
       ref.read(posCartProvider.notifier).addProduct(product);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Đã thêm ${product.name} (${fmtMoney(product.price)})'),
-          duration: const Duration(seconds: 2),
-        ),
-      );
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Không tìm thấy sản phẩm mã: $code')),
@@ -679,7 +715,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
     final catList = categories.toList();
     final visibleProducts = _filterProducts(products.items);
 
-    return Column(
+    return AbsorbPointer(absorbing: _savingTable, child: Column(
       children: [
         // Chuyển đổi nhanh 2 chế độ: 🍽️ Tại bàn vs 🛍️ Mang về
         Padding(
@@ -1357,6 +1393,16 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                   ),
                   const SizedBox(width: 6),
                 ],
+
+                if (!cart.isTakeaway && cart.activeTableId != null) ...[
+                  FilledButton(
+                    onPressed: _savingTable || !cart.items.any((e) => !e.sentToKitchen)
+                        ? null : _quickSaveTable,
+                    style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10)),
+                    child: Text(_savingTable ? 'Đang lưu…' : 'Gửi bếp'),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 FilledButton.icon(
                   onPressed: _openCartSheet,
                   style: FilledButton.styleFrom(
@@ -1368,7 +1414,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                   ),
                   icon: const Icon(Icons.shopping_cart_checkout, size: 18),
                   label: Text(
-                    cart.isTakeaway ? 'Thanh toán ngay' : 'Xem đơn / TT',
+                    cart.isTakeaway ? 'Thanh toán ngay' : 'Xem đơn',
                     style: const TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.bold,
@@ -1379,7 +1425,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             ),
           ),
       ],
-    );
+    ));
   }
 }
 
@@ -1485,14 +1531,6 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
         // Chuyển sang tab Sơ đồ bàn -> Mang về
         ref.read(tablesProvider.notifier).selectArea(takeawayAreaChip);
         ref.read(homeTabIndexProvider.notifier).state = 1;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: Colors.deepOrange.shade700,
-            content: Text(
-              '🛍️ Đã lưu Mang về ${saved.takeawayCode ?? saved.code} & gửi bếp (${saved.totalItemCount} món)',
-            ),
-          ),
-        );
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -1501,6 +1539,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
 
   /// Lưu bàn / Gửi bếp (lưu xuống SQLite bảng `dining_tables`).
   Future<void> _saveToTableAndSendKitchen() async {
+    if (_submitting) return;
     final cart = ref.read(posCartProvider);
     if (cart.items.isEmpty) return;
     if (cart.isTakeaway) {
@@ -1542,58 +1581,14 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       if (targetTable == null) return;
     }
 
+    if (!mounted) return;
     setState(() => _submitting = true);
-    final tableItems = cart.items.map((e) => e.toTableOrderItem()).toList();
-    DiningTable? updated;
     try {
-      updated = await ref.read(tablesProvider.notifier).saveTableOrder(
-            tableId: targetTable.id,
-            items: tableItems,
-            discount: cart.discount,
-            note: _orderNoteCtrl.text.trim(),
-            customer: cart.customer,
-            guestCount: cart.guestCount,
-            sendToKitchen: true,
-          );
-    } catch (e) {
-      if (mounted) {
-        setState(() => _submitting = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: Colors.red.shade700,
-            content: Text(
-              'Không lưu được đơn bàn lên máy chủ: ${apiErrorMessage(e).replaceFirst(RegExp(r'^Exception:\s*'), '')}',
-            ),
-          ),
-        );
-      }
-      return;
-    }
-
-    final settings = ref.read(settingsProvider);
-    if (updated != null && settings.printerMac != null) {
-      await ref.read(printerServiceProvider).printKitchenTicket(
-            table: updated,
-            items: tableItems,
-            paper80: settings.paper80,
-            macAddress: settings.printerMac,
-          );
-    }
-
-    ref.read(posCartProvider.notifier).clear();
-    if (mounted) {
-      setState(() => _submitting = false);
-      Navigator.of(context).pop();
-      // Chuyển thẳng sang tab Sơ đồ bàn (index = 1) sau khi lưu & gửi bếp
-      ref.read(homeTabIndexProvider.notifier).state = 1;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: Colors.deepOrange.shade700,
-          content: Text(
-            'Đã lưu ${targetTable.name} & gửi bếp (${tableItems.fold<int>(0, (s, e) => s + e.qty)} phần món)',
-          ),
-        ),
-      );
+      await _commitTable(context, targetTable, _orderNoteCtrl.text.trim(), sheet: true);
+    } catch (error) {
+      if (mounted) await _tableSaveError(context, error);
+    } finally {
+      if (mounted) setState(() => _submitting = false);
     }
   }
 

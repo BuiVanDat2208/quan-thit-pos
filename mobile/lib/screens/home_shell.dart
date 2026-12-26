@@ -143,15 +143,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       final isLocked =
           payload['active'] == false || payload['isActive'] == false;
       if (isDeleted || isLocked) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              backgroundColor: Colors.red,
-              duration: Duration(seconds: 5),
-              content: Text('Tài khoản đã bị Chủ sở hữu khóa/xóa'),
-            ),
-          );
-        }
+        await SystemNotificationService.instance.showNotification(
+          title: 'Quán Thịt',
+          body: 'Tài khoản đã bị Chủ sở hữu khóa/xóa',
+        );
         await ref.read(authProvider.notifier).logout();
         return;
       }
@@ -160,13 +155,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       await ref.read(authProvider.notifier).refreshProfile();
       final nextRole = ref.read(authProvider).user?.role;
       if (mounted && nextRole != null && nextRole != prevRole) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: Theme.of(context).colorScheme.primary,
-            content: const Text(
-              'Quyền hạn tài khoản vừa được Chủ sở hữu cập nhật',
-            ),
-          ),
+        await SystemNotificationService.instance.showNotification(
+          title: 'Quán Thịt',
+          body: 'Quyền hạn tài khoản vừa được Chủ sở hữu cập nhật',
         );
       }
     });
@@ -337,15 +328,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         action: action,
         staffName: staffName,
       );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: Colors.indigo.shade700,
-            duration: const Duration(seconds: 4),
-            content: Text(msg),
-          ),
-        );
-      }
     });
   }
 
@@ -421,15 +403,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     if (result.action == CloudMirrorAction.restored) {
       _reloadAllSyncedProviders();
       unawaited(ref.read(syncProvider.notifier).refreshPendingCount());
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          backgroundColor: Colors.green,
-          duration: Duration(seconds: 5),
-          content: Text(
-            '♻️ Đã tự động khôi phục dữ liệu cũ sau khi máy chủ cập nhật!',
-          ),
-        ),
-      );
+      unawaited(SystemNotificationService.instance.showNotification(
+        title: 'Quán Thịt',
+        body: 'Đã tự động khôi phục dữ liệu cũ sau khi cập nhật.',
+      ));
     }
   }
 

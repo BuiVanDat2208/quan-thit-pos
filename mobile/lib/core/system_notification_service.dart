@@ -137,7 +137,7 @@ class SystemNotificationService {
     if (deduplicate && _isDuplicate(payKey)) {
       return;
     }
-    final title = 'Quan Thit • Thanh toán +${fmtNum(amount)}đ';
+    final title = 'Quán Thịt • Thanh toán +${fmtNum(amount)}đ';
     final parts = <String>[];
     final cleanTable = tableName?.trim() ?? '';
     if (cleanTable.isNotEmpty) {
@@ -182,7 +182,7 @@ class SystemNotificationService {
     final codeSuffix = cleanCode.isEmpty
         ? ''
         : (cleanCode.startsWith('#') ? ' $cleanCode' : ' #$cleanCode');
-    final title = 'Quan Thit • Đơn mới$codeSuffix';
+    final title = 'Quán Thịt • Đơn mới$codeSuffix';
 
     final parts = <String>[];
     final cleanStaff = staffName?.trim() ?? '';
@@ -228,7 +228,7 @@ class SystemNotificationService {
       titleAction = '$cleanAction $cleanTable'.trim();
     }
 
-    final title = 'Quan Thit • $titleAction';
+    final title = 'Quán Thịt • $titleAction';
     final parts = <String>[];
     final cleanArea = areaName.trim();
     if (cleanArea.isNotEmpty) {

@@ -18,7 +18,7 @@ import {
 } from '../lib/socket';
 import { getLocalDefaultBankAccountNo, getLocalDemoSession, handleLocalRequest } from '../lib/localDb';
 import { saveCloudMirror, tryAutoRestoreCloudMirror } from '../lib/cloudMirror';
-import { playNotificationChime, RealtimeEventPayload, subscribeLocalEvent } from '../lib/realtimeBus';
+import { RealtimeEventPayload, subscribeLocalEvent } from '../lib/realtimeBus';
 import {
   alertOrderCreated,
   alertPaymentReceived,
@@ -555,10 +555,9 @@ export default function Layout() {
 
     const handleKitchenSent = (p: RealtimeEventPayload) => {
       if (isDuplicate('kitchen.sent', `${p.orderId || p.orderCode}:${p.at || ''}`)) return;
-      playNotificationChime();
       const message = p.message || `Đã gửi bếp ${p.tableName || ''} (#${p.orderCode || ''})`;
-      useNotifications.getState().add({ title: 'Phiếu bếp mới', message, type: 'order' });
-      toast.info(message, { skipNotif: true });
+      pushPhoneAlert({ title: 'Phiếu bếp mới', body: message, category: 'order',
+        dedupKey: `kitchen:${p.orderId || p.orderCode}:${p.at || ''}`, skipBroadcast: true });
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
@@ -730,7 +729,7 @@ export default function Layout() {
     } else if (res === 'denied') {
       toast.error('Trình duyệt đang chặn thông báo — vui lòng bật lại trong cài đặt trình duyệt.');
     } else if (res === 'unsupported') {
-      toast.info('Trình duyệt hiện tại chỉ hỗ trợ thông báo nổi trong ứng dụng.');
+      toast.info('Trình duyệt chưa hỗ trợ thông báo hệ thống. Bạn có thể xem lịch sử ở biểu tượng chuông.');
     }
   };
 

@@ -747,7 +747,6 @@ export default function Pos() {
             actorName: p.createdByName || user?.name || user?.phone,
           });
         }
-        toast.success(`✅ Thanh toán VietQR thành công đơn #${qrOrder.code}!`, { skipNotif: true });
         qc.invalidateQueries({ queryKey: ['orders'] });
         qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
         qc.invalidateQueries({ queryKey: ['tables'] });
@@ -796,8 +795,19 @@ export default function Pos() {
   });
 
   // Save open order & send to kitchen (Works for BOTH Dine-in AND Takeaway "Lưu đơn Mang về (Chờ lấy)")
+  const savingOrder = useRef(false);
   const handleSaveAndSendKitchen = async () => {
+    if (savingOrder.current || submitting) return;
     if (!cart.length) return toast.info('Giỏ hàng đang trống');
+    if (orderMode === 'DINE_IN' && selectedTableId && !selectedTable) {
+      return toast.error('Chưa tải được bàn. Vui lòng kiểm tra lại.');
+    }
+    const originalOrder = searchParams.get('orderId');
+    if (orderMode === 'DINE_IN' && selectedTableId === searchParams.get('tableId') &&
+        originalOrder && selectedTable?.activeOrder?.id !== originalOrder) {
+      return toast.error('Đơn tại bàn đã thay đổi. Mở lại bàn để kiểm tra.');
+    }
+    savingOrder.current = true;
     setSubmitting(true);
     try {
       let orderId = '';
@@ -827,69 +837,62 @@ export default function Pos() {
         orderCode = created.code;
         takeawayCode = created.takeawayCode;
       }
-
-      if (!wasExisting && orderMode === 'DINE_IN' && selectedTable) {
-        alertTableEvent({
-          kind: 'opened',
-          tableId: selectedTable.id,
-          tableName: selectedTable.name,
-          area: selectedTable.area,
+      if (!orderId) throw new Error('Máy chủ chưa xác nhận đơn.');
+      for (const key of ['tables', 'orders', 'takeaway-orders', 'inventory']) {
+        void qc.invalidateQueries({ queryKey: [key] });
+      }
+      setCart([]);
+      nav(orderMode === 'TAKEAWAY' ? '/tables?tab=takeaway' : '/tables', { replace: true });
+      // A printer or notification error must never invite a duplicate order.
+      try {
+        if (!wasExisting && orderMode === 'DINE_IN' && selectedTable) {
+          alertTableEvent({
+            kind: 'opened',
+            tableId: selectedTable.id,
+            tableName: selectedTable.name,
+            area: selectedTable.area,
+            orderCode,
+            actorName: user?.name || user?.phone,
+          });
+        }
+        alertOrderCreated({
+          orderId,
           orderCode,
+          total: grandTotalWithExisting,
+          tableName: orderMode === 'TAKEAWAY' ? `Mang về #${takeawayCode || orderCode}` : tableName,
+          orderType: orderMode,
+          takeawayCode,
+          recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
           actorName: user?.name || user?.phone,
+          itemCount: addedCount,
+          isAddItems: wasExisting,
         });
-      }
-      alertOrderCreated({
-        orderId,
-        orderCode,
-        total: grandTotalWithExisting,
-        tableName: orderMode === 'TAKEAWAY' ? `Mang về #${takeawayCode || orderCode}` : tableName,
-        orderType: orderMode,
-        takeawayCode,
-        recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
-        actorName: user?.name || user?.phone,
-        itemCount: addedCount,
-        isAddItems: wasExisting,
-      });
-
-      printKitchenTicket({
-        code: orderCode,
-        tableName: orderMode === 'TAKEAWAY' ? `Mang về #${takeawayCode || orderCode}` : tableName,
-        orderType: orderMode,
-        takeawayCode,
-        recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
-        recipientPhone: orderMode === 'TAKEAWAY' ? recipientPhone.trim() || undefined : undefined,
-        pickupNote: orderMode === 'TAKEAWAY' ? pickupNote.trim() || undefined : undefined,
-        packagingNote: orderMode === 'TAKEAWAY' ? packagingNote.trim() || undefined : undefined,
-        createdAt: new Date().toISOString(),
-        cashier: user?.name || user?.email,
-        note: note || undefined,
-        items: cart.map((i) => ({
-          name: i.product.name,
-          qty: i.qty,
-          modifiers: i.modifiers,
-          note: i.note,
-        })),
-      });
-
-      toast.success(
-        orderMode === 'TAKEAWAY'
-          ? `🛍️ Đã lưu đơn Mang về #${takeawayCode || orderCode} & in phiếu bếp!`
-          : `🍳 Đã lưu & gửi bếp ${tableName} (#${orderCode})`,
-        { skipNotif: true },
-      );
-      await qc.invalidateQueries({ queryKey: ['tables'] });
-      qc.invalidateQueries({ queryKey: ['orders'] });
-      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
-      qc.invalidateQueries({ queryKey: ['inventory'] });
-      resetCart();
-      if (orderMode === 'TAKEAWAY') {
-        nav('/tables?tab=takeaway');
-      } else {
-        nav('/tables');
-      }
+      } catch { /* notification is optional */ }
+      try {
+        printKitchenTicket({
+          code: orderCode,
+          tableName: orderMode === 'TAKEAWAY' ? `Mang về #${takeawayCode || orderCode}` : tableName,
+          orderType: orderMode,
+          takeawayCode,
+          recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
+          recipientPhone: orderMode === 'TAKEAWAY' ? recipientPhone.trim() || undefined : undefined,
+          pickupNote: orderMode === 'TAKEAWAY' ? pickupNote.trim() || undefined : undefined,
+          packagingNote: orderMode === 'TAKEAWAY' ? packagingNote.trim() || undefined : undefined,
+          createdAt: new Date().toISOString(),
+          cashier: user?.name || user?.email,
+          note: note || undefined,
+          items: cart.map((i) => ({
+            name: i.product.name,
+            qty: i.qty,
+            modifiers: i.modifiers,
+            note: i.note,
+          })),
+        });
+      } catch { toast.error('Đã lưu đơn nhưng chưa in được phiếu bếp.'); }
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
+      savingOrder.current = false;
       setSubmitting(false);
     }
   };
@@ -1054,7 +1057,6 @@ export default function Pos() {
         bankAccountNo: getLocalDefaultBankAccountNo(),
         actorName: user?.name || user?.phone,
       });
-      toast.success(`Thanh toán thành công đơn ${targetOrderCode}`, { skipNotif: true });
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
       qc.invalidateQueries({ queryKey: ['tables'] });
@@ -1099,7 +1101,6 @@ export default function Pos() {
         bankAccountNo: qrOrder.qr.bankAccount?.accountNo || getLocalDefaultBankAccountNo(),
         actorName: user?.name || user?.phone,
       });
-      toast.success(`Đã nhận ${money(payAmt)} chuyển khoản VietQR — đơn ${qrOrder.code}`, { skipNotif: true });
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
       qc.invalidateQueries({ queryKey: ['tables'] });
@@ -1135,6 +1136,12 @@ export default function Pos() {
 
   return (
     <div className="grid min-h-[calc(100vh-7.5rem)] grid-cols-1 gap-4 pb-16 lg:h-[calc(100vh-7.5rem)] lg:grid-cols-12 lg:pb-0">
+      {orderMode === 'DINE_IN' && selectedTable && cart.length > 0 && (
+        <button type="button" disabled={submitting} onClick={handleSaveAndSendKitchen}
+          className="btn-primary fixed inset-x-3 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-30 min-h-12 shadow-lg lg:hidden">
+          {submitting ? 'Đang lưu…' : `Gửi bếp · ${selectedTable.name} · ${cart.reduce((n, i) => n + i.qty, 0)} món`}
+        </button>
+      )
       {/* Left: Ultra-Fast Product Catalog */}
       <div className="flex min-h-0 flex-col lg:col-span-7 xl:col-span-8">
         {scanMode && (

@@ -125,16 +125,16 @@ export async function requestBrowserNotificationPermission(): Promise<Notificati
 export function sendNativeNotification(title: string, body: string, tag?: string): void {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
-  try {
-    const n = new Notification(title, {
-      body,
-      tag: tag || `quanthit-${Date.now()}`,
-      silent: false,
-    });
-    window.setTimeout(() => n.close(), 6000);
-  } catch {
-    /* ignore blocked or unsupported Notification constructor in some mobile webviews */
-  }
+  const options = { body, tag: tag || `quanthit-${Date.now()}`, silent: false };
+  const native = () => {
+    try { new Notification(title, options); } catch { /* system notifications unavailable */ }
+  };
+  if ('serviceWorker' in navigator) {
+    void navigator.serviceWorker.getRegistration().then(reg => {
+      if (reg?.active && reg.showNotification) return reg.showNotification(title, options);
+      native();
+    }).catch(native);
+  } else native();
 }
 
 function mapCategoryToBellType(category: HeadsUpCategory): NotificationType {
@@ -159,9 +159,7 @@ export function formatPaymentMethodLabel(method?: string): string {
 }
 
 /**
- * Triggers a VietinBank iPay-style Phone Heads-Up Notification Pill,
- * Native Browser Push Notification (if granted), Notification Bell entry,
- * sound chime, and optional BroadcastChannel cross-tab relay.
+ * System notification, bell history and optional cross-tab relay.
  */
 export function pushPhoneAlert(payload: PhoneAlertPayload): void {
   if (checkDedup(payload.dedupKey)) return;
@@ -170,17 +168,6 @@ export function pushPhoneAlert(payload: PhoneAlertPayload): void {
   const appName = payload.appName || 'Quán Thịt';
   const category: HeadsUpCategory = payload.category || 'info';
   const timestamp = payload.timestamp || new Date().toISOString();
-
-  // 1) Floating Phone-Style Heads-Up Pill
-  useHeadsUpStore.getState().push({
-    id,
-    appName,
-    title: payload.title,
-    body: payload.body,
-    extraDetail: payload.extraDetail,
-    category,
-    timestamp,
-  });
 
   // 2) Native OS / Browser Notification
   sendNativeNotification(`${appName} • ${payload.title}`, payload.body, payload.dedupKey || id);
