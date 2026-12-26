@@ -177,7 +177,7 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   for await (const chunk of child.stdout.iterator({destroyOnReturn:false})) if(chunk.toString().includes('localhost:'))break;
   async function call(path,body,status=200,token='',store='store-1'){
     const response = await fetch('http://127.0.0.1:'+port+'/api/v1'+path,{
-      method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Store-Id':store,Authorization:'Bearer '+token},
+      method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Store-Id':store,...(token ? {Authorization:'Bearer '+token} : {})},
       body:JSON.stringify(body)
     });
     assert.equal(response.status,status,path);
@@ -213,6 +213,12 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   assert.equal((await call('/auth/me',undefined,200,activated.accessToken)).phone,temp.identifier);
   await call('/auth/login',temp,401);
   await call('/auth/login',{identifier:payload.phone,password});
+  const devices=await Promise.all(Array.from({length:10},()=>call('/auth/login',{identifier:payload.phone,password})));
+  assert.equal(new Set(devices.map(d=>d.accessToken)).size,10);
+  await Promise.all(devices.map(d=>call('/auth/me',undefined,200,d.accessToken)));
+  await call('/auth/logout',{},200,devices[0].accessToken);
+  await call('/auth/me',undefined,401,devices[0].accessToken);
+  await call('/auth/me',undefined,200,devices[1].accessToken);
   await call(invite,payload,409,owner);
   const other={...payload,phone:'0900000002'};
   await call(invite,other,201,owner);
