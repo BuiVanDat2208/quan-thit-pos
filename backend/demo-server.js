@@ -1131,6 +1131,15 @@ else api.use((req, res, next) => {
   next();
 });
 
+api.use((req,res,next)=>{
+  const token = extractToken(req.headers.authorization);
+  if (token && !req.path.startsWith('/auth/') && !resolveUserFromToken(token))
+    return res.status(401).json({message:'Phiên đã hết hạn. Vui lòng đăng nhập lại.'});
+  if (/^\/users(?:\/|$)/.test(req.path) && !token)
+    return res.status(401).json({message:'Vui lòng đăng nhập.'});
+  next();
+});
+
 api.get('/health', (_req, res) => {
   res.json({
     status: 'ok',
@@ -1259,6 +1268,7 @@ api.post('/auth/login', async (req, res) => {
     if (typeof next !== 'string' || next.trim().length<8 || next.length>128 || next===password)
       return res.status(400).json({message:'Đặt mật khẩu khác mã SMS, từ 8 đến 128 ký tự.'});
     setStaffPassword(user,next);
+    emitDataChanged(getStoreId(req),'users','activated',user,{id:user.id});
   } else if (!user || !(user.credential ? matches(password,user.credential) : user.password===password)) {
     return res.status(401).json({
       statusCode: 401,

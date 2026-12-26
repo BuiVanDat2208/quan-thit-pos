@@ -14,6 +14,7 @@ class _StaffItem {
   final String email;
   final String role;
   final bool isActive;
+  final bool pending;
   final String? createdAt;
 
   const _StaffItem({
@@ -23,6 +24,7 @@ class _StaffItem {
     required this.email,
     required this.role,
     required this.isActive,
+    this.pending = false,
     this.createdAt,
   });
 
@@ -45,7 +47,8 @@ class _StaffItem {
         phone: asStr(j['phone']) ?? '',
         email: asStr(j['email']) ?? '',
         role: (asStr(j['role']) ?? 'CASHIER').toUpperCase(),
-        isActive: j.containsKey('isActive')
+        pending: j['pendingActivation'] == true,
+        isActive: j['active'] is bool ? j['active'] == true : j.containsKey('isActive')
             ? j['isActive'] != false
             : asInt(j['active'] ?? 1) != 0,
         createdAt: asStr(j['createdAt']),
@@ -152,7 +155,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
     }
   }
 
-  Future<void> _showCreateStaffDialog() async {
+  Future<void> _showCreateStaffDialog([_StaffItem? resend]) async {
     final online = !ref.read(settingsProvider).standaloneMode;
     final owner = ref.read(authProvider).user?.role == 'OWNER';
     bool configured = false;
@@ -164,12 +167,18 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
       } catch (_) { unavailable = true; }
     }
     if (!mounted) return;
+    if (resend != null && !configured) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Chưa kết nối được eSMS.')));
+      return;
+    }
     bool sms = configured;
     final formKey = GlobalKey<FormState>();
     final nameCtrl = TextEditingController();
     final phoneCtrl = TextEditingController();
     final passCtrl = TextEditingController();
-    String role = 'CASHIER';
+    nameCtrl.text = resend?.name ?? '';
+    phoneCtrl.text = resend?.phone ?? '';
+    String role = resend?.role ?? 'CASHIER';
     bool obscure = true;
     bool saving = false;
     String? errText;
@@ -199,6 +208,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   TextFormField(
+                    enabled: resend == null && !saving,
                     controller: nameCtrl,
                     textCapitalization: TextCapitalization.words,
                     decoration: const InputDecoration(
@@ -212,6 +222,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                   ),
                   const SizedBox(height: 12),
                   TextFormField(
+                    enabled: resend == null && !saving,
                     controller: phoneCtrl,
                     keyboardType: TextInputType.phone,
                     decoration: const InputDecoration(
@@ -235,7 +246,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Gửi mật khẩu tạm qua SMS'),
                       subtitle: sms ? const Text('Mã có hiệu lực 10 phút. Gửi lại sau 60 giây với cùng tên, số và vai trò.') : null,
-                      value: sms, onChanged: saving ? null : (v) => setDlg(() {
+                      value: sms, onChanged: saving || resend != null ? null : (v) => setDlg(() {
                         sms = v;
                         passCtrl.clear();
                         obscure = true;
@@ -275,12 +286,12 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                       ChoiceChip(
                         label: const Text('Thu ngân'),
                         selected: role == 'CASHIER',
-                        onSelected: (_) => setDlg(() => role = 'CASHIER'),
+                        onSelected: saving || resend != null ? null : (_) => setDlg(() => role = 'CASHIER'),
                       ),
                       ChoiceChip(
                         label: const Text('Quản lý'),
                         selected: role == 'MANAGER',
-                        onSelected: (_) => setDlg(() => role = 'MANAGER'),
+                        onSelected: saving || resend != null ? null : (_) => setDlg(() => role = 'MANAGER'),
                       ),
                     ],
                   ),
@@ -470,11 +481,6 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                               .patch('/users/${item.id}', {
                             'password': newPass,
                           });
-                          try {
-                            await ref
-                                .read(localDbProvider)
-                                .updateLocalUserPassword(item.id, newPass);
-                          } catch (_) {}
                         } else {
                           await ref
                               .read(localDbProvider)
@@ -632,7 +638,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _showCreateStaffDialog,
+        onPressed: () => _showCreateStaffDialog(),
         icon: const Icon(Icons.person_add_alt_1_rounded),
         label: const Text('Tạo nhân viên bằng SĐT'),
       ),
@@ -792,6 +798,8 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                                           : item.email,
                                       style: const TextStyle(fontSize: 12.5),
                                     ),
+                                    if (item.pending && item.isActive)
+                                      const Text('Chờ kích hoạt qua SMS', style: TextStyle(color: Colors.orange)),
                                     if (!item.isActive)
                                       const Text(
                                         'Đang bị khóa',
@@ -803,9 +811,11 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                                       ),
                                   ],
                                 ),
-                                trailing: PopupMenuButton<String>(
+                                trailing: item.isOwner ? null : PopupMenuButton<String>(
                                   onSelected: (action) {
-                                    if (action == 'password') {
+                                    if (action == 'resend') {
+                                      _showCreateStaffDialog(item);
+                                    } else if (action == 'password') {
                                       _changeStaffPassword(item);
                                     } else if (action == 'toggle') {
                                       _toggleStaffActive(item);
@@ -814,6 +824,9 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                                     }
                                   },
                                   itemBuilder: (_) => [
+                                    if (item.pending && item.isActive && user?.role == 'OWNER')
+                                      const PopupMenuItem(value:'resend', child:Text('Gửi lại SMS')),
+                                    if (!item.pending && !item.isOwner)
                                     const PopupMenuItem(
                                       value: 'password',
                                       child: ListTile(

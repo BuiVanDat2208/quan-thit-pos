@@ -210,7 +210,7 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   const activated=await call('/auth/login',{...temp,newPassword:password});
   assert.equal(activated.user.credential,undefined);
   assert.equal(activated.user.sessions,undefined);
-  assert.equal((await call('/auth/me',null,200,activated.accessToken)).phone,temp.identifier);
+  assert.equal((await call('/auth/me',undefined,200,activated.accessToken)).phone,temp.identifier);
   await call('/auth/login',temp,401);
   await call('/auth/login',{identifier:payload.phone,password});
   await call(invite,payload,409,owner);

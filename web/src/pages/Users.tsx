@@ -7,6 +7,7 @@ import Modal from '../components/Modal';
 import { toast } from '../components/Toast';
 
 interface StaffRow {
+  pendingActivation?: boolean;
   id: string;
   name?: string;
   fullName?: string;
@@ -369,12 +370,17 @@ export default function Users() {
                       }`}
                     >
                       <span className={`h-1.5 w-1.5 rounded-full ${active ? 'bg-emerald-500' : 'bg-rose-500'}`} />
-                      {active ? 'Hoạt động' : 'Đã khóa'}
+                      {active ? u.pendingActivation ? 'Chờ kích hoạt SMS' : 'Hoạt động' : 'Đã khóa'}
                     </span>
                   </td>
                   <td className="whitespace-nowrap text-right">
                     <div className="inline-flex flex-wrap justify-end gap-1.5">
-                      <button
+                      {u.pendingActivation && active && status.data && currentUser?.role==='OWNER' && <button type="button"
+                        className="rounded-lg bg-amber-50 px-3 py-2 font-semibold text-amber-900" onClick={()=>{
+                          openCreateModal();
+                          setForm({name,phone:u.phone || '',role:u.role,storeIds:u.storeIds||[],email:'',password:''});
+                        }}>Gửi lại SMS</button>}
+                      {!isOwner && !u.pendingActivation && <button
                         type="button"
                         className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
                         onClick={() => {
@@ -386,14 +392,14 @@ export default function Users() {
                         title="Đổi mật khẩu đăng nhập"
                       >
                         🔑 Đổi MK
-                      </button>
-                      <button
+                      </button>}
+                      {!isOwner && <button
                         type="button"
                         className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
                         onClick={() => openEditModal(u)}
                       >
                         ✏️ Sửa
-                      </button>
+                      </button>}
                       {!isOwner && !isSelf && (
                         <>
                           <button
