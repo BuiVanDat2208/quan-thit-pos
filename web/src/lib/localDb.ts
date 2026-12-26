@@ -593,6 +593,11 @@ function computeOrderDiscountLocal(
   return { discountType: 'AMOUNT', discountPercent: pct, discount: amount };
 }
 
+export function isOpenTakeaway(order: LocalOrder) {
+  return (order.status === 'PENDING_PAYMENT' || order.status === 'DRAFT') &&
+    (Number(order.total) > Number(order.paid || 0) || Number(order.total) === 0);
+}
+
 function applyDiscountUpdateLocal(order: LocalOrder, body: Record<string, unknown>): boolean {
   if (
     body.discount === undefined &&
@@ -690,43 +695,6 @@ const OFFICIAL_MENU_PRODUCTS: LocalProduct[] = [
   { id: 'prod-qt-du05', sku: 'QT-DU05', barcode: '', name: 'Nước lọc', unit: 'Chai', price: 10000, cost: 4000, trackStock: false, categoryId: 'cat-2' },
   { id: 'prod-qt-du06', sku: 'QT-DU06', barcode: '', name: 'Bia Sài Gòn', unit: 'Chai', price: 20000, cost: 12000, trackStock: false, categoryId: 'cat-2' },
 ];
-
-function ensureOfficialMenuSeededLocal(db: LocalDbSchema): boolean {
-  let changed = false;
-  const catIdByName = new Map<string, string>();
-  db.categories.forEach((c) => {
-    if (c.name) catIdByName.set(c.name.trim().toLowerCase(), c.id);
-  });
-  for (const offCat of OFFICIAL_CATEGORIES) {
-    const key = offCat.name.trim().toLowerCase();
-    const exists = db.categories.find((c) => c.id === offCat.id || c.name.trim().toLowerCase() === key);
-    if (!exists) {
-      db.categories.push({ ...offCat });
-      catIdByName.set(key, offCat.id);
-      changed = true;
-    } else {
-      catIdByName.set(key, exists.id);
-    }
-  }
-  const catNameById = new Map(OFFICIAL_CATEGORIES.map((c) => [c.id, c.name]));
-  for (const offProd of OFFICIAL_MENU_PRODUCTS) {
-    const normSku = offProd.sku.trim().toLowerCase();
-    const normName = offProd.name.trim().toLowerCase();
-    const exists = db.products.find(
-      (p) =>
-        p.id === offProd.id ||
-        (p.sku && p.sku.trim().toLowerCase() === normSku) ||
-        p.name.trim().toLowerCase() === normName,
-    );
-    if (!exists) {
-      const catName = catNameById.get(offProd.categoryId) || '';
-      const resolvedCatId = catIdByName.get(catName.trim().toLowerCase()) || offProd.categoryId;
-      db.products.push({ ...offProd, categoryId: resolvedCatId });
-      changed = true;
-    }
-  }
-  return changed;
-}
 
 function createDefaultEInvoiceConfig(): LocalEInvoiceConfig {
   return {
@@ -871,51 +839,39 @@ export function mergeDefaults(existingDb: unknown): LocalDbSchema {
 }
 
 function loadDb(): LocalDbSchema {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const merged = mergeDefaults(parsed);
-        const menuAdded = ensureOfficialMenuSeededLocal(merged);
-        const rawObj = parsed as Record<string, unknown>;
-        const needsSave =
-          menuAdded ||
-          Number(rawObj.version || 0) < merged.version ||
-          !Array.isArray(rawObj.cashbook) ||
-          !Array.isArray(rawObj.payroll) ||
-          !Array.isArray(rawObj.notifications) ||
-          !Array.isArray(rawObj.einvoices) ||
-          !rawObj.einvoiceConfig ||
-          (Array.isArray(rawObj.users) &&
-            rawObj.users.some((u: unknown) => !(u as LocalUser)?.password));
-        if (needsSave) {
-          saveDb(merged);
-        }
-        return merged;
-      }
-    }
-  } catch {
-    /* fall through to legacy migration */
+  // Never fall back to a new store when an existing snapshot cannot be read.
+  const current = localStorage.getItem(STORAGE_KEY);
+  const raw = current ?? localStorage.getItem(LEGACY_V3_STORAGE_KEY);
+  if (raw === null) {
+    const clean = createCleanDb();
+    saveDb(clean);
+    return clean;
   }
-
+  let parsed: Record<string, unknown>;
   try {
-    const rawV3 = localStorage.getItem(LEGACY_V3_STORAGE_KEY);
-    if (rawV3) {
-      const parsedV3 = JSON.parse(rawV3) as unknown;
-      if (parsedV3 && typeof parsedV3 === 'object' && !Array.isArray(parsedV3)) {
-        const migrated = mergeDefaults(parsedV3);
-        saveDb(migrated);
-        return migrated;
-      }
+    parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+        !Array.isArray(parsed.orders) || !Array.isArray(parsed.products) ||
+        !Array.isArray(parsed.users) || !parsed.users.length) throw new Error();
+    const defaults = createCleanDb();
+    for (const [key, value] of Object.entries(defaults)) {
+      if (Array.isArray(value) && key in parsed && !Array.isArray(parsed[key])) throw new Error();
     }
+    if (!Number.isInteger(Number(parsed.version ?? 0)) ||
+        Number(parsed.version ?? 0) > defaults.version) throw new Error();
   } catch {
-    /* ignore corrupt legacy v3 data */
+    throw new Error('Không đọc được dữ liệu POS. Đã dừng ghi để giữ bản gốc. Không xóa dữ liệu trình duyệt.');
   }
-
-  const clean = createCleanDb();
-  saveDb(clean);
-  return clean;
+  const merged = mergeDefaults(parsed);
+  if (current === null || Number(parsed.version ?? 0) < merged.version) {
+    // Legacy data stays under its original key. Keep the exact pre-upgrade bytes.
+    if (current !== null) {
+      const backup = STORAGE_KEY + '-before-v' + merged.version;
+      if (localStorage.getItem(backup) === null) localStorage.setItem(backup, current);
+    }
+    saveDb(merged);
+  }
+  return merged;
 }
 
 function mergeCollectionByKeys<T extends object>(
@@ -1000,7 +956,7 @@ function saveDb(db: LocalDbSchema): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
   } catch {
-    /* ignore quota errors */
+    throw new Error('Không lưu được dữ liệu POS. Kiểm tra dung lượng thiết bị và đơn hàng trước khi thử lại.');
   }
 }
 
@@ -2500,7 +2456,7 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
       if (!isTakeaway) return false;
       if (includeAll) return true;
       if (params.status) return o.status === params.status;
-      return o.status === 'PENDING_PAYMENT' || o.status === 'DRAFT';
+      return isOpenTakeaway(o);
     });
     if (q) {
       const term = q.trim().toLowerCase();
@@ -2701,6 +2657,9 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
   const orderItemsMatch = path.match(/^\/orders\/([^/]+)\/items$/);
   if (orderItemsMatch && method === 'POST') {
     const order = db.orders.find((o) => o.id === orderItemsMatch[1]);
+    if (order?.orderType === 'TAKEAWAY' && !isOpenTakeaway(order)) {
+      return makeLocalError('Đơn mang về đã đóng', 409, config);
+    }
     if (!order) return makeResponse({ message: 'Không tìm thấy đơn hàng' }, config, 404);
     const prodMap = new Map(db.products.map((p) => [p.id, p]));
     const rawItems = Array.isArray(body.items)
@@ -2814,11 +2773,21 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
   const orderVietQrMatch = path.match(/^\/orders\/([^/]+)\/vietqr$/);
   if (orderVietQrMatch && method === 'POST') {
     const order = db.orders.find((o) => o.id === orderVietQrMatch[1]);
-    if (order && applyDiscountUpdateLocal(order, body)) {
+    if (!order) return makeLocalError('Không tìm thấy đơn hàng', 404, config);
+    if (order.orderType === 'TAKEAWAY' && !isOpenTakeaway(order)) {
+      return makeLocalError('Đơn mang về đã đóng', 409, config);
+    }
+    order.paid = Number(order.paid || 0);
+    const changed = applyDiscountUpdateLocal(order, body);
+    const amount = Math.max(0, order.total - order.paid);
+    if (!amount || (body.amount != null && Number(body.amount) !== amount)) {
+      return makeLocalError('Số tiền VietQR không hợp lệ. Vui lòng tải lại đơn.', 409, config);
+    }
+    if (changed) {
       saveDb(db);
     }
     const bank = db.bankAccounts.find((b) => b.isDefault) || db.bankAccounts[0] || DEFAULT_BANK_ACCOUNT;
-    const amount = order ? Math.max(0, order.total - order.paid) || order.total : 0;
+
     const rawCode = order?.code || 'ORDER';
     const content = rawCode.startsWith('QT') ? rawCode : `QT${rawCode}`;
     const bankName = bank.bankName || BANK_NAMES[bank.bankBin] || 'MB Bank';
@@ -2845,102 +2814,108 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
   const orderPayMatch = path.match(/^\/orders\/([^/]+)\/pay$/);
   if (orderPayMatch && method === 'POST') {
     const order = db.orders.find((o) => o.id === orderPayMatch[1]);
-    if (order) {
-      applyDiscountUpdateLocal(order, body);
-      const payMethod = String(body.method || 'CASH');
-      const amount = Math.max(0, Math.round(Number(body.amount ?? Math.max(0, order.total - order.paid))));
-      if (payMethod === 'DEBT') {
-        order.debt = Math.max(0, order.total - order.paid);
-        if (order.customerId) {
-          const cust = db.customers.find((c) => c.id === order.customerId);
-          if (cust) cust.debt = Number(cust.debt || 0) + order.debt;
-        }
-        order.payments.push({ id: genId('pay'), method: 'DEBT', amount, status: 'DEBT', createdAt: new Date().toISOString() });
+    if (!order) return makeLocalError('Không tìm thấy đơn hàng', 404, config);
+    if (order.orderType === 'TAKEAWAY' && !isOpenTakeaway(order)) {
+      return makeLocalError('Đơn mang về đã đóng', 409, config);
+    }
+    order.paid = Number(order.paid || 0);
+    applyDiscountUpdateLocal(order, body);
+    const payMethod = String(body.method || 'CASH');
+    const amount = Math.max(0, Math.round(Number(body.amount ?? Math.max(0, order.total - order.paid))));
+    if (order.orderType === 'TAKEAWAY' && amount !== order.total - order.paid) {
+      return makeLocalError('Số tiền không khớp. Vui lòng tải lại đơn mang về.', 409, config);
+    }
+    if (payMethod === 'DEBT') {
+      order.status = 'PAID';
+      order.debt = Math.max(0, order.total - order.paid);
+      if (order.customerId) {
+        const cust = db.customers.find((c) => c.id === order.customerId);
+        if (cust) cust.debt = Number(cust.debt || 0) + order.debt;
+      }
+      order.payments.push({ id: genId('pay'), method: 'DEBT', amount, status: 'DEBT', createdAt: new Date().toISOString() });
+      releaseTableForOrder(db, order.id);
+    } else {
+      order.paid = Math.min(order.total, order.paid + amount);
+      order.debt = Math.max(0, order.total - order.paid);
+      if (order.paid >= order.total) {
+        order.status = 'PAID';
         releaseTableForOrder(db, order.id);
-      } else {
-        order.paid = Math.min(order.total, order.paid + amount);
-        order.debt = Math.max(0, order.total - order.paid);
-        if (order.paid >= order.total) {
-          order.status = 'PAID';
-          releaseTableForOrder(db, order.id);
-          if (db.einvoiceConfig.autoIssue && db.einvoiceConfig.connected) {
-            issueEInvoiceForOrder(db, order);
-          }
-        }
-        order.payments.push({ id: genId('pay'), method: payMethod, amount, status: 'SUCCESS', createdAt: new Date().toISOString() });
-
-        const openShift = db.shifts.find((s) => s.storeId === order.storeId && !s.closedAt);
-        if (openShift) {
-          if (payMethod === 'CASH') {
-            openShift.cashSales += amount;
-            openShift.expectedCash = openShift.openingCash + openShift.cashSales;
-          } else if (payMethod === 'VIETQR') {
-            openShift.vietqrSales += amount;
-          } else {
-            openShift.cardSales += amount;
-          }
-          openShift.totalSales += amount;
-          openShift.orderCount += 1;
+        if (db.einvoiceConfig.autoIssue && db.einvoiceConfig.connected) {
+          issueEInvoiceForOrder(db, order);
         }
       }
-      const actor = resolveCurrentUser(db, config);
-      const defaultBank = db.bankAccounts.find((b) => b.isDefault) || db.bankAccounts[0] || DEFAULT_BANK_ACCOUNT;
-      const placeLabel =
-        order.orderType === 'TAKEAWAY'
-          ? `Mang về #${order.takeawayCode || order.code}`
-          : order.tableName || 'Mang về';
-      const methodLabel =
-        payMethod === 'CASH'
-          ? 'Tiền mặt'
-          : payMethod === 'VIETQR'
-            ? 'VietQR'
-            : payMethod === 'CARD'
-              ? 'Thẻ'
-              : 'Ghi nợ';
-      recordNotificationAndSync(
-        db,
-        order.storeId,
-        {
-          title:
-            payMethod === 'DEBT'
-              ? `Ghi công nợ ${money(amount)} • ${placeLabel}`
-              : `Thanh toán +${money(amount)} • ${placeLabel}`,
-          message: `TK: ${defaultBank.accountNo} • ĐH #${order.code} (${methodLabel})`,
-          type: 'payment',
-          category: 'payment',
-          actorName: actor.name,
-          orderId: order.id,
-          orderCode: order.code,
-          tableName: placeLabel,
-          amount,
-          method: payMethod,
-        },
-        {
-          lastPaymentAmount: amount,
-          lastPaymentMethod: payMethod,
-          lastOrderCode: order.code,
-        },
-      );
-      broadcastLocalEvent('payment.received', {
+      order.payments.push({ id: genId('pay'), method: payMethod, amount, status: 'SUCCESS', createdAt: new Date().toISOString() });
+
+      const openShift = db.shifts.find((s) => s.storeId === order.storeId && !s.closedAt);
+      if (openShift) {
+        if (payMethod === 'CASH') {
+          openShift.cashSales += amount;
+          openShift.expectedCash = openShift.openingCash + openShift.cashSales;
+        } else if (payMethod === 'VIETQR') {
+          openShift.vietqrSales += amount;
+        } else {
+          openShift.cardSales += amount;
+        }
+        openShift.totalSales += amount;
+        openShift.orderCount += 1;
+      }
+    }
+    const actor = resolveCurrentUser(db, config);
+    const defaultBank = db.bankAccounts.find((b) => b.isDefault) || db.bankAccounts[0] || DEFAULT_BANK_ACCOUNT;
+    const placeLabel =
+      order.orderType === 'TAKEAWAY'
+        ? `Mang về #${order.takeawayCode || order.code}`
+        : order.tableName || 'Mang về';
+    const methodLabel =
+      payMethod === 'CASH'
+        ? 'Tiền mặt'
+        : payMethod === 'VIETQR'
+          ? 'VietQR'
+          : payMethod === 'CARD'
+            ? 'Thẻ'
+            : 'Ghi nợ';
+    recordNotificationAndSync(
+      db,
+      order.storeId,
+      {
+        title:
+          payMethod === 'DEBT'
+            ? `Ghi công nợ ${money(amount)} • ${placeLabel}`
+            : `Thanh toán +${money(amount)} • ${placeLabel}`,
+        message: `TK: ${defaultBank.accountNo} • ĐH #${order.code} (${methodLabel})`,
+        type: 'payment',
+        category: 'payment',
+        actorName: actor.name,
         orderId: order.id,
         orderCode: order.code,
-        orderType: order.orderType,
-        takeawayCode: order.takeawayCode,
-        storeId: order.storeId,
-        tableId: order.tableId || undefined,
         tableName: placeLabel,
         amount,
         method: payMethod,
-        total: order.total,
-        bankAccountNo: defaultBank.accountNo,
-        createdByName: actor.name,
-        createdByRole: actor.role,
-        message: `Đã nhận ${money(amount)} (${methodLabel}) — đơn #${order.code} (${placeLabel})`,
-        at: new Date().toISOString(),
-      });
-      return makeResponse(order, config);
-    }
-    return makeResponse({ ok: true }, config);
+      },
+      {
+        lastPaymentAmount: amount,
+        lastPaymentMethod: payMethod,
+        lastOrderCode: order.code,
+      },
+    );
+    broadcastLocalEvent('payment.received', {
+      orderId: order.id,
+      orderCode: order.code,
+      orderType: order.orderType,
+      takeawayCode: order.takeawayCode,
+      storeId: order.storeId,
+      tableId: order.tableId || undefined,
+      tableName: placeLabel,
+      amount,
+      method: payMethod,
+      total: order.total,
+      bankAccountNo: defaultBank.accountNo,
+      createdByName: actor.name,
+      createdByRole: actor.role,
+      message: `Đã nhận ${money(amount)} (${methodLabel}) — đơn #${order.code} (${placeLabel})`,
+      at: new Date().toISOString(),
+    });
+    return makeResponse(order, config);
   }
 
   const orderCancelMatch = path.match(/^\/orders\/([^/]+)\/cancel$/);

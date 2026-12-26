@@ -1445,12 +1445,23 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
   final _orderNoteCtrl = TextEditingController();
   bool _submitting = false;
 
+  int _amountDue(CartState cart) {
+    if (cart.isTakeaway && cart.activeTakeawayOrderId != null) {
+      for (final order in ref.read(takeawayOrdersProvider).orders) {
+        if (order.id == cart.activeTakeawayOrderId) {
+          return (cart.total - order.paid).clamp(0, cart.total).toInt();
+        }
+      }
+    }
+    return cart.total;
+  }
+
   @override
   void initState() {
     super.initState();
     final cart = ref.read(posCartProvider);
     _discountCtrl.text = initNumText(cart.discountValue);
-    _paidCtrl.text = initNumText(cart.total);
+    _paidCtrl.text = initNumText(_amountDue(cart));
     _orderNoteCtrl.text = cart.note;
   }
 
@@ -1808,13 +1819,22 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       return;
     }
 
+    if (_submitting) return;
+    if ((_method == 'CASH' && parseMoneyInput(_paidCtrl.text) < _amountDue(cart)) ||
+        (_method == 'VIETQR' && _amountDue(cart) <= 0)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Vui lòng kiểm tra lại số tiền thanh toán.')),
+      );
+      return;
+    }
+
     setState(() => _submitting = true);
     final clientId = const Uuid().v4();
     final storeId = ref.read(selectedStoreIdProvider);
     final paidInput = _method == 'DEBT' ? 0 : parseMoneyInput(_paidCtrl.text);
     final payAmount = _method == 'CASH'
-        ? (paidInput >= cart.total ? cart.total : paidInput)
-        : (_method == 'DEBT' ? 0 : cart.total);
+        ? (paidInput >= _amountDue(cart) ? _amountDue(cart) : paidInput)
+        : (_method == 'DEBT' ? 0 : _amountDue(cart));
     final cartTableName = cart.isTakeaway ? null : cart.tableName;
     final cartTakeawayCode = cart.isTakeaway ? cart.takeawayCode : null;
     final cartItemCount = cart.itemCount;
@@ -1858,8 +1878,23 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
 
     try {
       final api = ref.read(apiClientProvider);
-      final orderRes = await api.post('/orders', orderPayload);
-      final order = Order.fromJson(asMap(orderRes.data));
+      final existingId = cart.isTakeaway ? cart.activeTakeawayOrderId : null;
+      final reuse = existingId != null && !existingId.startsWith('ta-');
+      final orderRes = reuse
+          ? await api.get('/orders/$existingId')
+          : await api.post('/orders', orderPayload);
+      var order = Order.fromJson(asMap(orderRes.data));
+      if (cart.isTakeaway) {
+        if (order.id.isEmpty || order.status == 'PAID' ||
+            order.total - order.paid != _amountDue(cart)) {
+          await ref.read(takeawayOrdersProvider.notifier).load();
+          throw StateError('Đơn đã thay đổi. Vui lòng kiểm tra lại trong Đơn mang về.');
+        }
+        ref.read(posCartProvider.notifier).bindTakeawayOrder(order.id);
+        if (!reuse && existingId != null) {
+          await ref.read(takeawayOrdersProvider.notifier).removeTakeawayOrder(existingId);
+        }
+      }
       if (!mounted) return;
       final rootNav = Navigator.of(context, rootNavigator: true);
       final messenger = ScaffoldMessenger.of(context);
@@ -1872,12 +1907,12 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       if (_method == 'VIETQR') {
         VietQrResult qr;
         try {
-          final qrRes = await api.post('/orders/${order.id}/vietqr');
+          final qrRes = await api.post('/orders/${order.id}/vietqr', {'amount': _amountDue(cart)});
           qr = VietQrResult.fromJson(asMap(qrRes.data));
           if (qr.qrString.isEmpty) {
             qr = buildLocalVietQr(
               orderCode: order.code,
-              amount: cart.total,
+              amount: _amountDue(cart),
               bankBin: settings.bankBin,
               bankName: settings.bankName,
               accountNo: settings.accountNo,
@@ -1885,9 +1920,10 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
             );
           }
         } catch (_) {
+          if (cart.isTakeaway) rethrow;
           qr = buildLocalVietQr(
             orderCode: order.code,
-            amount: cart.total,
+            amount: _amountDue(cart),
             bankBin: settings.bankBin,
             bankName: settings.bankName,
             accountNo: settings.accountNo,
@@ -1922,12 +1958,12 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
         return;
       }
 
-      if (_method != 'DEBT' || payAmount > 0) {
-        await api.post('/orders/${order.id}/pay', {
-          'method': _method,
-          'amount': _method == 'DEBT' ? 0 : payAmount,
-        });
-      }
+      final result = await api.post('/orders/${order.id}/pay', {
+        'method': _method,
+        'amount': _method == 'DEBT' ? _amountDue(cart) : payAmount,
+      });
+      order = Order.fromJson(asMap(result.data));
+      if (order.status != 'PAID') throw StateError('Đơn chưa thanh toán hết');
 
       final staffName = ref.read(authProvider).user?.name ?? 'Nhân viên';
       final targetLabel = cart.effectiveTableName;
@@ -1994,7 +2030,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
         }
       }
     } catch (e) {
-      if (isNetworkError(e)) {
+      if (!cart.isTakeaway && isNetworkError(e)) {
         await _checkoutOfflineOrStandalone(
           cart: cart,
           clientId: clientId,
@@ -2017,7 +2053,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
     final cart = ref.watch(posCartProvider);
     final tables = ref.watch(tablesProvider).tables;
     final paidInput = parseMoneyInput(_paidCtrl.text);
-    final change = paidInput - cart.total;
+    final change = paidInput - _amountDue(cart);
     final dropdownOptions = [
       'Mang về',
       ...tables.map((t) => t.name),
@@ -2036,11 +2072,12 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
             padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
             child: Row(
               children: [
-                const Text(
-                  'Giỏ hàng & Thanh toán',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                const Expanded(
+                  child: Text(
+                    'Giỏ hàng & Thanh toán',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
                 ),
-                const Spacer(),
                 TextButton(
                   onPressed: () {
                     ref.read(posCartProvider.notifier).clear();
@@ -2186,7 +2223,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                     child: ListTile(
                       onTap: () async {
                         await widget.onEditItem(item);
-                        _paidCtrl.text = '${ref.read(posCartProvider).total}';
+                        _paidCtrl.text = '${_amountDue(ref.read(posCartProvider))}';
                       },
                       title: Text(
                         item.product.name,
@@ -2230,7 +2267,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                                   .read(posCartProvider.notifier)
                                   .updateQty(item.lineId, item.qty - 1);
                               _paidCtrl.text =
-                                  '${ref.read(posCartProvider).total}';
+                                  '${_amountDue(ref.read(posCartProvider))}';
                             },
                           ),
                           Text(
@@ -2244,7 +2281,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                                   .read(posCartProvider.notifier)
                                   .updateQty(item.lineId, item.qty + 1);
                               _paidCtrl.text =
-                                  '${ref.read(posCartProvider).total}';
+                                  '${_amountDue(ref.read(posCartProvider))}';
                             },
                           ),
                         ],
@@ -2293,7 +2330,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                                   .setDiscountType(idx == 0 ? 'PERCENT' : 'AMOUNT');
                               final next = ref.read(posCartProvider);
                               _discountCtrl.text = initNumText(next.discountValue);
-                              _paidCtrl.text = initNumText(next.total);
+                              _paidCtrl.text = initNumText(_amountDue(next));
                               setState(() {});
                             },
                             constraints: const BoxConstraints(
@@ -2330,7 +2367,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                                     .read(posCartProvider.notifier)
                                     .setDiscountInput(parseMoneyInput(v));
                                 final next = ref.read(posCartProvider);
-                                _paidCtrl.text = initNumText(next.total);
+                                _paidCtrl.text = initNumText(_amountDue(next));
                                 setState(() {});
                               },
                             ),
@@ -2355,7 +2392,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                                           .setDiscountInput(pct);
                                       final next = ref.read(posCartProvider);
                                       _discountCtrl.text = '$pct';
-                                      _paidCtrl.text = initNumText(next.total);
+                                      _paidCtrl.text = initNumText(_amountDue(next));
                                       setState(() {});
                                     },
                                   ),
@@ -2371,7 +2408,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                                           .setDiscountInput(amt);
                                       final next = ref.read(posCartProvider);
                                       _discountCtrl.text = '$amt';
-                                      _paidCtrl.text = initNumText(next.total);
+                                      _paidCtrl.text = initNumText(_amountDue(next));
                                       setState(() {});
                                     },
                                   ),
@@ -2439,7 +2476,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 6,
-                    children: [cart.total, 100000, 200000, 500000, 1000000]
+                    children: [_amountDue(cart), 100000, 200000, 500000, 1000000]
                         .toSet()
                         .map(
                           (amt) => ActionChip(
@@ -2476,20 +2513,21 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     const Text('Giảm giá:'),
-                    Text('-${fmtMoney(cart.discount)}'),
+                    Text('-${fmtMoney(cart.effectiveDiscount)}'),
                   ],
                 ),
                 const Divider(),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 8,
                   children: [
                     const Text(
-                      'TỔNG THANH TOÁN:',
+                      'CẦN THANH TOÁN:',
                       style:
                           TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                     ),
                     Text(
-                      fmtMoney(cart.total),
+                      fmtMoney(_amountDue(cart)),
                       style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
@@ -2504,7 +2542,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
 
           // Nút Lưu bàn / Lưu Mang về (Gửi bếp) + Thanh toán ngay
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+            padding: EdgeInsets.fromLTRB(14, 8, 14, 14 + MediaQuery.paddingOf(context).bottom),
             child: Row(
               children: [
                 Expanded(
@@ -2550,8 +2588,8 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                           )
                         : Text(
                             _method == 'VIETQR'
-                                ? 'VietQR (${fmtMoney(cart.total)})'
-                                : 'Thanh toán ngay (${fmtMoney(cart.total)})',
+                                ? 'VietQR (${fmtMoney(_amountDue(cart))})'
+                                : 'Thanh toán ngay (${fmtMoney(_amountDue(cart))})',
                             style: const TextStyle(
                               fontSize: 14.5,
                               fontWeight: FontWeight.bold,

@@ -111,23 +111,23 @@ export default function VietQrPanel({
           <img
             src={dynamicUrl}
             alt="VietQR Động"
-            className="mx-auto h-64 w-64 rounded-xl border border-slate-200 bg-white p-2 object-contain shadow-sm"
+            className="mx-auto aspect-square h-auto w-64 max-w-full rounded-xl border border-slate-200 bg-white p-2 object-contain shadow-sm"
           />
 
           <div className="space-y-1.5 rounded-xl bg-slate-50 p-3 text-left text-sm border border-slate-200">
-            <div className="flex justify-between">
+            <div className="flex flex-wrap justify-between gap-x-2">
               <span className="text-slate-500">Ngân hàng:</span>
               <b>{bankName}</b>
             </div>
-            <div className="flex justify-between">
+            <div className="flex flex-wrap justify-between gap-x-2">
               <span className="text-slate-500">Số tài khoản:</span>
               <b className="font-mono text-slate-900">{accountNo}</b>
             </div>
-            <div className="flex justify-between">
+            <div className="flex flex-wrap justify-between gap-x-2">
               <span className="text-slate-500">Chủ tài khoản:</span>
               <b>{accountName}</b>
             </div>
-            <div className="flex justify-between">
+            <div className="flex flex-wrap justify-between gap-x-2">
               <span className="text-slate-500">Số tiền chính xác:</span>
               <b className="text-lg text-brand-600">{money(amt)}</b>
             </div>
@@ -163,7 +163,7 @@ export default function VietQrPanel({
             <img
               src={staticUrl}
               alt="VietQR Tĩnh MB Bank"
-              className="mx-auto h-56 w-56 rounded-lg object-contain"
+              className="mx-auto aspect-square h-auto w-56 max-w-full rounded-lg object-contain"
             />
             <div className="mt-2 rounded-lg bg-brand-50 p-2 text-xs text-slate-700">
               <div className="font-bold text-brand-700">{bankName} • {accountNo}</div>

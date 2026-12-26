@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { api, listOf } from '../lib/api';
 import { fmt, isoDate, money } from '../lib/format';
-import { LocalDiningTable, LocalOrder } from '../lib/localDb';
+import { isOpenTakeaway, LocalDiningTable, LocalOrder } from '../lib/localDb';
 import { Role, useAuth } from '../store/auth';
 import { useMoneySync } from '../store/notifications';
 import {
@@ -80,7 +80,7 @@ export default function Dashboard() {
 
   const { data: takeawayData } = useQuery({
     queryKey: ['takeaway-orders', storeId],
-    queryFn: async () => listOf<LocalOrder>((await api.get('/orders/takeaway')).data),
+    queryFn: async () => listOf<LocalOrder>((await api.get('/orders/takeaway')).data).filter(isOpenTakeaway),
   });
 
   const { data: salesByDay } = useQuery({

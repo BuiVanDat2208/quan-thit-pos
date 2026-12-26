@@ -145,10 +145,7 @@ class LocalDb {
         await _ensureOfficialMenuSeededInDb(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
-        // Zero-Data-Loss Migration Guarantee:
-        // Với mọi bản nâng cấp từ version >= 7 trở đi, KHÔNG BAO GIỜ xóa bất kỳ
-        // dòng dữ liệu nào ở bất kỳ bảng nào — chỉ thêm bảng/cột mới bằng
-        // CREATE TABLE IF NOT EXISTS / ALTER TABLE ... ADD COLUMN.
+        // Chỉ bổ sung cấu trúc khi nâng cấp. Không đặt lại dữ liệu hay thực đơn.
         if (oldVersion < 2) {
           await db.execute('''
             CREATE TABLE IF NOT EXISTS notifications (
@@ -177,13 +174,10 @@ class LocalDb {
           await _createV6Tables(db);
         }
         if (oldVersion < 7) {
-          await _wipeAllDataKeepOwnerInDb(db);
+          await _ensureOwnerOnlyInDb(db);
         }
         if (oldVersion < 8) {
           await _createV8Tables(db);
-        }
-        if (oldVersion < 9) {
-          await _ensureOfficialMenuSeededInDb(db);
         }
       },
     );
@@ -392,7 +386,7 @@ class LocalDb {
         'active': 1,
         'createdAt': nowIso,
       },
-      conflictAlgorithm: ConflictAlgorithm.replace,
+      conflictAlgorithm: ConflictAlgorithm.ignore,
     );
   }
 

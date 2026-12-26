@@ -453,6 +453,10 @@ class PosCartNotifier extends StateNotifier<CartState> {
   }
 
   /// Nạp đơn Mang về đang chờ lên POS để thêm món hoặc thanh toán.
+  void bindTakeawayOrder(String id) {
+    state = state.copyWith(activeTakeawayOrderId: id);
+  }
+
   void loadFromTakeawayOrder(Order order) {
     final cartItems = order.items
         .map(
@@ -584,22 +588,23 @@ class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
     final localList = await db.getTakeawayOrders();
 
     final merged = <String, Order>{
-      for (final o in localList) o.id: o,
+      for (final o in localList)
+        if (o.status == 'PENDING_PAYMENT' && (o.total == 0 || o.total > o.paid))
+          o.id: o,
     };
 
     if (!_ref.read(settingsProvider).standaloneMode) {
       try {
-        final res = await _ref.read(apiClientProvider).get('/orders', query: {
-          'status': 'PENDING_PAYMENT',
-          'page': 1,
-          'limit': 50,
-        });
-        final remote = unwrapList(res.data)
-            .map((e) => Order.fromJson(asMap(e)))
-            .where((o) => o.isTakeaway && o.status == 'PENDING_PAYMENT')
-            .toList();
+        final res = await _ref.read(apiClientProvider).get('/orders/takeaway',
+            query: {'page': 1, 'limit': 500});
+        final remote = unwrapList(res.data).map((e) => Order.fromJson(asMap(e)));
+        // Only local drafts are authoritative when the server is reachable.
+        merged.removeWhere((id, _) => !id.startsWith('ta-'));
         for (final r in remote) {
-          merged[r.id] = r;
+          if ((r.status == 'PENDING_PAYMENT' || r.status == 'DRAFT') &&
+              (r.total == 0 || r.total > r.paid)) {
+            merged[r.id] = r;
+          }
         }
       } catch (_) {}
     }
@@ -645,7 +650,7 @@ class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
           ? null
           : cart.packagingNote.trim(),
       subtotal: cart.subtotal,
-      discount: cart.discount,
+      discount: cart.effectiveDiscount,
       total: cart.total,
       paid: 0,
       debt: cart.total,
@@ -671,7 +676,7 @@ class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
           if (order.packagingNote != null) 'packagingNote': order.packagingNote,
           'tableName': order.tableName,
           'status': 'PENDING_PAYMENT',
-          'discount': cart.discount,
+          'discount': cart.effectiveDiscount,
           'note': orderNote.trim(),
           'items': orderItems.map((e) => e.toJson()).toList(),
         };

@@ -7,7 +7,7 @@ import { cacheGet, cacheSet, queueOrder } from '../lib/offline';
 import { PaymentReceived } from '../lib/socket';
 import { announcePayment } from '../lib/speech';
 import {
-  getLocalDefaultBankAccountNo,
+  isOpenTakeaway, getLocalDefaultBankAccountNo,
   LocalDiningTable,
   LocalOrder,
   ProductModifier,
@@ -272,7 +272,7 @@ export default function Pos() {
 
   const { data: takeawayOrdersData } = useQuery({
     queryKey: ['takeaway-orders', storeId],
-    queryFn: async () => listOf<LocalOrder>((await api.get('/orders/takeaway')).data),
+    queryFn: async () => listOf<LocalOrder>((await api.get('/orders/takeaway')).data).filter(isOpenTakeaway),
   });
 
   const tables = tablesData || [];
@@ -612,6 +612,8 @@ export default function Pos() {
   const total = Math.max(0, subtotal - Math.min(subtotal, totalDiscount));
   const grandTotalWithExisting = Math.max(0, discountBase - totalDiscount);
 
+  const previouslyPaid = Number(existingActiveOrder?.paid || 0);
+  const payTargetTotal = Math.max(0, grandTotalWithExisting - previouslyPaid);
   const selectedCustomer = (customers || []).find((c) => c.id === customerId);
 
   const buildReceipt = (
@@ -663,9 +665,9 @@ export default function Pos() {
       subtotal: (existingActiveOrder?.subtotal || 0) + subtotal,
       discount: (existingActiveOrder?.discount || 0) + totalDiscount,
       total: grandTotalWithExisting,
-      paid,
-      change: payMethod === 'CASH' ? Math.max(0, paid - grandTotalWithExisting) : 0,
-      debt: Math.max(0, grandTotalWithExisting - paid),
+      paid: paid + previouslyPaid,
+      change: payMethod === 'CASH' ? Math.max(0, paid - payTargetTotal) : 0,
+      debt: Math.max(0, payTargetTotal - paid),
       method: payMethod,
       offline,
     };
@@ -728,7 +730,7 @@ export default function Pos() {
     if (!qrOrder) return;
     const onPay = (ev: Event) => {
       const p = (ev as CustomEvent<PaymentReceived>).detail;
-      if (p.orderId === qrOrder.id || p.orderCode === qrOrder.code) {
+      if (p.orderId ? p.orderId === qrOrder.id : p.orderCode === qrOrder.code) {
         const payAmt = p.amount || qrOrder.qr.amount || grandTotalWithExisting;
         const mvCode = p.takeawayCode || qrOrder.takeawayCode;
         const rec = buildReceipt(qrOrder.code, payAmt, 'VIETQR', false, mvCode);
@@ -900,7 +902,7 @@ export default function Pos() {
   const openPayModal = (m: PayMethod = 'CASH') => {
     if (!cart.length && !existingActiveOrder) return toast.info('Giỏ hàng đang trống');
     setMethod(m);
-    setCashGiven(grandTotalWithExisting);
+    setCashGiven(payTargetTotal);
     setQrOrder(null);
     setPayOpen(true);
   };
@@ -942,24 +944,36 @@ export default function Pos() {
     resetCart();
   };
 
+  // The order and its items already exist once the server has issued a QR.
+  const returnToTakeaways = () => {
+    resetCart();
+    qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
+    nav('/tables?tab=takeaway', { replace: true });
+  };
+
   const handleCheckout = async () => {
     if (!cart.length && !existingActiveOrder) return;
     if (method === 'DEBT' && !customerId) {
       return toast.error('Vui lòng chọn khách hàng để ghi công nợ');
     }
 
-    const payTargetTotal = grandTotalWithExisting;
     const paidAmt = method === 'CASH' ? Math.max(0, cashGiven) : method === 'DEBT' ? 0 : payTargetTotal;
 
+    if (submitting) return;
+    if (method === 'CASH' && paidAmt < payTargetTotal) return toast.error('Tiền khách đưa chưa đủ.');
+    if (method === 'VIETQR' && !payTargetTotal) return toast.error('Không còn tiền cần chuyển khoản.');
+    if (activeTakeawayOrderId && orderMode === 'TAKEAWAY' && !existingTakeawayOrder) {
+      return toast.error('Đơn mang về không còn trong danh sách chờ. Vui lòng tải lại.');
+    }
     if (!navigator.onLine && !standaloneMode) {
-      if (method === 'VIETQR') return toast.error('VietQR cần kết nối mạng');
+      if (existingActiveOrder || method === 'VIETQR') return toast.error('Cần kết nối máy chủ để thanh toán đơn này.');
       await saveOffline(method, paidAmt);
       return;
     }
 
+    let targetOrderId = '';
     setSubmitting(true);
     try {
-      let targetOrderId = '';
       let targetOrderCode = '';
       let takeawayCode = existingTakeawayOrder?.takeawayCode;
 
@@ -1011,37 +1025,20 @@ export default function Pos() {
         });
       }
 
+      const settlement = {
+        amount: payTargetTotal,
+        discountType: existingActiveOrder?.discount || promoDiscount ? 'AMOUNT' : discountType,
+        discountPercent: discountType === 'PERCENT' ? Math.min(100, Math.max(0, Number(manualDiscount || 0))) : undefined,
+        discount: totalDiscount + Number(existingActiveOrder?.discount || 0),
+      };
       if (method === 'VIETQR') {
-        const qr = (
-          await api.post(`/orders/${targetOrderId}/vietqr`, {
-            discountType,
-            discountPercent: discountType === 'PERCENT' ? Math.min(100, Math.max(0, Number(manualDiscount || 0))) : undefined,
-            discount: totalDiscount,
-            amount: payTargetTotal,
-          })
-        ).data as VietQrInfo;
+        const qr = (await api.post<VietQrInfo>(`/orders/${targetOrderId}/vietqr`, settlement)).data;
         setQrOrder({ id: targetOrderId, code: targetOrderCode, qr, takeawayCode });
-        setSubmitting(false);
         return;
       }
 
-      if (method === 'DEBT') {
-        await api.post(`/orders/${targetOrderId}/pay`, {
-          method: 'DEBT',
-          amount: payTargetTotal,
-          discountType,
-          discountPercent: discountType === 'PERCENT' ? Math.min(100, Math.max(0, Number(manualDiscount || 0))) : undefined,
-          discount: totalDiscount,
-        });
-      } else {
-        await api.post(`/orders/${targetOrderId}/pay`, {
-          method,
-          amount: Math.min(payTargetTotal, paidAmt),
-          discountType,
-          discountPercent: discountType === 'PERCENT' ? Math.min(100, Math.max(0, Number(manualDiscount || 0))) : undefined,
-          discount: totalDiscount,
-        });
-      }
+      const result = await api.post<LocalOrder>(`/orders/${targetOrderId}/pay`, { ...settlement, method });
+      if (result.data.status !== 'PAID') throw new Error('Đơn chưa được thanh toán hết.');
 
       const rec = buildReceipt(targetOrderCode, paidAmt, method, false, takeawayCode);
       const billModalData = method !== 'DEBT' ? buildPaidBillData(rec, method, payTargetTotal) : null;
@@ -1069,12 +1066,8 @@ export default function Pos() {
         setPaidBill(billModalData);
       }
     } catch (e) {
-      const axErr = e as { message?: string; response?: unknown };
-      if (!axErr.response && method !== 'VIETQR') {
-        await saveOffline(method, paidAmt);
-      } else {
-        toast.error(errMsg(e));
-      }
+      if (orderMode === 'TAKEAWAY' && targetOrderId) returnToTakeaways();
+      toast.error(errMsg(e));
     } finally {
       setSubmitting(false);
     }
@@ -1086,7 +1079,8 @@ export default function Pos() {
     const payAmt = qrOrder.qr.amount || grandTotalWithExisting;
     const mvCode = qrOrder.takeawayCode;
     try {
-      await api.post(`/orders/${qrOrder.id}/pay`, { method: 'VIETQR', amount: payAmt });
+      const result = await api.post<LocalOrder>(`/orders/${qrOrder.id}/pay`, { method: 'VIETQR', amount: payAmt });
+      if (result.data.status !== 'PAID') throw new Error('Đơn chưa được thanh toán hết.');
       const rec = buildReceipt(qrOrder.code, payAmt, 'VIETQR', false, mvCode);
       const billModalData = buildPaidBillData(rec, 'VIETQR', payAmt, qrOrder.qr.bankAccount);
       setLastReceipt(rec);
@@ -1117,7 +1111,6 @@ export default function Pos() {
     }
   };
 
-  const payTargetTotal = grandTotalWithExisting;
   const quickCash = [
     payTargetTotal,
     Math.ceil(payTargetTotal / 10000) * 10000,
@@ -1997,7 +1990,11 @@ export default function Pos() {
       {/* Payment Modal */}
       <Modal
         open={payOpen}
-        onClose={() => !submitting && setPayOpen(false)}
+        onClose={() => {
+          if (submitting) return;
+          if (qrOrder && orderMode === 'TAKEAWAY') returnToTakeaways();
+          else setPayOpen(false);
+        }}
         title={qrOrder ? `Quét mã VietQR — Đơn ${qrOrder.code}` : `Thanh toán (${tableName})`}
         width="max-w-lg"
         preventBackdropClose={Boolean(qrOrder)}
@@ -2008,13 +2005,13 @@ export default function Pos() {
             amount={payTargetTotal}
             qr={qrOrder.qr}
             submitting={submitting}
-            onBack={() => setQrOrder(null)}
+            onBack={() => orderMode === 'TAKEAWAY' ? returnToTakeaways() : setQrOrder(null)}
             onConfirmPaid={confirmQrManually}
           />
         ) : (
           <div className="space-y-4">
             {/* Method tabs */}
-            <div className="grid grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 gap-2 min-[420px]:grid-cols-4">
               {([
                 ['CASH', '💵 Tiền mặt'],
                 ['VIETQR', '📱 VietQR'],
@@ -2034,7 +2031,7 @@ export default function Pos() {
               ))}
             </div>
 
-            <div className="flex items-center justify-between rounded-xl border border-brand-200 bg-brand-50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-200 bg-brand-50 p-3">
               <span className="text-sm font-medium text-slate-700">Tổng thanh toán</span>
               <span className="text-2xl font-extrabold text-brand-600">{money(payTargetTotal)}</span>
             </div>
@@ -2066,13 +2063,6 @@ export default function Pos() {
               </div>
             )}
 
-            {method === 'VIETQR' && (
-              <div className="rounded-lg bg-indigo-50 p-3 text-sm text-indigo-800">
-                Hỗ trợ cả <b>VietQR Động</b> (tự điền số tiền + nội dung <b>QT&lt;mã đơn&gt;</b>) và <b>VietQR Tĩnh</b> (MB Bank{' '}
-                <b>6522082003 — BUI VAN DAT</b>). Khi nhận tiền, Loa Heo Vàng tự động phát tiếng <b>TING!</b> và đọc số tiền!
-              </div>
-            )}
-
             {method === 'DEBT' && (
               <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
                 {selectedCustomer ? (
@@ -2085,7 +2075,7 @@ export default function Pos() {
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
               <button type="button" className="btn-outline" onClick={() => setPayOpen(false)}>
                 Huỷ
               </button>
