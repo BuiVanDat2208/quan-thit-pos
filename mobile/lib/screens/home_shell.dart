@@ -111,7 +111,11 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       }
     });
 
-    _dataChangedSub = socket.dataChangedStream.listen((_) {
+    _dataChangedSub = socket.dataChangedStream.listen((payload) {
+      if (payload['resource']=='notifications') {
+        unawaited(ref.read(liveMoneyProvider.notifier).refresh());
+        return;
+      }
       _scheduleRefresh(full: true);
       _scheduleCloudMirrorSync(const Duration(seconds: 3));
     });
@@ -200,6 +204,8 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
             message,
             type: type,
             id: pushId.isEmpty ? null : pushId,
+            receipt: asStr(payload['receipt']),
+            createdAt: DateTime.tryParse(asStr(payload['createdAt']) ?? ''),
           );
 
       if (type == 'payment' || type == 'payment_received' || type == 'vietqr_confirmed') {

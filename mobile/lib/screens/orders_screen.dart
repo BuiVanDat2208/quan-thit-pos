@@ -273,7 +273,7 @@ class _OrderDetailSheetState extends ConsumerState<_OrderDetailSheet> {
     try {
       if (widget.order.isOfflinePending ||
           ref.read(settingsProvider).standaloneMode) {
-        final newStatus = endpoint == 'refund' ? 'REFUNDED' : 'CANCELLED';
+        const newStatus = 'CANCELLED';
         await ref.read(localDbProvider).updateLocalOrderStatus(
               widget.order.clientId ?? widget.order.id,
               newStatus,
@@ -417,17 +417,7 @@ class _OrderDetailSheetState extends ConsumerState<_OrderDetailSheet> {
                     ),
                     label: Text(hasEInv ? 'Đã xuất HĐĐT' : 'Xuất HĐĐT (NĐ70)'),
                   ),
-                if (o.status == 'PAID')
-                  OutlinedButton.icon(
-                    onPressed:
-                        _busy ? null : () => _actionOrder('refund', 'Hoàn tiền'),
-                    icon: const Icon(Icons.replay, color: Colors.red),
-                    label: const Text(
-                      'Hoàn tiền',
-                      style: TextStyle(color: Colors.red),
-                    ),
-                  ),
-                if (o.status == 'DRAFT' || o.status == 'PENDING_PAYMENT')
+                if (o.paid == 0 && (o.status == 'DRAFT' || o.status == 'PENDING_PAYMENT'))
                   OutlinedButton.icon(
                     onPressed:
                         _busy ? null : () => _actionOrder('cancel', 'Hủy'),

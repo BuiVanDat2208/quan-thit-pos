@@ -10,6 +10,7 @@ export interface AppNotification {
   type: NotificationType;
   read: boolean;
   createdAt: string;
+  receipt?: string;
   actorName?: string;
   orderCode?: string;
   amount?: number;
@@ -17,6 +18,9 @@ export interface AppNotification {
 
 interface NotificationState {
   items: AppNotification[];
+  hidden: string[];
+  scope: string;
+  selectScope: (scope:string)=>void;
   add: (input: {
     id?: string;
     title: string;
@@ -28,7 +32,7 @@ interface NotificationState {
     orderCode?: string;
     amount?: number;
   }) => void;
-  hydrate: (incoming: AppNotification[]) => void;
+  hydrate: (incoming: AppNotification[], hiddenIds?:string[]) => void;
   markRead: (id: string) => void;
   markAllRead: () => void;
   clear: () => void;
@@ -37,11 +41,12 @@ interface NotificationState {
 export const useNotifications = create<NotificationState>()(
   persist(
     (set) => ({
-      items: [],
+      items: [], hidden: [], scope:'',
+      selectScope: scope=>set(s=>s.scope===scope?s:{scope,items:[],hidden:[]}),
       add: ({ id, title, message, type = 'info', read = false, createdAt, actorName, orderCode, amount }) => {
         const entryId = id || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         set((s) => {
-          if (s.items.some((n) => n.id === entryId)) return s;
+          if (s.hidden.includes(entryId) || s.items.some((n) => n.id === entryId)) return s;
           const entry: AppNotification = {
             id: entryId,
             title,
@@ -58,9 +63,10 @@ export const useNotifications = create<NotificationState>()(
           };
         });
       },
-      hydrate: (incoming) => {
-        if (!Array.isArray(incoming) || incoming.length === 0) return;
+      hydrate: (incoming, hiddenIds=[]) => {
+        if (!Array.isArray(incoming)) return;
         set((s) => {
+          const hidden = [...new Set([...s.hidden,...hiddenIds])].slice(-500);
           const map = new Map<string, AppNotification>();
           // Keep existing read state when merging
           s.items.forEach((item) => map.set(item.id, item));
@@ -69,15 +75,16 @@ export const useNotifications = create<NotificationState>()(
             const prev = map.get(inc.id);
             map.set(inc.id, {
               ...inc,
-              type: inc.type || 'info',
+              receipt: inc.receipt || prev?.receipt,
+              type: /payment|vietqr/i.test(inc.type) ? 'payment' : /order/i.test(inc.type) ? 'order' : inc.type || 'info',
               read: prev ? prev.read || Boolean(inc.read) : Boolean(inc.read),
               createdAt: inc.createdAt || new Date().toISOString(),
             });
           });
-          const merged = Array.from(map.values())
+          const merged = Array.from(map.values()).filter(n=>!hidden.includes(n.id))
             .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
             .slice(0, 100);
-          return { items: merged };
+          return { items: merged, hidden };
         });
       },
       markRead: (id) =>
@@ -88,7 +95,7 @@ export const useNotifications = create<NotificationState>()(
         set((s) => ({
           items: s.items.map((n) => ({ ...n, read: true })),
         })),
-      clear: () => set({ items: [] }),
+      clear: () => set(s=>({items:[],hidden:[...new Set([...s.hidden,...s.items.map(n=>n.id)])].slice(-500)})),
     }),
     { name: 'quanthit-notifications' },
   ),

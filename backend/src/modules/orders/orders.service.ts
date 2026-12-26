@@ -293,8 +293,8 @@ export class OrdersService {
     });
     if (!order) throw new NotFoundException('Order not found');
     if (order.status === OrderStatus.CANCELLED) return order;
-    if (order.status === OrderStatus.PAID) {
-      throw new BadRequestException('Paid orders must be refunded instead of cancelled');
+    if (order.status === OrderStatus.PAID || order.status === OrderStatus.REFUNDED || order.paid > 0) {
+      throw new BadRequestException('Không thể hủy đơn đã thanh toán');
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -313,55 +313,8 @@ export class OrdersService {
     return updated;
   }
 
-  async refundOrder(user: AuthUser, orderId: string) {
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId, tenantId: user.tenantId },
-      include: { items: true, payments: true },
-    });
-    if (!order) throw new NotFoundException('Order not found');
-    if (order.status === OrderStatus.REFUNDED) return order;
-    if (order.status === OrderStatus.CANCELLED) {
-      throw new BadRequestException('Cancelled orders cannot be refunded');
-    }
-
-    const updated = await this.prisma.$transaction(async (tx) => {
-      await this.restoreInventoryTx(tx, user.tenantId, order.storeId, order.id, order.code, order.items, user.id);
-
-      await tx.payment.updateMany({
-        where: { orderId: order.id, status: PaymentStatus.COMPLETED },
-        data: { status: PaymentStatus.REFUNDED },
-      });
-
-      if (order.debt > 0 && order.customerId) {
-        const customer = await tx.customer.update({
-          where: { id: order.customerId },
-          data: { debt: { decrement: order.debt } },
-        });
-        await tx.debtTransaction.create({
-          data: {
-            tenantId: user.tenantId,
-            partyType: DebtPartyType.CUSTOMER,
-            customerId: order.customerId,
-            type: DebtTxType.PAYMENT,
-            amount: order.debt,
-            balanceAfter: Math.max(0, customer.debt),
-            refId: order.id,
-            note: `Hoàn nợ do trả hàng đơn ${order.code}`,
-            createdBy: user.id,
-          },
-        });
-      }
-
-      return tx.order.update({
-        where: { id: order.id },
-        data: { status: OrderStatus.REFUNDED, debt: 0 },
-        include: { items: true, payments: true, customer: true },
-      });
-    });
-
-    this.realtime.emitOrderUpdated(order.storeId, updated);
-    this.realtime.emitInventoryUpdated(order.storeId, { storeId: order.storeId, orderId: order.id, action: 'REFUND' });
-    return updated;
+  async refundOrder(_user: AuthUser, _orderId: string) {
+    throw new BadRequestException('Đã tắt hoàn tiền đơn hàng.');
   }
 
   async generateOrderVietQr(user: AuthUser, orderId: string, dto: VietQrOrderDto) {

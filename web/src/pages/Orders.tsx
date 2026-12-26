@@ -53,7 +53,7 @@ const STATUS_META: Record<string, { label: string; cls: string }> = {
   PENDING_PAYMENT: { label: 'Chờ thanh toán', cls: 'bg-amber-100 text-amber-800' },
   PAID: { label: 'Đã thanh toán', cls: 'bg-green-100 text-green-700' },
   CANCELLED: { label: 'Đã huỷ', cls: 'bg-red-100 text-red-700' },
-  REFUNDED: { label: 'Hoàn tiền', cls: 'bg-purple-100 text-purple-700' },
+  REFUNDED: { label: 'Đã hoàn trước đây', cls: 'bg-purple-100 text-purple-700' },
 };
 
 export default function Orders() {
@@ -119,17 +119,6 @@ export default function Orders() {
     onError: (e) => toast.error(errMsg(e)),
   });
 
-  const refundMut = useMutation({
-    mutationFn: (id: string) => api.post(`/orders/${id}/refund`, {}),
-    onSuccess: () => {
-      toast.success('Đã hoàn tiền đơn hàng');
-      setDetail(null);
-      qc.invalidateQueries({ queryKey: ['orders'] });
-      qc.invalidateQueries({ queryKey: ['inventory'] });
-    },
-    onError: (e) => toast.error(errMsg(e)),
-  });
-
   const handlePrint = (o: Order) => {
     printReceipt({
       code: o.code,
@@ -167,7 +156,6 @@ export default function Orders() {
           <option value="PAID">Đã thanh toán</option>
           <option value="PENDING_PAYMENT">Chờ thanh toán</option>
           <option value="CANCELLED">Đã huỷ</option>
-          <option value="REFUNDED">Hoàn tiền</option>
         </select>
       </div>
 
@@ -227,22 +215,13 @@ export default function Orders() {
           detail && (
             <div className="flex w-full flex-wrap justify-between gap-2">
               <div className="flex gap-2">
-                {detail.status === 'PENDING_PAYMENT' && (
+                {detail.status === 'PENDING_PAYMENT' && !Number(detail.paid) && (
                   <button
                     className="btn-danger"
                     disabled={cancelMut.isPending}
                     onClick={() => confirm('Huỷ đơn hàng này?') && cancelMut.mutate(detail.id)}
                   >
                     Huỷ đơn
-                  </button>
-                )}
-                {detail.status === 'PAID' && (
-                  <button
-                    className="btn-outline border-purple-300 text-purple-700"
-                    disabled={refundMut.isPending}
-                    onClick={() => confirm('Hoàn tiền và nhập lại kho cho đơn này?') && refundMut.mutate(detail.id)}
-                  >
-                    Hoàn tiền
                   </button>
                 )}
               </div>

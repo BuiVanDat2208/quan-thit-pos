@@ -2924,6 +2924,7 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
   const orderCancelMatch = path.match(/^\/orders\/([^/]+)\/cancel$/);
   if (orderCancelMatch && method === 'POST') {
     const order = db.orders.find((o) => o.id === orderCancelMatch[1]);
+    if (order && (order.status === 'PAID' || order.status === 'REFUNDED' || Number(order.paid)>0)) throw new Error('Đơn đã thu tiền');
     if (order && order.status !== 'CANCELLED') {
       order.status = 'CANCELLED';
       releaseTableForOrder(db, order.id);
@@ -2934,16 +2935,8 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
     return makeResponse(order || { ok: true }, config);
   }
 
-  const orderRefundMatch = path.match(/^\/orders\/([^/]+)\/refund$/);
-  if (orderRefundMatch && method === 'POST') {
-    const order = db.orders.find((o) => o.id === orderRefundMatch[1]);
-    if (order && order.status !== 'REFUNDED') {
-      order.status = 'REFUNDED';
-      releaseTableForOrder(db, order.id);
-      order.items.forEach((it) => adjustStock(db, order.storeId, it.productId, it.qty));
-      saveDb(db);
-    }
-    return makeResponse(order || { ok: true }, config);
+  if (method === 'POST' && /^\/orders\/[^/]+\/refund$/.test(path)) {
+    throw new Error('Đã tắt hoàn tiền đơn hàng.');
   }
 
   const orderGetMatch = path.match(/^\/orders\/([^/]+)$/);

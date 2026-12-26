@@ -62,6 +62,11 @@ class NotificationSheet extends ConsumerWidget {
     final notifState = ref.watch(notificationProvider);
     final cs = Theme.of(context).colorScheme;
 
+    Future<void> sync(Future<bool> result) async {
+      if (!await result && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Chưa đồng bộ được trạng thái thông báo.')));
+      }
+    }
     return DraggableScrollableSheet(
       expand: false,
       initialChildSize: 0.72,
@@ -80,50 +85,22 @@ class NotificationSheet extends ConsumerWidget {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
-            child: Row(
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                const Icon(Icons.notifications_active_outlined, size: 22),
-                const SizedBox(width: 8),
-                Text(
-                  'Thông báo',
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.bold),
-                ),
-                if (notifState.unreadCount > 0) ...[
-                  const SizedBox(width: 8),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.red.shade600,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      '${notifState.unreadCount} mới',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-                const Spacer(),
-                if (notifState.unreadCount > 0)
+                Text('Thông báo',style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.bold)),
+                Wrap(children:[
                   TextButton(
-                    onPressed: () =>
-                        ref.read(notificationProvider.notifier).markAllRead(),
-                    child: const Text('Đọc tất cả'),
+                    onPressed: notifState.unreadCount==0 ? null : () => sync(ref.read(notificationProvider.notifier).markAllRead()),
+                    child: const Text('Đọc hết'),
                   ),
-                if (notifState.items.isNotEmpty)
                   TextButton(
-                    onPressed: () =>
-                        ref.read(notificationProvider.notifier).clearAll(),
-                    child:
-                        const Text('Xóa', style: TextStyle(color: Colors.red)),
+                    style: TextButton.styleFrom(foregroundColor:cs.error),
+                    onPressed: notifState.items.isEmpty ? null : () => sync(ref.read(notificationProvider.notifier).clearAll()),
+                    child: const Text('Xóa'),
                   ),
+                ]),
               ],
             ),
           ),
@@ -192,6 +169,8 @@ class NotificationSheet extends ConsumerWidget {
                           children: [
                             const SizedBox(height: 2),
                             Text(n.message, style: const TextStyle(fontSize: 13)),
+                            if (n.receipt!=null) Padding(padding:const EdgeInsets.only(top:6),
+                              child:Text('Xem món và số tiền ›',style:TextStyle(color:cs.primary,fontWeight:FontWeight.w600))),
                             const SizedBox(height: 4),
                             Text(
                               _formatRelativeTime(n.createdAt),
@@ -203,10 +182,14 @@ class NotificationSheet extends ConsumerWidget {
                           ],
                         ),
                         onTap: () {
-                          if (!n.isRead) {
-                            ref
-                                .read(notificationProvider.notifier)
-                                .markRead(n.id);
+                          if (!n.isRead) sync(ref.read(notificationProvider.notifier).markRead(n.id));
+                          if (n.receipt!=null) {
+                            showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+                              scrollable:true,
+                              title:const Text('Chi tiết thanh toán'),
+                              content:Text(n.receipt!),
+                              actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Đóng'))],
+                            ));
                           }
                         },
                       );

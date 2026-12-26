@@ -206,7 +206,23 @@ const MOBILE_PRIMARY_PATHS = ['/dashboard', '/tables', '/pos', '/orders'] as con
 export default function Layout() {
   const { user, storeId, stores, setStores, setStoreId, setSession, accessToken, logoutLocal, refreshToken, standaloneMode } = useAuth();
   const { speakerEnabled, toggleSpeaker } = useSettings();
-  const { items: notifications, markRead, markAllRead, clear: clearNotifications } = useNotifications();
+  const scope = JSON.stringify([getApiRoot(),user?.id,storeId]);
+  const bell = useNotifications();
+  const notifications = bell.scope === scope ? bell.items : [];
+  const [receiptId,setReceiptId] = useState('');
+  useEffect(()=>{useNotifications.getState().selectScope(scope);setReceiptId('');},[scope]);
+  function changeInbox(action:'read'|'clear',id?:string) {
+    const ids = notifications.filter(n=>id ? n.id===id : action==='clear'||!n.read).map(n=>n.id);
+    if (!ids.length) return;
+    if (action==='clear') {bell.clear();setReceiptId('');}
+    else if (id) bell.markRead(id);
+    else bell.markAllRead();
+    if (!standaloneMode) void api.post('/notifications/state',{action,ids}).catch(()=>{
+      toast.error('Đã lưu trên máy này. Chưa đồng bộ được thông báo.');
+    });
+  }
+  const markAllRead = ()=>changeInbox('read');
+  const clearNotifications = ()=>changeInbox('clear');
   const moneySync = useMoneySync();
   const nav = useNavigate();
   const location = useLocation();
@@ -342,6 +358,7 @@ export default function Layout() {
       const d = res.data as SyncMoneyEvent & {
         money?: SyncMoneyEvent;
         notifications?: AppNotification[];
+        hiddenIds?: string[];
       };
       const m: SyncMoneyEvent | undefined = d?.money || d;
       if (m) {
@@ -358,13 +375,13 @@ export default function Layout() {
           updatedAt: m.updatedAt || m.at || new Date().toISOString(),
         });
       }
-      if (Array.isArray(d?.notifications) && d.notifications.length > 0) {
-        useNotifications.getState().hydrate(d.notifications);
+      if (Array.isArray(d?.notifications) && useNotifications.getState().scope===scope) {
+        useNotifications.getState().hydrate(d.notifications,d.hiddenIds);
       }
     } catch {
       /* ignore hydration errors when backend/offline unavailable */
     }
-  }, [accessToken, storeId]);
+  }, [accessToken, storeId, scope]);
 
   useEffect(() => {
     void hydrateRealtimeState();
@@ -450,11 +467,13 @@ export default function Layout() {
       const dedupId = p.id || `${p.title || ''}:${p.orderCode || p.orderId || ''}:${p.amount || ''}`;
       if (isDuplicate('notification.push', dedupId)) return;
 
+      if (p.id) useNotifications.getState().hydrate([{...p, id:p.id,title:p.title||'Thông báo',message:p.message||p.body||'',
+        type: (p.type||'info') as NotificationType, read:false,createdAt:p.createdAt||p.at||new Date().toISOString()} as AppNotification]);
       const title = p.title || 'Thông báo mới';
       const body = p.body || p.message || '';
       const category: HeadsUpCategory =
         p.category ||
-        (p.type === 'payment' ? 'payment' : p.type === 'order' ? 'order' : 'info');
+        (/payment|vietqr/i.test(p.type||'') ? 'payment' : /order/i.test(p.type||'') ? 'order' : 'info');
       const actor = 'actorName' in p ? p.actorName : 'createdByName' in p ? p.createdByName : undefined;
       const amount = Number(p.amount ?? 0);
 
@@ -585,6 +604,7 @@ export default function Layout() {
 
     const handleDataChanged = (p?: DataChangedEvent) => {
       if (p?.storeId && p.storeId !== storeId) return;
+      if (String(p?.resource)==='notifications') {void hydrateRealtimeState();return;}
       if (p?.resource === 'orders' || p?.resource === 'tables') {
         queueRefresh('tables', 'orders', 'takeaway-orders', 'takeaway', 'reports',
           'report-summary', 'shift-current', 'inventory', 'products', 'pos-products',
@@ -920,7 +940,11 @@ export default function Layout() {
             <button
               key={n.id}
               type="button"
-              onClick={() => markRead(n.id)}
+              onClick={() => {
+                if (!n.read) changeInbox('read',n.id);
+                if (n.receipt) setReceiptId(old=>old===n.id?'':n.id);
+              }}
+              aria-expanded={n.receipt ? receiptId===n.id : undefined}
               className={`flex w-full items-start gap-3 px-4 py-3 text-left transition hover:bg-slate-50 active:bg-slate-100/70 ${
                 !n.read ? 'bg-brand-50/40' : 'bg-white'
               }`}
@@ -936,6 +960,10 @@ export default function Layout() {
                 <p className="mt-0.5 whitespace-normal break-words text-xs leading-relaxed text-slate-600">
                   {n.message}
                 </p>
+                {n.receipt && <>
+                  <span className="mt-2 block text-xs font-bold text-brand-700">{receiptId===n.id?'Thu gọn ▴':'Xem món và số tiền ▾'}</span>
+                  {receiptId===n.id && <span className="mt-2 block whitespace-pre-line break-words rounded-xl border bg-white p-3 text-sm tabular-nums text-slate-800">{n.receipt}</span>}
+                </>}
                 <div className="mt-1 text-[11px] font-medium text-slate-400 tabular-nums">
                   {dt(n.createdAt)}
                 </div>
@@ -1318,17 +1346,17 @@ export default function Layout() {
                   <div className="absolute right-0 z-50 mt-2 hidden w-96 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl md:block">
                     <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-4 py-3">
                       <span className="text-sm font-bold text-slate-900">
-                        Thông báo ({notifications.length})
+                        Thông báo
                       </span>
                       <div className="flex items-center gap-3 text-xs">
                         {unreadCount > 0 && (
                           <button type="button" className="font-semibold text-brand-600 hover:underline" onClick={markAllRead}>
-                            Đã đọc hết
+                            Đọc hết
                           </button>
                         )}
                         {notifications.length > 0 && (
                           <button type="button" className="text-slate-500 hover:text-red-600 hover:underline" onClick={clearNotifications}>
-                            Xóa tất cả
+                            Xóa
                           </button>
                         )}
                       </div>
@@ -1531,7 +1559,7 @@ export default function Layout() {
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
               <div className="min-w-0">
                 <h2 className="truncate text-base font-extrabold text-slate-900">
-                  Thông báo ({notifications.length})
+                  Thông báo
                 </h2>
               </div>
               <div className="flex shrink-0 items-center gap-2">
@@ -1542,7 +1570,7 @@ export default function Layout() {
                     className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-700 active:scale-95"
                   >
                     <IconCheck size={13} />
-                    <span>Đã đọc hết</span>
+                    <span>Đọc hết</span>
                   </button>
                 )}
                 {notifications.length > 0 && (

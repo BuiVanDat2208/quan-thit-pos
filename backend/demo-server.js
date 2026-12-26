@@ -831,6 +831,9 @@ function pushAndBroadcastNotification(storeId, notif = {}) {
     createdAt: notif.createdAt || nowIso(),
   };
 
+  if (notif.method) entry.method=notif.method;
+  const receipt=paymentReceipt(entry);
+  if (receipt) entry.receipt=receipt;
   db.notifications.unshift(entry);
   if (db.notifications.length > 100) {
     db.notifications.length = 100;
@@ -2756,7 +2759,7 @@ api.post('/orders/:id/pay', (req, res) => {
   });
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);
   pushAndBroadcastNotification(order.storeId, {
-    type: 'PAYMENT_RECEIVED',
+    type: 'PAYMENT_RECEIVED', method,
     title: payTitle,
     message: payMessage,
     amount,
@@ -2775,6 +2778,8 @@ api.post('/orders/:id/pay', (req, res) => {
 api.post('/orders/:id/cancel', (req, res) => {
   const order = db.orders.find((o) => o.id === req.params.id);
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
+  if (!['DRAFT','PENDING_PAYMENT'].includes(order.status) || Number(order.paid)>0)
+    return res.status(409).json({message:'Không thể hủy đơn đã thu tiền hoặc đã đóng.'});
   order.status = 'CANCELLED';
   freeTableForOrder(order);
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);
@@ -2783,15 +2788,8 @@ api.post('/orders/:id/cancel', (req, res) => {
   res.json(order);
 });
 
-api.post('/orders/:id/refund', (req, res) => {
-  const order = db.orders.find((o) => o.id === req.params.id);
-  if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
-  order.status = 'REFUNDED';
-  realtime.to(`store:${order.storeId}`).emit('order.updated', order);
-  realtime.to(`store:${order.storeId}`).emit('sync.money', computeLiveMoneySummary(order.storeId));
-  emitDataChanged(order.storeId, 'orders', 'refunded', getActorUser(req), { id: order.id });
-  res.json(order);
-});
+api.post('/orders/:id/refund', (_req,res) =>
+  res.status(410).json({message:'Đã tắt hoàn tiền đơn hàng.'}));
 
 // ======================== HÓA ĐƠN ĐIỆN TỬ & CHỮ KÝ SỐ (NĐ 70) ========================
 api.get('/einvoice/config', (_req, res) => {
@@ -2877,7 +2875,7 @@ async function confirmVietQrPayment(order, bankAccount, providerTxId) {
   realtime.to(`store:${order.storeId}`).emit('payment.received', payload);
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);
   pushAndBroadcastNotification(order.storeId, {
-    type: 'VIETQR_CONFIRMED',
+    type: 'VIETQR_CONFIRMED', method:'VIETQR',
     title,
     message,
     amount: remaining,
@@ -3519,11 +3517,60 @@ api.post('/payroll/:id/pay', (req, res) => {
 });
 
 // ======================== NOTIFICATIONS & REALTIME MONEY SYNC ========================
-api.get('/notifications', (req, res) => {
+function paymentReceipt(n) {
+  if (!['PAYMENT_RECEIVED','VIETQR_CONFIRMED'].includes(n.type)) return undefined;
+  const order = db.orders.find(o=>o.id===n.orderId && o.storeId===n.storeId);
+  if (!order?.items?.length) return undefined;
+  const money = value => Number(value || 0).toLocaleString('vi-VN')+' đ';
+  const rows = order.items.map(i=>{
+    const name = i.productName || i.product?.name || i.name || db.products.find(p=>p.id===i.productId)?.name || 'Món';
+    const modifiers = (Array.isArray(i.modifiers) ? i.modifiers : []).map(m=>m?.name).filter(Boolean);
+    return [name + (modifiers.length?' · '+modifiers.join(', '):''),
+      i.qty+' × '+money(i.price)+(i.discount?' − '+money(i.discount):'')+' = '+money(i.total ?? i.qty*i.price-(i.discount||0)),
+      i.note ? 'Ghi chú: '+i.note : null].filter(Boolean).join('\n');
+  });
+  return ['Đơn #'+order.code,...rows,
+    'Tạm tính: '+money(order.subtotal),
+    order.discount ? 'Giảm giá: −'+money(order.discount) : null,
+    'Tổng đơn: '+money(order.total),
+    (n.method==='DEBT' ? 'Ghi nợ: ' : 'Thanh toán lần này: ')+money(n.amount)
+  ].filter(Boolean).join('\n\n');
+}
+
+function inbox(req) {
+  const user = resolveUserFromToken(req.headers.authorization);
   const storeId = getStoreId(req);
-  const limit = Math.max(1, Math.min(100, Number(req.query.limit || 100)));
-  const list = db.notifications.filter((n) => !storeId || !n.storeId || n.storeId === storeId);
-  res.json({ data: list.slice(0, limit), total: list.length });
+  const hiddenIds = [], notifications = [];
+  for (const n of db.notifications) {
+    if (n.storeId && n.storeId!==storeId) continue;
+    const {readBy=[],hiddenFor=[],...item} = n;
+    if (hiddenFor.includes(user?.id)) { hiddenIds.push(n.id); continue; }
+    const read = readBy.includes(user?.id);
+    notifications.push({...item, read, isRead:read, receipt:item.receipt || paymentReceipt(item)});
+  }
+  return {notifications,hiddenIds};
+}
+
+api.post('/notifications/state', (req,res)=>{
+  const user = resolveUserFromToken(req.headers.authorization);
+  if (!user) return res.status(401).json({message:'Vui lòng đăng nhập lại.'});
+  const {action,ids} = req.body || {};
+  if (!['read','clear'].includes(action) || !Array.isArray(ids) || ids.length>250)
+    return res.status(400).json({message:'Thao tác thông báo không hợp lệ.'});
+  const storeId = getStoreId(req);
+  const field = action==='clear'?'hiddenFor':'readBy';
+  for (const n of db.notifications) {
+    if ((n.storeId && n.storeId!==storeId) || !ids.includes(n.id)) continue;
+    n[field] ||= [];
+    if (!n[field].includes(user.id)) n[field].push(user.id);
+  }
+  emitDataChanged(storeId,'notifications',action,user);
+  res.json({ok:true});
+});
+api.get('/notifications', (req,res)=>{
+  const {notifications,hiddenIds}=inbox(req);
+  const limit = Math.max(1,Math.min(100,Number(req.query.limit || 100)));
+  res.json({data:notifications.slice(0,limit),total:notifications.length,hiddenIds});
 });
 
 api.get('/sync/online-devices', (req, res) => {
@@ -3535,12 +3582,10 @@ api.get('/sync/online-devices', (req, res) => {
 api.get('/sync/realtime-state', (req, res) => {
   const storeId = getStoreId(req);
   const money = computeLiveMoneySummary(storeId);
-  const notifications = db.notifications
-    .filter((n) => !storeId || !n.storeId || n.storeId === storeId)
-    .slice(0, 50);
+  const {notifications,hiddenIds} = inbox(req);
   res.json({
     money,
-    notifications,
+    notifications, hiddenIds,
     onlineDevices: getOnlineDevices(storeId),
     occupiedTables: money.occupiedTables,
     activeTakeawayCount: money.activeTakeawayCount,

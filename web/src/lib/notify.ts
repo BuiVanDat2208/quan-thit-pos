@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { useAuth } from '../store/auth';
 import { useNotifications, NotificationType } from '../store/notifications';
 import {
   broadcastLocalEvent,
@@ -173,7 +174,8 @@ export function pushPhoneAlert(payload: PhoneAlertPayload): void {
   sendNativeNotification(`${appName} • ${payload.title}`, payload.body, payload.dedupKey || id);
 
   // 3) Bell Notification Center
-  if (!payload.skipBell) {
+  // Online payment history comes from notification.push with its stable ID and receipt.
+  if (!payload.skipBell && (category!=='payment' || !!payload.id || useAuth.getState().standaloneMode)) {
     useNotifications.getState().add({
       id: payload.id,
       title: payload.title,

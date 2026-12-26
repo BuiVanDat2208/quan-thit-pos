@@ -74,15 +74,14 @@ class LiveMoneyNotifier extends StateNotifier<LiveMoneyState> {
 
     if (!settings.standaloneMode) {
       try {
+        final inbox = _ref.read(notificationProvider.notifier);
         final res = await _ref.read(apiClientProvider).get('/sync/realtime-state');
         final data = asMap(res.data);
         if (data.isNotEmpty) {
           applyRealtimePayload(data, markLive: true);
           final rawNotifs = data['notifications'];
-          if (rawNotifs is List && rawNotifs.isNotEmpty) {
-            await _ref
-                .read(notificationProvider.notifier)
-                .hydrateFromServer(rawNotifs);
+          if (rawNotifs is List) {
+            await inbox.hydrateFromServer(rawNotifs, data['hiddenIds'] as List? ?? const []);
           }
           state = state.copyWith(loading: false);
           return;
