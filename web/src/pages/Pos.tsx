@@ -248,7 +248,7 @@ export default function Pos() {
     if (modeParam === 'takeaway') {
       setOrderMode('TAKEAWAY');
       setSelectedTableId('');
-      if (oId) setActiveTakeawayOrderId(oId);
+      setActiveTakeawayOrderId(oId || '');
     } else if (tId) {
       setOrderMode('DINE_IN');
       setSelectedTableId(tId);
@@ -633,7 +633,7 @@ export default function Pos() {
         : selectedTable?.name || 'Tại bàn';
     const combinedItems = [
       ...(existingActiveOrder?.items || []).map((it) => ({
-        name: it.product?.name || it.name,
+        name: it.productName || it.product?.name || it.name || 'Món ăn',
         qty: it.qty,
         price: it.price,
         discount: it.discount,
@@ -805,6 +805,9 @@ export default function Pos() {
     if (orderMode === 'DINE_IN' && selectedTableId && !selectedTable) {
       return toast.error('Chưa tải được bàn. Vui lòng kiểm tra lại.');
     }
+    if (orderMode === 'TAKEAWAY' && activeTakeawayOrderId && !existingTakeawayOrder) {
+      return toast.error('Đơn chưa tải xong hoặc đã đóng. Vui lòng mở lại danh sách mang về.');
+    }
     const originalOrder = searchParams.get('orderId');
     if (orderMode === 'DINE_IN' && selectedTableId === searchParams.get('tableId') &&
         originalOrder && selectedTable?.activeOrder?.id !== originalOrder) {
@@ -813,6 +816,7 @@ export default function Pos() {
     savingOrder.current = true;
     setSubmitting(true);
     try {
+      let saved: LocalOrder;
       let orderId = '';
       let orderCode = '';
       let takeawayCode = existingTakeawayOrder?.takeawayCode;
@@ -831,16 +835,23 @@ export default function Pos() {
             sendToKitchen: true,
           })
         ).data as LocalOrder;
+        saved = updated;
         orderId = updated.id;
         orderCode = updated.code;
         takeawayCode = updated.takeawayCode || takeawayCode;
       } else {
         const created = (await api.post('/orders', buildOrderPayload(true))).data as LocalOrder;
+        saved = created;
         orderId = created.id;
         orderCode = created.code;
         takeawayCode = created.takeawayCode;
       }
       if (!orderId) throw new Error('Máy chủ chưa xác nhận đơn.');
+      if (orderMode === 'TAKEAWAY' && isOpenTakeaway(saved)) {
+        const queryKey = ['takeaway-orders', storeId];
+        await qc.cancelQueries({queryKey, exact: true});
+        qc.setQueryData<LocalOrder[]>(queryKey, rows => [saved, ...(rows || []).filter(o => o.id !== saved.id)]);
+      }
       for (const key of ['tables', 'orders', 'takeaway-orders', 'inventory']) {
         void qc.invalidateQueries({ queryKey: [key] });
       }
@@ -1128,16 +1139,43 @@ export default function Pos() {
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
 
+  const history = existingActiveOrder && (
+    <section className="mb-3 min-w-0 rounded-2xl border border-amber-200 bg-amber-50 p-3" aria-label="Món đã gọi">
+      <div className="flex flex-wrap items-center justify-between gap-1 text-sm font-bold text-amber-950">
+        <span>{tableName} · Đã gọi</span>
+        <span className="tabular-nums">{money(existingActiveOrder.total)}</span>
+      </div>
+      <ul className="mt-1 max-h-36 divide-y divide-amber-200/60 overflow-y-auto text-sm">
+        {existingActiveOrder.items.map((it, i) => (
+          <li key={it.id || i} className="flex items-start gap-2 py-1.5">
+            <span className="font-bold text-amber-800">{it.qty}×</span>
+            <div className="min-w-0 flex-1 break-words font-medium">
+              {it.productName || it.product?.name || it.name || 'Món ăn'}
+              <div className="text-xs font-normal text-slate-600">
+                {[...(it.modifiers || []).map(m => m.name), it.note].filter(Boolean).join(' · ')}
+              </div>
+            </div>
+            <span className="tabular-nums">{money(it.total ?? Math.max(0, it.qty * (it.price + (it.modifiers || []).reduce((sum,m)=>sum + Number(m.price || 0),0)) - (it.discount || 0)))}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
   return (
-    <div className="grid min-h-[calc(100vh-7.5rem)] grid-cols-1 gap-4 pb-16 lg:h-[calc(100vh-7.5rem)] lg:grid-cols-12 lg:pb-0">
-      {orderMode === 'DINE_IN' && selectedTable && cart.length > 0 && (
-        <button type="button" disabled={submitting} onClick={handleSaveAndSendKitchen}
-          className="btn-primary fixed inset-x-3 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-30 min-h-12 shadow-lg lg:hidden">
-          {submitting ? 'Đang lưu…' : `Gửi bếp · ${selectedTable.name} · ${cart.reduce((n, i) => n + i.qty, 0)} món`}
-        </button>
+    <div className="pos-workspace grid min-h-[calc(100vh-7.5rem)] grid-cols-1 gap-4 pb-16 lg:h-[calc(100vh-7.5rem)] lg:grid-cols-12 lg:pb-0">
+      {(orderMode === 'TAKEAWAY' || selectedTable) && cart.length > 0 && (
+        <div className="fixed inset-x-3 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-30 flex gap-2 rounded-2xl border bg-white p-2 shadow-xl lg:hidden">
+          <button type="button" className="btn-outline flex-1 tabular-nums" onClick={() => document.getElementById('pos-cart')?.scrollIntoView({block:'start'})}>
+            Giỏ · {cart.reduce((n, i) => n + i.qty, 0)} món mới
+          </button>
+          <button type="button" disabled={submitting} onClick={handleSaveAndSendKitchen} className="btn-primary min-h-12 flex-1">
+            {submitting ? 'Đang lưu…' : orderMode === 'TAKEAWAY' ? 'Lưu mang về' : 'Gửi bếp'}
+          </button>
+        </div>
       )}
       {/* Left: Ultra-Fast Product Catalog */}
       <div className="flex min-h-0 flex-col lg:col-span-7 xl:col-span-8">
+        {history && <div className="lg:hidden">{history}</div>}
         {scanMode && (
           <div className="mb-2 flex items-center justify-between rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">
             <span>
@@ -1403,7 +1441,7 @@ export default function Pos() {
                 </div>
 
                 {/* Price + Inline - / qty / + stepper when in cart */}
-                <div className="mt-2 flex items-center justify-between gap-1 pt-1">
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-1 pt-1">
                   <div>
                     <span className="text-sm font-extrabold text-brand-600">{money(p.price)}</span>
                     <span className="text-[10px] text-slate-400">/{p.unit || 'Đĩa'}</span>
@@ -1456,7 +1494,7 @@ export default function Pos() {
       </div>
 
       {/* Right: Cart, 2-Tab Dine-In / Takeaway & Checkout */}
-      <div className="card flex min-h-0 flex-col p-3 lg:col-span-5 xl:col-span-4">
+      <div id="pos-cart" className="card flex min-h-0 min-w-0 scroll-mt-20 flex-col overflow-y-auto p-3 lg:col-span-5 xl:col-span-4">
         {/* Prominent 2-Tab Segmented Toggle: 🌿 Ngoài sân vs 🛍️ Mang về */}
         <div className="mb-2 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
           <button
@@ -1596,23 +1634,7 @@ export default function Pos() {
           </div>
         )}
 
-        {/* Existing Open Order Banner (for Adding Items to Table OR Takeaway #MV01) */}
-        {existingActiveOrder && (
-          <div className="mb-2 rounded-xl border border-amber-200 bg-amber-50 p-2 text-xs">
-            <div className="flex items-center justify-between font-bold text-amber-900">
-              <span>
-                {orderMode === 'TAKEAWAY'
-                  ? `🛍️ Mang về #${existingActiveOrder.takeawayCode || existingActiveOrder.code}`
-                  : `🍽️ ${selectedTable?.name} • #${existingActiveOrder.code}`}
-              </span>
-              <span className="text-brand-700">{money(existingActiveOrder.total)}</span>
-            </div>
-            <div className="mt-0.5 text-amber-700">
-              Đang có {existingActiveOrder.items.length} món đã gọi. Món mới thêm sẽ gộp vào đơn này!
-            </div>
-          </div>
-        )}
-
+        {history && <div className="hidden lg:block">{history}</div>}
         {/* Customer & Promo */}
         <div className="mb-2 grid grid-cols-2 gap-1.5">
           <select className="input py-1 text-xs" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
@@ -1860,11 +1882,11 @@ export default function Pos() {
           <div className="grid grid-cols-2 gap-2 pt-1">
             <button
               type="button"
-              className="btn bg-amber-500 py-2.5 text-xs font-extrabold text-white hover:bg-amber-600 sm:text-sm"
+              className="btn bg-amber-100 py-2.5 text-xs font-bold text-amber-950 hover:bg-amber-200 sm:text-sm"
               disabled={!cart.length || submitting}
               onClick={handleSaveAndSendKitchen}
             >
-              {orderMode === 'TAKEAWAY' ? '🍳 Lưu Mang về (Chờ)' : '🍳 Lưu & Gửi bếp'}
+              {orderMode === 'TAKEAWAY' ? 'Lưu mang về' : 'Lưu & Gửi bếp'}
             </button>
             <button
               type="button"
@@ -1872,7 +1894,7 @@ export default function Pos() {
               disabled={(!cart.length && !existingActiveOrder) || submitting}
               onClick={() => openPayModal('CASH')}
             >
-              💳 Thanh toán ngay
+              Thanh toán
             </button>
           </div>
           <button
@@ -1881,7 +1903,7 @@ export default function Pos() {
             disabled={(!cart.length && !existingActiveOrder) || submitting}
             onClick={() => openPayModal('VIETQR')}
           >
-            📱 Quét VietQR (Động / Tĩnh) — MB Bank
+            Thanh toán VietQR
           </button>
         </div>
       </div>

@@ -300,7 +300,7 @@ class PosCartNotifier extends StateNotifier<CartState> {
 
   /// Giảm 1 phần trực tiếp trên thẻ món (nút `-` ngay trên lưới POS).
   void decrementProduct(String productId) {
-    final idx = state.items.lastIndexWhere((e) => e.product.id == productId);
+    final idx = state.items.lastIndexWhere((e) => e.product.id == productId && !e.sentToKitchen);
     if (idx < 0) return;
     final target = state.items[idx];
     if (target.qty <= 1) {
@@ -466,12 +466,13 @@ class PosCartNotifier extends StateNotifier<CartState> {
               id: it.productId.isEmpty ? 'custom-${_uuid.v4()}' : it.productId,
               name: it.productName,
               unit: it.unit,
-              price: it.price,
+              price: it.price - it.modifiers.fold<int>(0, (sum, m) => sum + m.extraPrice),
               trackStock: false,
               isTimed: it.isTimed,
               roundingMinutes: it.roundingMinutes,
             ),
             qty: it.qty,
+            sentToKitchen: true,
             discount: it.discount,
             modifiers: it.modifiers,
             note: it.itemNote ?? '',
@@ -484,6 +485,7 @@ class PosCartNotifier extends StateNotifier<CartState> {
     state = CartState(
       items: cartItems,
       discount: order.discount,
+      discountValue: order.discount,
       note: order.note ?? '',
       tableName: 'Mang về',
       orderType: 'TAKEAWAY',
@@ -682,40 +684,65 @@ class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
       items: orderItems,
     );
 
-    if (!_ref.read(settingsProvider).standaloneMode && existingId == null) {
-      try {
-        final payload = {
-          'clientId': id,
-          if (storeId != null) 'storeId': storeId,
-          if (cart.customer != null) 'customerId': cart.customer!.id,
-          'orderType': 'TAKEAWAY',
-          'takeawayCode': takeawayCode,
-          if (order.recipientName != null) 'recipientName': order.recipientName,
-          if (order.recipientPhone != null)
-            'recipientPhone': order.recipientPhone,
-          if (order.packagingNote != null) 'packagingNote': order.packagingNote,
-          'tableName': order.tableName,
-          'status': 'PENDING_PAYMENT',
-          'discount': cart.effectiveDiscount,
-          'note': orderNote.trim(),
-          'items': orderItems.map((e) => e.toJson()).toList(),
-        };
-        final res = await _ref.read(apiClientProvider).post('/orders', payload);
-        final remote = Order.fromJson(asMap(res.data));
-        if (remote.id.isNotEmpty) {
-          order = remote.copyWith(
-            orderType: 'TAKEAWAY',
-            takeawayCode: remote.takeawayCode ?? takeawayCode,
-            recipientName: remote.recipientName ?? order.recipientName,
-            recipientPhone: remote.recipientPhone ?? order.recipientPhone,
-            packagingNote: remote.packagingNote ?? order.packagingNote,
-            items: remote.items.isNotEmpty ? remote.items : orderItems,
-          );
-        }
-      } catch (_) {}
+    final online = !_ref.read(settingsProvider).standaloneMode;
+    Map<String, dynamic> toApiItem(OrderItem item) => {
+      ...item.toJson(),
+      'note': item.itemNote ?? '',
+      'price': item.price - item.modifiers.fold<int>(0, (sum, m) => sum + m.extraPrice),
+      'modifiers': item.modifiers.map((m) => {'name': m.name, 'price': m.extraPrice}).toList(),
+    };
+    if (existingId != null && !existingId.startsWith('ta-')) {
+      if (!online) throw StateError('Hãy kết nối máy chủ để thêm món cho đơn này.');
+      final added = cart.items.where((item) => !item.sentToKitchen).toList();
+      if (added.isEmpty) throw StateError('Chọn món cần thêm trước khi lưu.');
+      final response = await _ref.read(apiClientProvider).post('/orders/$existingId/items', {
+        'items': added.map((e) => toApiItem(e.toOrderItem())).toList(),
+        'sendToKitchen': true,
+        'note': orderNote.trim(),
+      });
+      order = Order.fromJson(asMap(response.data));
+      if (order.id != existingId || order.status == 'PAID') {
+        throw StateError('Kiểm tra lại đơn mang về trên máy chủ.');
+      }
+    } else if (online && existingId == null) {
+      final payload = {
+        'clientId': id,
+        'sendToKitchen': true,
+        if (storeId != null) 'storeId': storeId,
+        if (cart.customer != null) 'customerId': cart.customer!.id,
+        'orderType': 'TAKEAWAY',
+        'takeawayCode': takeawayCode,
+        if (order.recipientName != null) 'recipientName': order.recipientName,
+        if (order.recipientPhone != null)
+          'recipientPhone': order.recipientPhone,
+        if (order.packagingNote != null) 'packagingNote': order.packagingNote,
+        'tableName': order.tableName,
+        'status': 'PENDING_PAYMENT',
+        'discount': cart.effectiveDiscount,
+        'note': orderNote.trim(),
+        'items': orderItems.map(toApiItem).toList(),
+      };
+      final res = await _ref.read(apiClientProvider).post('/orders', payload);
+      final remote = Order.fromJson(asMap(res.data));
+      if (remote.id.isNotEmpty) {
+        order = remote.copyWith(
+          orderType: 'TAKEAWAY',
+          takeawayCode: remote.takeawayCode ?? takeawayCode,
+          recipientName: remote.recipientName ?? order.recipientName,
+          recipientPhone: remote.recipientPhone ?? order.recipientPhone,
+          packagingNote: remote.packagingNote ?? order.packagingNote,
+          items: remote.items.isNotEmpty ? remote.items : orderItems,
+        );
+      } else {
+        throw StateError('Chưa nhận được mã đơn từ máy chủ.');
+      }
     }
 
-    await _ref.read(localDbProvider).upsertTakeawayOrder(order);
+    try {
+      await _ref.read(localDbProvider).upsertTakeawayOrder(order);
+    } catch (_) {
+      if (order.id.startsWith('ta-')) rethrow;
+    }
     _listRevision++;
     final next = [
       order,
@@ -723,22 +750,25 @@ class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
     ];
     state = state.copyWith(loading: false, orders: next);
 
-    final staffName = _ref.read(authProvider).user?.name ?? 'Nhân viên';
-    final recipientLabel = (order.recipientName ?? '').isNotEmpty
-        ? ' • ${order.recipientName}'
-        : '';
-    await _ref.read(notificationProvider.notifier).notify(
-          'Đơn Mang về $takeawayCode',
-          '$staffName gửi bếp ${order.totalItemCount} món$recipientLabel • ${fmtMoney(order.total)}',
-          type: 'order',
-        );
-    await SystemNotificationService.instance.showOrderAlert(
-      orderCode: takeawayCode,
-      total: order.total,
-      tableName: 'Đơn Mang về$recipientLabel',
-      staffName: staffName,
-    );
-    await _ref.read(liveMoneyProvider.notifier).refresh();
+    // A notification failure must not turn a confirmed save into a retry.
+    try {
+      final staffName = _ref.read(authProvider).user?.name ?? 'Nhân viên';
+      final recipientLabel = (order.recipientName ?? '').isNotEmpty
+          ? ' • ${order.recipientName}'
+          : '';
+      await _ref.read(notificationProvider.notifier).notify(
+            'Đơn Mang về $takeawayCode',
+            '$staffName gửi bếp ${order.totalItemCount} món$recipientLabel • ${fmtMoney(order.total)}',
+            type: 'order',
+          );
+      await SystemNotificationService.instance.showOrderAlert(
+        orderCode: takeawayCode,
+        total: order.total,
+        tableName: 'Đơn Mang về$recipientLabel',
+        staffName: staffName,
+      );
+      await _ref.read(liveMoneyProvider.notifier).refresh();
+    } catch (_) {}
     return order;
   }
 

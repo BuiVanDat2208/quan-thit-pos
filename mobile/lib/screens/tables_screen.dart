@@ -632,37 +632,40 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
         Container(
           width: double.infinity,
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-          child: Row(
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 6, runSpacing: 4,
             children: [
               _statusPill(
                 color: cs.primary,
                 text: 'Ngồi: ${state.occupiedCount}',
               ),
-              const SizedBox(width: 6),
+
               _statusPill(
                 color: Colors.deepOrange.shade700,
                 text: 'Mang về: ${takeaways.orders.length}',
               ),
-              const Spacer(),
+
               FilledButton.tonalIcon(
                 onPressed: () {
                   ref.read(posCartProvider.notifier).startNewTakeaway();
                   ref.read(homeTabIndexProvider.notifier).state = 2;
                 },
                 style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
+                  visualDensity: VisualDensity.standard,
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                 ),
                 icon: const Icon(Icons.takeout_dining_rounded, size: 16),
                 label: const Text(
-                  '+ Đặt Mang về',
+                  'Đơn mang về',
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                 ),
               ),
-              const SizedBox(width: 4),
+
               IconButton.filledTonal(
                 tooltip: 'Tạo bàn mới',
-                visualDensity: VisualDensity.compact,
+                visualDensity: VisualDensity.standard,
                 onPressed: _showCreateTableDialog,
                 icon: const Icon(Icons.add, size: 18),
               ),
@@ -2373,57 +2376,23 @@ class _TakeawayOrderCard extends StatelessWidget {
                 ),
               ),
             const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: onAddMore,
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                    ),
-                    icon: const Icon(Icons.add_shopping_cart, size: 15),
-                    label: const Text(
-                      'Thêm món',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: onPrintKitchen,
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                    ),
-                    icon: const Icon(Icons.soup_kitchen_outlined, size: 15),
-                    label: const Text(
-                      'In phiếu bếp',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: onCheckout,
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                    ),
-                    icon: const Icon(Icons.payments_outlined, size: 15),
-                    label: const Text(
-                      'Thanh toán',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+            LayoutBuilder(builder: (context, constraints) {
+              final narrow = constraints.maxWidth < 340 || MediaQuery.textScalerOf(context).scale(14) > 17;
+              final gap = 8.0;
+              final slot = (constraints.maxWidth - (narrow ? gap : 2 * gap)) / (narrow ? 2 : 3);
+              final style = OutlinedButton.styleFrom(minimumSize: const Size(0, 46),
+                  padding: const EdgeInsets.symmetric(horizontal: 4));
+              return Wrap(spacing: gap, runSpacing: gap, children: [
+                SizedBox(width: slot, child: OutlinedButton(
+                  onPressed: onAddMore, style: style, child: const Text('Thêm món'))),
+                SizedBox(width: slot, child: OutlinedButton(
+                  onPressed: onPrintKitchen, style: style, child: const Text('In bếp'))),
+                SizedBox(width: narrow ? constraints.maxWidth : slot, child: FilledButton(
+                  onPressed: onCheckout, style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 46), padding: const EdgeInsets.symmetric(horizontal: 4)),
+                  child: const Text('Giao & thu'))),
+              ]);
+            }),
           ],
         ),
       ),

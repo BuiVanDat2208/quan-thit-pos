@@ -175,6 +175,8 @@ interface LocalPromotion {
 }
 
 export interface LocalOrderItem {
+  productName?: string;
+  total?: number;
   id: string;
   productId: string;
   qty: number;

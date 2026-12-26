@@ -111,3 +111,19 @@
   .pos-sheet button { min-height: 44px; }
   .pos-sheet { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
 }
+
+/* Keep the cart reachable above the bottom navigation and iOS home indicator. */
+.pos-workspace > * { min-width: 0; }
+.pos-workspace :focus-visible { outline: 3px solid #0e7490; outline-offset: 2px; }
+@media (max-width: 1023px) {
+  .pos-workspace { padding-bottom: calc(9rem + env(safe-area-inset-bottom, 0px)); }
+  .pos-workspace #pos-cart { overflow: visible; }
+}
+@media (pointer: coarse) {
+  .pos-workspace :is(input, select, textarea) { font-size: 16px; min-height: 44px; }
+  .pos-workspace button, .btn, .btn-primary, .btn-outline { min-height: 44px; }
+  .pos-workspace button.w-6 { min-width: 40px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pos-workspace *, .pos-sheet { animation: none !important; transition: none !important; }
+}

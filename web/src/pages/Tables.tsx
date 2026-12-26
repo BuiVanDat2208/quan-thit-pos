@@ -200,7 +200,7 @@ export default function Tables() {
           cashier: user?.name || user?.email,
           note: ord.note,
           items: ord.items.map((it) => ({
-            name: it.product?.name || it.name,
+            name: it.productName || it.product?.name || it.name || 'Món ăn',
             qty: it.qty,
             modifiers: it.modifiers,
             note: it.note,
@@ -281,7 +281,7 @@ export default function Tables() {
       tableName: tbl.name,
       customerName: ord.customer?.name,
       items: ord.items.map((it) => ({
-        name: it.product?.name || it.name,
+        name: it.productName || it.product?.name || it.name || 'Món ăn',
         qty: it.qty,
         price: it.price,
         discount: it.discount,
@@ -366,7 +366,7 @@ export default function Tables() {
     packagingNote: isTakeaway ? ord.packagingNote : undefined,
     customerName: ord.customer?.name,
     items: ord.items.map((it) => ({
-      name: it.product?.name || it.name,
+      name: it.productName || it.product?.name || it.name || 'Món ăn',
       qty: it.qty,
       price: it.price,
       discount: it.discount,
@@ -466,7 +466,7 @@ export default function Tables() {
         cashier: user?.name || user?.email,
         note: ord.note,
         items: ord.items.map((it) => ({
-          name: it.product?.name || it.name,
+          name: it.productName || it.product?.name || it.name || 'Món ăn',
           qty: it.qty,
           modifiers: it.modifiers,
           note: it.note,
@@ -719,7 +719,7 @@ export default function Tables() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">🌿 Sơ đồ Bàn Ngoài sân &amp; Đơn Mang về</h1>
+          <h1 className="text-xl font-bold text-slate-900">Sơ đồ bàn &amp; mang về</h1>
           <p className="text-xs text-slate-500">
             Đang phục vụ: <b className="text-brand-600">{occupiedCount}</b> / {tables.length} bàn ngoài sân • Trống:{' '}
             <b className="text-emerald-600">{Math.max(0, tables.length - occupiedCount)}</b> • Mang về chờ lấy:{' '}
@@ -729,10 +729,10 @@ export default function Tables() {
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            className="btn bg-amber-500 font-bold text-white shadow-sm hover:bg-amber-600"
+            className="btn bg-amber-100 font-bold text-amber-950 hover:bg-amber-200"
             onClick={() => nav('/pos?mode=takeaway')}
           >
-            🛍️ + Đặt Mang về
+            + Đơn mang về
           </button>
           <button
             type="button"
@@ -742,7 +742,7 @@ export default function Tables() {
               setAddOpen(true);
             }}
           >
-            + Thêm bàn ngoài sân
+            + Thêm bàn
           </button>
         </div>
       </div>
@@ -881,7 +881,7 @@ export default function Tables() {
                             <div key={it.id} className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
                                 <span className="font-bold text-slate-800">
-                                  {it.qty}x {it.product?.name || it.name}
+                                  {it.qty}x {it.productName || it.product?.name || it.name || 'Món ăn'}
                                 </span>
                                 {!!it.modifiers?.length && (
                                   <div className="text-[11px] text-slate-500">
@@ -891,7 +891,7 @@ export default function Tables() {
                                 {it.note && <div className="italic text-brand-700">★ {it.note}</div>}
                               </div>
                               <span className="whitespace-nowrap font-semibold text-slate-700">
-                                {money(Math.round(it.qty * (it.price + modExtra) - (it.discount || 0)))}
+                                {money(it.total ?? Math.round(it.qty * (it.price + modExtra) - (it.discount || 0)))}
                               </span>
                             </div>
                           );
@@ -904,28 +904,28 @@ export default function Tables() {
                         <span className="text-xs text-slate-500">{fmt(itemCount)} món</span>
                         <span className="text-lg font-extrabold text-brand-600">{money(ord.total)}</span>
                       </div>
-                      <div className="grid grid-cols-3 gap-1.5">
+                      <div className="grid grid-cols-3 gap-1.5 [&>button]:min-h-11">
                         <button
                           type="button"
                           className="btn-outline px-2 py-2 text-xs font-bold"
                           onClick={() => nav(`/pos?mode=takeaway&orderId=${ord.id}`)}
                         >
-                          ➕ Thêm món
+                          Thêm món
                         </button>
                         <button
                           type="button"
-                          className="btn bg-amber-500 px-2 py-2 text-xs font-bold text-white hover:bg-amber-600"
+                          className="btn bg-amber-100 px-2 py-2 text-xs font-bold text-amber-950 hover:bg-amber-200"
                           disabled={takeawayKitchenMut.isPending}
                           onClick={() => takeawayKitchenMut.mutate(ord)}
                         >
-                          🍳 In bếp
+                          In bếp
                         </button>
                         <button
                           type="button"
                           className="btn bg-emerald-600 px-2 py-2 text-xs font-bold text-white hover:bg-emerald-700"
                           onClick={() => openTakeawayPayModal(ord)}
                         >
-                          💳 Giao &amp; Thu
+                          Giao &amp; thu
                         </button>
                       </div>
                     </div>
@@ -1138,7 +1138,7 @@ export default function Tables() {
                     <div key={it.id} className="flex items-start justify-between gap-2 px-3 py-2 text-sm">
                       <div>
                         <div className="font-semibold text-slate-800">
-                          {it.product?.name || it.name}
+                          {it.productName || it.product?.name || it.name || 'Món ăn'}
                           {it.isTimed && (
                             <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
                               ⏱️ {it.durationMinutes || Math.round(it.qty * 60)} phút
@@ -1308,7 +1308,7 @@ export default function Tables() {
               return (
                 <div key={it.id} className="flex items-center justify-between rounded-lg border p-2.5 text-sm">
                   <div>
-                    <div className="font-medium text-slate-800">{it.product?.name || it.name}</div>
+                    <div className="font-medium text-slate-800">{it.productName || it.product?.name || it.name || 'Món ăn'}</div>
                     <div className="text-xs text-slate-500">Hiện có: {it.qty} • {money(it.price)}</div>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -1716,7 +1716,7 @@ export default function Tables() {
       </Modal>
 
       {/* Add Outdoor Table Modal */}
-      <Modal open={addOpen} onClose={() => setAddOpen(false)} title="+ Thêm bàn ngoài sân">
+      <Modal open={addOpen} onClose={() => setAddOpen(false)} title="+ Thêm bàn">
         <form onSubmit={handleAddTableSubmit} className="space-y-3">
           <div>
             <label className="label">Tên bàn ngoài sân *</label>

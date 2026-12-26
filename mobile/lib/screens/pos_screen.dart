@@ -59,9 +59,36 @@ Future<void> _commitTable(BuildContext context, DiningTable table,
   }
 }
 
+Future<void> _commitTakeaway(BuildContext context, String note, {required bool sheet}) async {
+  final scope = ProviderScope.containerOf(context, listen: false);
+  final cart = scope.read(posCartProvider);
+  final settings = scope.read(settingsProvider);
+  final printer = scope.read(printerServiceProvider);
+  final saved = await scope.read(takeawayOrdersProvider.notifier)
+      .saveTakeawayOrder(cart: cart, orderNote: note);
+  if (identical(scope.read(posCartProvider), cart)) {
+    scope.read(posCartProvider.notifier).clear();
+    scope.read(tablesProvider.notifier).selectArea(takeawayAreaChip);
+    if (sheet && context.mounted && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop();
+    }
+    scope.read(homeTabIndexProvider.notifier).state = 1;
+  }
+  if (settings.printerMac != null) {
+    final added = cart.items.where((e) => !e.sentToKitchen).map((e) => e.toOrderItem()).toList();
+    if (added.isEmpty) return;
+    try {
+      if (await printer.printTakeawayKitchenTicket(order: saved.copyWith(items: added),
+          paper80: settings.paper80, macAddress: settings.printerMac)) return;
+    } catch (_) {}
+    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Đã lưu đơn. Kiểm tra máy in bếp.')));
+  }
+}
+
 Future<void> _tableSaveError(BuildContext context, Object error) async {
   await showDialog<void>(context: context, builder: (ctx) => AlertDialog(
-    title: const Text('Chưa xác nhận lưu bàn'),
+    title: const Text('Chưa xác nhận lưu đơn'),
     content: Text(apiErrorMessage(error)),
     actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Giữ giỏ món'))],
   ));
@@ -424,18 +451,9 @@ class _PosScreenState extends ConsumerState<PosScreen> {
     if (cart.items.isEmpty || _savingTakeaway) return;
     setState(() => _savingTakeaway = true);
     try {
-      final saved = await ref
-          .read(takeawayOrdersProvider.notifier)
-          .saveTakeawayOrder(cart: cart, orderNote: cart.note);
-      final settings = ref.read(settingsProvider);
-      if (settings.printerMac != null) {
-        await ref.read(printerServiceProvider).printTakeawayKitchenTicket(
-              order: saved,
-              paper80: settings.paper80,
-              macAddress: settings.printerMac,
-            );
-      }
-      ref.read(posCartProvider.notifier).clear();
+      await _commitTakeaway(context, cart.note, sheet: false);
+    } catch (error) {
+      if (mounted) await _tableSaveError(context, error);
     } finally {
       if (mounted) setState(() => _savingTakeaway = false);
     }
@@ -714,9 +732,16 @@ class _PosScreenState extends ConsumerState<PosScreen> {
     }
     final catList = categories.toList();
     final visibleProducts = _filterProducts(products.items);
+    final previous = cart.items.where((e) => e.sentToKitchen).toList();
+    final width = MediaQuery.sizeOf(context).width;
+    final compact = width < 380 || MediaQuery.textScalerOf(context).scale(14) > 17;
 
-    return AbsorbPointer(absorbing: _savingTable, child: Column(
-      children: [
+    return AbsorbPointer(absorbing: _savingTable || _savingTakeaway, child: LayoutBuilder(
+      builder: (context, bounds) => Column(children: [
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: bounds.maxHeight * .54),
+          child: SingleChildScrollView(
+            child: Column(children: [
         // Chuyển đổi nhanh 2 chế độ: 🍽️ Tại bàn vs 🛍️ Mang về
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
@@ -762,7 +787,12 @@ class _PosScreenState extends ConsumerState<PosScreen> {
               ),
               const SizedBox(width: 8),
               // Nút ⚡ Nhập món nhanh (Quick Dish)
-              FilledButton.tonalIcon(
+              if (compact)
+                IconButton.filledTonal(
+                  tooltip: 'Món nhanh', onPressed: _openQuickCustomDishSheet,
+                  icon: const Icon(Icons.bolt_rounded),
+                )
+              else FilledButton.tonalIcon(
                 onPressed: _openQuickCustomDishSheet,
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
@@ -797,7 +827,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                   onChanged: _onSearchChanged,
                   onSubmitted: (q) => _onSearchSubmitted(q, visibleProducts),
                   decoration: InputDecoration(
-                    hintText: 'Tìm nhanh: "bc", "nam bo", "bia"... (Enter thêm)',
+                    hintText: 'Tìm món hoặc mã món',
                     prefixIcon: const Icon(Icons.search, size: 20),
                     suffixIcon: _searchQuery.isNotEmpty
                         ? IconButton(
@@ -1044,6 +1074,26 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             ),
           ),
 
+        if (previous.isNotEmpty)
+          Container(
+            margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(color: cs.secondaryContainer, borderRadius: BorderRadius.circular(14)),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Đã gọi · ${previous.fold<int>(0, (n, e) => n + e.qty)} phần',
+                style: TextStyle(color: cs.onSecondaryContainer, fontWeight: FontWeight.bold)),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .10),
+                child: SingleChildScrollView(child: Column(children: [
+                  for (final item in previous)
+                    Row(children: [
+                      Expanded(child: Text('${item.qty} × ${item.product.name}', maxLines: 2, overflow: TextOverflow.ellipsis)),
+                      Text(fmtMoney(item.lineTotal)),
+                    ]),
+                ])),
+              ),
+            ]),
+          ),
         // Lọc nhóm thực đơn (⭐ Bán chạy đứng đầu tiên)
         if (catList.length > 1)
           SizedBox(
@@ -1081,11 +1131,14 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             color: Colors.amber.shade50,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
             child: const Text(
-              'Chế độ Offline (SQLite) — Chọn món 1 chạm mượt 100%, tự đồng bộ khi có mạng.',
+              'Đang xem thực đơn đã lưu trên máy.',
               style: TextStyle(fontSize: 11),
             ),
           ),
 
+            ]),
+          ),
+        ),
         // Lưới thực đơn chọn nhanh 1 chạm (Badge x2 + nút - / + trực tiếp + icon tune)
         Expanded(
           child: RefreshIndicator(
@@ -1114,17 +1167,17 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                     : GridView.builder(
                         padding: const EdgeInsets.all(10),
                         gridDelegate:
-                            const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
+                            SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: width >= 900 ? 5 : width >= 660 ? 4 : width >= 510 ? 3 : 2,
                           mainAxisSpacing: 8,
                           crossAxisSpacing: 8,
-                          childAspectRatio: 1.0,
+                          mainAxisExtent: 146 + MediaQuery.textScalerOf(context).scale(48),
                         ),
                         itemCount: visibleProducts.length,
                         itemBuilder: (_, i) {
                           final p = visibleProducts[i];
                           final inCart = cart.items
-                              .where((c) => c.product.id == p.id)
+                              .where((c) => c.product.id == p.id && !c.sentToKitchen)
                               .fold<int>(0, (s, c) => s + c.qty);
                           return InkWell(
                             borderRadius: BorderRadius.circular(12),
@@ -1331,7 +1384,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
         // Thanh giỏ hàng dưới cùng (hỗ trợ cả Tại bàn và Lưu Mang về / Thanh toán ngay)
         if (cart.items.isNotEmpty)
           Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
             decoration: BoxDecoration(
               color: cs.primaryContainer,
               border: Border(top: BorderSide(color: cs.outlineVariant)),
@@ -1368,7 +1421,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                 ),
                 if (cart.isTakeaway) ...[
                   OutlinedButton(
-                    onPressed: _savingTakeaway ? null : _quickSaveTakeaway,
+                    onPressed: _savingTakeaway || !cart.items.any((e) => !e.sentToKitchen) ? null : _quickSaveTakeaway,
                     style: OutlinedButton.styleFrom(
                       backgroundColor: Colors.white,
                       visualDensity: VisualDensity.compact,
@@ -1384,7 +1437,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Text(
-                            'Lưu Mang về',
+                            'Lưu đơn',
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.bold,
@@ -1414,7 +1467,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                   ),
                   icon: const Icon(Icons.shopping_cart_checkout, size: 18),
                   label: Text(
-                    cart.isTakeaway ? 'Thanh toán ngay' : 'Xem đơn',
+                    compact ? 'Giỏ' : (cart.isTakeaway ? 'Thanh toán' : 'Xem đơn'),
                     style: const TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.bold,
@@ -1424,7 +1477,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
               ],
             ),
           ),
-      ],
+      ]),
     ));
   }
 }
@@ -1522,27 +1575,9 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
 
     setState(() => _submitting = true);
     try {
-      final saved = await ref
-          .read(takeawayOrdersProvider.notifier)
-          .saveTakeawayOrder(
-            cart: cart,
-            orderNote: _orderNoteCtrl.text.trim(),
-          );
-      final settings = ref.read(settingsProvider);
-      if (settings.printerMac != null) {
-        await ref.read(printerServiceProvider).printTakeawayKitchenTicket(
-              order: saved,
-              paper80: settings.paper80,
-              macAddress: settings.printerMac,
-            );
-      }
-      ref.read(posCartProvider.notifier).clear();
-      if (mounted) {
-        Navigator.of(context).pop();
-        // Chuyển sang tab Sơ đồ bàn -> Mang về
-        ref.read(tablesProvider.notifier).selectArea(takeawayAreaChip);
-        ref.read(homeTabIndexProvider.notifier).state = 1;
-      }
+      await _commitTakeaway(context, _orderNoteCtrl.text.trim(), sheet: true);
+    } catch (error) {
+      if (mounted) await _tableSaveError(context, error);
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
@@ -1880,17 +1915,24 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       final api = ref.read(apiClientProvider);
       final existingId = cart.isTakeaway ? cart.activeTakeawayOrderId : null;
       final reuse = existingId != null && !existingId.startsWith('ta-');
-      final orderRes = reuse
-          ? await api.get('/orders/$existingId')
-          : await api.post('/orders', orderPayload);
-      var order = Order.fromJson(asMap(orderRes.data));
+      Order order;
+      if (reuse && cart.items.any((e) => !e.sentToKitchen)) {
+        order = await ref.read(takeawayOrdersProvider.notifier)
+            .saveTakeawayOrder(cart: cart, orderNote: _orderNoteCtrl.text.trim());
+        ref.read(posCartProvider.notifier).loadFromTakeawayOrder(order);
+      } else {
+        final orderRes = reuse
+            ? await api.get('/orders/$existingId')
+            : await api.post('/orders', orderPayload);
+        order = Order.fromJson(asMap(orderRes.data));
+      }
       if (cart.isTakeaway) {
         if (order.id.isEmpty || order.status == 'PAID' ||
             order.total - order.paid != _amountDue(cart)) {
           await ref.read(takeawayOrdersProvider.notifier).load();
           throw StateError('Đơn đã thay đổi. Vui lòng kiểm tra lại trong Đơn mang về.');
         }
-        ref.read(posCartProvider.notifier).bindTakeawayOrder(order.id);
+        if (!reuse) ref.read(posCartProvider.notifier).loadFromTakeawayOrder(order);
         if (!reuse && existingId != null) {
           await ref.read(takeawayOrdersProvider.notifier).removeTakeawayOrder(existingId);
         }
@@ -2221,7 +2263,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                   (item) => Card(
                     margin: const EdgeInsets.only(bottom: 8),
                     child: ListTile(
-                      onTap: () async {
+                      onTap: item.sentToKitchen ? null : () async {
                         await widget.onEditItem(item);
                         _paidCtrl.text = '${_amountDue(ref.read(posCartProvider))}';
                       },
@@ -2257,7 +2299,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                             ),
                         ],
                       ),
-                      trailing: Row(
+                      trailing: item.sentToKitchen ? const Text('Đã gọi') : Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton(
@@ -2547,7 +2589,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: _submitting ? null : _saveToTableAndSendKitchen,
+                    onPressed: _submitting || !cart.items.any((e) => !e.sentToKitchen) ? null : _saveToTableAndSendKitchen,
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 14),
                     ),
