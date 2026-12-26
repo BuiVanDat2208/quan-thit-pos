@@ -79,7 +79,17 @@ export default function Users() {
     return { total: all.length, activeCount, lockedCount };
   }, [data]);
 
+  const [sms, setSms] = useState(false);
+  const [ownerPass, setOwnerPass] = useState('');
+  const status = useQuery({
+    queryKey:['staff-invitations',currentUser?.id],
+    enabled:currentUser?.role==='OWNER',
+    queryFn:async()=> (await api.get('/staff-invitations/status')).data.configured === true,
+  });
+  const invite = !editing && sms;
   const openCreateModal = () => {
+    setSms(status.data===true);
+    setOwnerPass('');
     setEditing(null);
     setShowPw(false);
     setForm({
@@ -132,6 +142,11 @@ export default function Users() {
         return (await api.patch(`/users/${editing.id}`, payload)).data as StaffRow;
       }
 
+      if (invite) {
+        const result = await api.post('/staff-invitations',{...payload,confirmPassword:ownerPass});
+        if (!result.data.smsAccepted) throw new Error('Chưa xác nhận được SMS');
+        return result.data as StaffRow;
+      }
       if (form.password.trim().length < 4) {
         throw new Error('Vui lòng nhập mật khẩu đăng nhập (tối thiểu 4 ký tự)');
       }
@@ -143,7 +158,10 @@ export default function Users() {
       const displayPhone = saved?.phone || form.phone.trim();
       const roleLabel = ROLE_META[form.role]?.label || form.role;
 
-      if (editing) {
+      setOwnerPass('');
+      if (invite) {
+        toast.success('eSMS đã tiếp nhận. Mật khẩu tạm có hiệu lực 10 phút.');
+      } else if (editing) {
         toast.success(`Đã cập nhật thông tin nhân viên ${displayName}`);
       } else {
         pushPhoneAlert({
@@ -430,7 +448,7 @@ export default function Users() {
               disabled={saveMut.isPending}
               onClick={() => saveMut.mutate()}
             >
-              {saveMut.isPending ? 'Đang lưu...' : editing ? 'Lưu thay đổi' : '✅ Tạo nhân viên'}
+              {saveMut.isPending ? 'Đang lưu...' : editing ? 'Lưu thay đổi' : invite ? 'Gửi SMS kích hoạt' : 'Tạo nhân viên'}
             </button>
           </>
         }
@@ -484,27 +502,27 @@ export default function Users() {
 
           {!editing && (
             <div>
-              <div className="flex items-center justify-between">
-                <label className="label">
-                  Mật khẩu đăng nhập <span className="text-red-500">*</span>
-                </label>
-                <button
-                  type="button"
-                  className="text-[11px] font-semibold text-brand-600 hover:underline"
-                  onClick={() => setForm({ ...form, password: '123456' })}
-                >
-                  Đặt nhanh: 123456
-                </button>
-              </div>
+              {currentUser?.role==='OWNER' && <div className="mb-3 rounded-xl bg-stone-50 p-3 text-sm">
+                {status.data || sms ? <>
+                  <label className="flex items-center gap-2 font-semibold">
+                    <input type="checkbox" disabled={saveMut.isPending} checked={sms} onChange={e=>{setSms(e.target.checked);setOwnerPass('');setShowPw(false);}}/>
+                    Gửi mật khẩu tạm qua SMS
+                  </label>
+                  {invite && <p className="mt-1">Mã dùng trong 10 phút. Để gửi lại, nhập đúng tên, số và vai trò sau ít nhất 60 giây.</p>}
+                </> : status.isError ? 'Không kiểm tra được eSMS. Chỉ cấp thủ công.' : status.isLoading ? 'Đang kiểm tra eSMS…' : 'Chưa cấu hình eSMS. Tài khoản này được cấp thủ công, không gửi SMS.'}
+              </div>}
+              <label className="label">{invite?'Mật khẩu chủ quán để xác nhận':'Mật khẩu đăng nhập nhân viên'}</label>
               <div className="relative">
                 <input
                   className="input pr-16 font-mono"
                   type={showPw ? 'text' : 'password'}
                   required
-                  minLength={4}
-                  placeholder="Tối thiểu 4 ký tự (VD: 123456)"
-                  value={form.password}
-                  onChange={(e) => setForm({ ...form, password: e.target.value })}
+                  minLength={invite?1:8}
+                  key={invite?'owner':'staff'}
+                  autoComplete={invite?'current-password':'new-password'}
+                  placeholder={invite?'Xác nhận gửi SMS':'Tối thiểu 8 ký tự'}
+                  value={invite?ownerPass:form.password}
+                  onChange={(e) => invite?setOwnerPass(e.target.value):setForm({ ...form, password: e.target.value })}
                 />
                 <button
                   type="button"
@@ -542,12 +560,13 @@ export default function Users() {
             </div>
           </div>
 
-          <div>
+          <div hidden={invite}>
             <label className="label">
               Email <span className="font-normal text-slate-400">(tùy chọn — bỏ trống tự tạo theo SĐT)</span>
             </label>
             <input
               className="input"
+              disabled={invite}
               type="email"
               placeholder={
                 form.phone.trim()

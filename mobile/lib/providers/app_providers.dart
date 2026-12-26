@@ -290,7 +290,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
     );
   }
 
-  Future<bool> login(String identifier, String password) async {
+  Future<bool> login(String identifier, String password,
+      {String? newPassword, void Function()? onActivation}) async {
     state = state.copyWith(loading: true, clearError: true);
     final trimmed = identifier.trim();
     final isEmail = trimmed.contains('@');
@@ -299,11 +300,17 @@ class AuthNotifier extends StateNotifier<AuthState> {
       final api = _ref.read(apiClientProvider);
       final payload = <String, dynamic>{
         'identifier': trimmed,
+        if (newPassword != null) 'newPassword': newPassword,
         'password': password,
         if (isEmail) 'email': trimmed else 'phone': cleanPhone,
       };
       final res = await api.post('/auth/login', payload);
       final data = asMap(res.data);
+      if (data['requiresNewPassword'] == true) {
+        state = state.copyWith(loading: false);
+        onActivation?.call();
+        return false;
+      }
       final access = asStr(data['accessToken']);
       final refresh = asStr(data['refreshToken']);
       if (access == null) {
@@ -321,6 +328,16 @@ class AuthNotifier extends StateNotifier<AuthState> {
       }
       await _ref.read(tokenStoreProvider).save(access, refresh);
       await _loadProfileAndStores();
+      try {
+        final prefs = _ref.read(sharedPrefsProvider);
+        final key = 'pos.phone:${cur.serverUrl}';
+        final phone = cleanPhone.replaceFirst(RegExp(r'^\+84'), '0');
+        if (RegExp(r'^0\d{9}$').hasMatch(phone)) {
+          await prefs.setString(key, phone);
+        } else {
+          await prefs.remove(key);
+        }
+      } catch (_) {}
       state = state.copyWith(loading: false, initialized: true);
       unawaited(_registerFcmDevice());
       unawaited(_ref.read(syncProvider.notifier).syncAll());

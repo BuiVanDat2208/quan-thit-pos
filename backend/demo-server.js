@@ -624,13 +624,13 @@ function getStoreId(req) {
 }
 
 function normalizePhone(value) {
-  return String(value || '').replace(/[\s\-().]/g, '').trim();
+  return String(value || '').replace(/[\s\-().]/g, '').trim().replace(/^\+84/, '0');
 }
 
 function sanitizeUser(user) {
   if (!user) return null;
-  const { password: _password, ...safe } = user;
-  return safe;
+  const { password: _password, credential, invitation, sessions, ...safe } = user;
+  return {...safe, pendingActivation: !!invitation};
 }
 
 function extractToken(raw) {
@@ -642,17 +642,8 @@ function resolveUserFromToken(rawToken, { allowInactive = false } = {}) {
   const token = extractToken(rawToken);
   if (!token) return null;
 
-  let user = null;
-  if (token.startsWith('demo-access-token-')) {
-    const userId = token.slice('demo-access-token-'.length);
-    user = db.users.find((u) => u.id === userId) || null;
-  } else if (token.startsWith('demo-refresh-token-')) {
-    const userId = token.slice('demo-refresh-token-'.length);
-    user = db.users.find((u) => u.id === userId) || null;
-  } else {
-    user = db.users.find((u) => `demo-access-token-${u.id}` === token) || null;
-  }
-
+  const user = db.users.find(u=>!u.invitation && Array.isArray(u.sessions) &&
+    u.sessions.some(pair=>pair.accessToken===token || pair.refreshToken===token));
   if (!user) return null;
   if (!allowInactive && user.active === false) return null;
   return user;
@@ -666,9 +657,7 @@ function getActorUser(req) {
 
 function requireOwner(req, res) {
   const token = extractToken(req.headers.authorization);
-  const actor = token
-    ? resolveUserFromToken(token, { allowInactive: true })
-    : getActorUser(req);
+  const actor = resolveUserFromToken(token);
   if (!actor || actor.active === false || (actor.role !== 'OWNER' && actor.role !== 'MANAGER')) {
     res.status(403).json({
       statusCode: 403,
@@ -1164,7 +1153,78 @@ api.get('/ping', (_req, res) => {
 });
 
 // AUTH
-api.post('/auth/login', (req, res) => {
+const smsTemplate = (process.env.ESMS_TEMPLATE || 'Quan Thit POS. So dang nhap: {phone}. Mat khau tam: {code}. Hieu luc 10 phut. Khong chia se ma.').trim();
+const smsReady = !!(process.env.ESMS_API_KEY?.trim() && process.env.ESMS_SECRET_KEY?.trim() &&
+  process.env.ESMS_BRANDNAME?.trim() && smsTemplate.includes('{phone}') && smsTemplate.includes('{code}'));
+const sending = new Set();
+const smsAttempts = [];
+function digestPassword(value, salt = crypto.randomBytes(16).toString('hex')) {
+  return {salt, hash:crypto.scryptSync(value, salt, 32).toString('hex')};
+}
+function matches(value, digest) {
+  return crypto.timingSafeEqual(Buffer.from(digestPassword(value,digest.salt).hash),Buffer.from(digest.hash));
+}
+function setStaffPassword(user, value) {
+  user.password = '';
+  user.credential = digestPassword(value);
+  user.sessions = [];
+  delete user.invitation;
+}
+function issueTokens(user) {
+  const pair = {accessToken:crypto.randomUUID(),refreshToken:crypto.randomUUID()};
+  user.sessions = [...(user.sessions || []).slice(-19),pair];
+  return pair;
+}
+api.get('/staff-invitations/status', (_req,res)=>res.json({configured:smsReady}));
+api.post('/staff-invitations', async (req,res)=>{
+  const actor = resolveUserFromToken(req.headers.authorization);
+  const {confirmPassword,role='CASHIER',storeIds} = req.body || {};
+  const phone = normalizePhone(req.body?.phone);
+  const name = String(req.body?.name || req.body?.fullName || '').trim();
+  if (actor?.role !== 'OWNER' || !actor.password || confirmPassword !== actor.password)
+    return res.status(403).json({message:'Hãy xác nhận mật khẩu chủ quán.'});
+  if (!smsReady) return res.status(503).json({message:'Chưa cấu hình eSMS. Chưa tạo tài khoản.'});
+  const ids = storeIds?.length ? storeIds : [getStoreId(req)];
+  if (!name || !/^0[35789]\d{8}$/.test(phone) || !['CASHIER','MANAGER'].includes(role) ||
+      !Array.isArray(ids) || !ids.every(id=>db.stores.some(s=>s.id===id)))
+    return res.status(400).json({message:'Kiểm tra tên, số di động Việt Nam, vai trò và cửa hàng.'});
+  const email = phone+'@staff.quanthit.vn';
+  const existing = db.users.find(u=>normalizePhone(u.phone)===phone || u.email===email);
+  if (existing && (!existing.invitation || existing.active===false || existing.phone!==phone ||
+    existing.role!==role || existing.name!==name))
+    return res.status(409).json({message:'Số đã đăng ký. Chỉ gửi lại cho đúng tên và vai trò đang chờ.'});
+  const now = Date.now();
+  while (smsAttempts.length && smsAttempts[0].at <= now-3600000) smsAttempts.shift();
+  if (sending.has(phone) || smsAttempts.length>=30 || smsAttempts.some(a=>a.phone===phone && now-a.at<60000) ||
+      (existing && now-existing.invitation.sentAt<60000))
+    return res.status(429).json({message:'Đã giới hạn gửi SMS. Vui lòng đợi trước khi gửi lại.'});
+  sending.add(phone);
+  smsAttempts.push({phone,at:now});
+  try {
+    const code = String(crypto.randomInt(10000000,100000000));
+    const Content = smsTemplate.replaceAll('{phone}',phone).replaceAll('{code}',code);
+    const response = await fetch('https://rest.esms.vn/MainService.svc/json/SendMultipleMessage_V4_post_json/',{
+      method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ApiKey:process.env.ESMS_API_KEY,SecretKey:process.env.ESMS_SECRET_KEY,
+        Brandname:process.env.ESMS_BRANDNAME,Phone:phone,Content,SmsType:'2',IsUnicode:/[^\x00-\x7f]/.test(Content)?'1':'0',
+        RequestId:crypto.randomUUID(),Sandbox:'0'})
+    });
+    const result = await response.json();
+    if (!response.ok || String(result.CodeResult)!=='100' || !result.SMSID)
+      return res.status(502).json({message:'eSMS chưa xác nhận tiếp nhận. Chưa cấp mật khẩu mới.'});
+    if (existing && (!db.users.includes(existing) || !existing.invitation))
+      return res.status(409).json({message:'Tài khoản đã thay đổi. Mã vừa gửi không có hiệu lực.'});
+    const item = existing || {id:uid(),name,fullName:name,phone,email,password:'',role,storeIds:ids,active:true,createdAt:nowIso()};
+    item.invitation = {...digestPassword(code),sentAt:now,until:now+600000,attempts:0};
+    if (!existing) db.users.unshift(item);
+    emitDataChanged(getStoreId(req),'users',existing?'updated':'created',actor,{id:item.id});
+    return res.status(201).json({...sanitizeUser(item),smsAccepted:true});
+  } catch {
+    return res.status(502).json({message:'Chưa xác nhận được SMS. Kiểm tra danh sách trước khi gửi lại.'});
+  } finally { sending.delete(phone); }
+});
+
+api.post('/auth/login', async (req, res) => {
   const rawIdentifier = String(
     req.body?.identifier || req.body?.phone || req.body?.email || '',
   ).trim();
@@ -1186,7 +1246,20 @@ api.post('/auth/login', (req, res) => {
     return emailMatch || phoneMatch;
   });
 
-  if (!user || String(user.password || '') !== password) {
+  if (user?.invitation) {
+    const pending = user.invitation;
+    if (pending.until <= Date.now() || pending.attempts >= 5 || !matches(password,pending)) {
+      pending.attempts = Math.min(5,pending.attempts+1);
+      if (pgPool) await posStorage.save();
+      else saveDbToDisk(true);
+      return res.status(401).json({message:'Mật khẩu tạm sai hoặc hết hạn. Liên hệ chủ quán để gửi lại.'});
+    }
+    const next = req.body.newPassword;
+    if (next === undefined) return res.json({requiresNewPassword:true});
+    if (typeof next !== 'string' || next.trim().length<8 || next.length>128 || next===password)
+      return res.status(400).json({message:'Đặt mật khẩu khác mã SMS, từ 8 đến 128 ký tự.'});
+    setStaffPassword(user,next);
+  } else if (!user || !(user.credential ? matches(password,user.credential) : user.password===password)) {
     return res.status(401).json({
       statusCode: 401,
       message: 'Sai số điện thoại/email hoặc mật khẩu',
@@ -1194,8 +1267,7 @@ api.post('/auth/login', (req, res) => {
   }
 
   res.json({
-    accessToken: `demo-access-token-${user.id}`,
-    refreshToken: `demo-refresh-token-${user.id}`,
+    ...issueTokens(user),
     user: { ...sanitizeUser(user), tenant: db.tenant, stores: db.stores },
   });
 });
@@ -1219,18 +1291,19 @@ api.post('/auth/change-owner-password', (req, res) => {
 
 api.post('/auth/change-password', (req, res) => {
   const token = extractToken(req.headers.authorization);
-  const user = token ? resolveUserFromToken(token, { allowInactive: false }) : getActorUser(req);
+  const user = resolveUserFromToken(token);
   const currentPassword = String(req.body?.currentPassword ?? '');
   const newPassword = String(req.body?.newPassword ?? '').trim();
 
-  if (!user || String(user.password || '') !== currentPassword) {
+  if (!user || !(user.credential ? matches(currentPassword,user.credential) : user.password===currentPassword)) {
     return res.status(401).json({ statusCode: 401, message: 'Mật khẩu hiện tại không đúng' });
   }
   if (newPassword.length < 4) {
     return res.status(400).json({ statusCode: 400, message: 'Mật khẩu mới phải có ít nhất 4 ký tự' });
   }
 
-  user.password = newPassword;
+  if (user.credential) setStaffPassword(user,newPassword);
+  else user.password = newPassword;
   emitDataChanged(getStoreId(req), 'users', 'password_changed', user, { id: user.id });
   res.json({ ok: true, message: 'Đã đổi mật khẩu thành công' });
 });
@@ -1250,27 +1323,7 @@ api.post('/auth/verify-owner-password', (req, res) => {
   res.json({ valid: true });
 });
 
-api.post('/auth/register', (req, res) => {
-  const phone = normalizePhone(req.body?.phone);
-  const email = String(req.body?.email || (phone ? `${phone}@staff.quanthit.vn` : 'new@quanthit.vn')).trim().toLowerCase();
-  const user = {
-    id: uid(),
-    email,
-    name: req.body?.name || req.body?.fullName || 'Chủ cơ sở Quán Thịt',
-    phone,
-    password: String(req.body?.password || '123456'),
-    role: 'OWNER',
-    storeIds: ['store-1'],
-    active: true,
-  };
-  db.users.push(user);
-  emitDataChanged(getStoreId(req), 'users', 'created', user, { id: user.id });
-  res.json({
-    accessToken: `demo-access-token-${user.id}`,
-    refreshToken: `demo-refresh-token-${user.id}`,
-    user: { ...sanitizeUser(user), tenant: db.tenant, stores: db.stores },
-  });
-});
+api.post('/auth/register', (_req,res)=>res.status(403).json({message:'Chủ quán cấp tài khoản trong Nhân viên.'}));
 
 api.post('/auth/refresh', (req, res) => {
   const token = req.body?.refreshToken || req.headers.authorization;
@@ -1282,12 +1335,16 @@ api.post('/auth/refresh', (req, res) => {
     });
   }
   res.json({
-    accessToken: `demo-access-token-${user.id}`,
-    refreshToken: `demo-refresh-token-${user.id}`,
+    ...issueTokens(user),
   });
 });
 
-api.post('/auth/logout', (_req, res) => res.json({ ok: true }));
+api.post('/auth/logout', (req, res) => {
+  const token = extractToken(req.headers.authorization);
+  const user = resolveUserFromToken(token);
+  if (user) user.sessions = user.sessions.filter(pair=>pair.accessToken!==token && pair.refreshToken!==token);
+  res.json({ok:true});
+});
 api.get('/auth/me', (req, res) => {
   const token = extractToken(req.headers.authorization);
   if (!token) {
@@ -1379,11 +1436,18 @@ api.get('/users/:id', (req, res) => {
   res.json(sanitizeUser(item));
 });
 
+function canManageStaff(req, target) {
+  const actor = resolveUserFromToken(req.headers.authorization);
+  return actor && ['OWNER','MANAGER'].includes(actor.role) && target?.role!=='OWNER' &&
+    (!req.body?.role || ['CASHIER','MANAGER'].includes(req.body.role)) &&
+    !sending.has(normalizePhone(req.body?.phone)) && !sending.has(target?.phone);
+}
 api.post('/users', (req, res) => {
+  if (!canManageStaff(req)) return res.status(403).json({message:'Không thể tạo nhân viên.'});
   const name = String(req.body?.name || req.body?.fullName || '').trim();
   const phone = normalizePhone(req.body?.phone);
   const rawEmail = String(req.body?.email || '').trim().toLowerCase();
-  const password = String(req.body?.password ?? '123456').trim();
+  const password = String(req.body?.password ?? '').trim();
 
   if (!name) {
     return res.status(400).json({ statusCode: 400, message: 'Tên nhân viên không được để trống' });
@@ -1391,8 +1455,8 @@ api.post('/users', (req, res) => {
   if (!phone && !rawEmail) {
     return res.status(400).json({ statusCode: 400, message: 'Vui lòng nhập số điện thoại' });
   }
-  if (password.length < 4) {
-    return res.status(400).json({ statusCode: 400, message: 'Mật khẩu phải có ít nhất 4 ký tự' });
+  if (password.length < 8) {
+    return res.status(400).json({ statusCode: 400, message: 'Mật khẩu phải có ít nhất 8 ký tự' });
   }
 
   if (phone) {
@@ -1424,6 +1488,7 @@ api.post('/users', (req, res) => {
     active: req.body?.active !== false,
     createdAt: nowIso(),
   };
+  setStaffPassword(item,password);
   db.users.unshift(item);
 
   const safeUser = sanitizeUser(item);
@@ -1474,7 +1539,11 @@ function handleUpdateUser(req, res) {
   const idx = db.users.findIndex((x) => x.id === req.params.id);
   if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy nhân viên' });
 
-  const updates = { ...req.body };
+  const target = db.users[idx];
+  if (!canManageStaff(req,target)) return res.status(403).json({message:'Không thể sửa nhân viên.'});
+  const updates = Object.fromEntries(Object.entries(req.body).filter(([k])=>['phone','name','fullName','email','password','active','role','storeIds'].includes(k)));
+  if (target.invitation && (updates.password || (updates.phone !== undefined && normalizePhone(updates.phone)!==target.phone)))
+    return res.status(409).json({message:'Tài khoản chờ kích hoạt. Gửi lại SMS bằng đúng số đã đăng ký.'});
   if (updates.phone !== undefined) {
     const phone = normalizePhone(updates.phone);
     if (phone) {
@@ -1494,7 +1563,7 @@ function handleUpdateUser(req, res) {
     } else if (pwd.length < 4) {
       return res.status(400).json({ statusCode: 400, message: 'Mật khẩu phải có ít nhất 4 ký tự' });
     } else {
-      updates.password = pwd;
+      setStaffPassword(updates,pwd);
     }
   }
 
@@ -1521,6 +1590,7 @@ api.put('/users/:id', handleUpdateUser);
 
 api.delete('/users/:id', (req, res) => {
   const removed = db.users.find((x) => x.id === req.params.id) || null;
+  if (!canManageStaff(req,removed)) return res.status(403).json({message:'Không thể xóa nhân viên.'});
   db.users = db.users.filter((x) => x.id !== req.params.id);
   const actorUser = getActorUser(req);
   const storeId = getStoreId(req);
@@ -3623,18 +3693,20 @@ api.post('/admin/reset-data', (req, res) => {
 api.get('/admin/backup', (req, res) => {
   const actorUser = requireOwner(req, res);
   if (!actorUser) return;
+  if (actorUser.role!=='OWNER') return res.status(403).json({message:'Chỉ chủ quán có quyền quản lý bản sao.'});
 
   res.json({
     version: 1,
     exportedAt: nowIso(),
     storageMode: pgReady ? 'postgresql' : 'local-file',
-    snapshot: serializeDbState(),
+    snapshot: {...serializeDbState(), users: db.users.map(({sessions,...user})=>user)},
   });
 });
 
 api.post('/admin/restore', async (req, res) => {
   const actorUser = requireOwner(req, res);
   if (!actorUser) return;
+  if (actorUser.role!=='OWNER') return res.status(403).json({message:'Chỉ chủ quán có quyền quản lý bản sao.'});
 
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const mode = body.mode === 'replace' ? 'replace' : 'merge';

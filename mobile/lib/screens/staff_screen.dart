@@ -153,6 +153,18 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
   }
 
   Future<void> _showCreateStaffDialog() async {
+    final online = !ref.read(settingsProvider).standaloneMode;
+    final owner = ref.read(authProvider).user?.role == 'OWNER';
+    bool configured = false;
+    bool unavailable = false;
+    if (online && owner) {
+      try {
+        final result = await ref.read(apiClientProvider).get('/staff-invitations/status');
+        configured = asMap(result.data)['configured'] == true;
+      } catch (_) { unavailable = true; }
+    }
+    if (!mounted) return;
+    bool sms = configured;
     final formKey = GlobalKey<FormState>();
     final nameCtrl = TextEditingController();
     final phoneCtrl = TextEditingController();
@@ -218,12 +230,26 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                     },
                   ),
                   const SizedBox(height: 12),
+                  if (configured) ...[
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Gửi mật khẩu tạm qua SMS'),
+                      subtitle: sms ? const Text('Mã có hiệu lực 10 phút. Gửi lại sau 60 giây với cùng tên, số và vai trò.') : null,
+                      value: sms, onChanged: saving ? null : (v) => setDlg(() {
+                        sms = v;
+                        passCtrl.clear();
+                        obscure = true;
+                      }),
+                    ),
+                  ] else if (owner) Text(unavailable ? 'Không kiểm tra được eSMS. Chỉ cấp thủ công.' : 'Chưa bật eSMS. Cấp thủ công, không gửi SMS.'),
+                  const SizedBox(height: 10),
                   TextFormField(
+                    enabled: !saving,
                     controller: passCtrl,
                     obscureText: obscure,
                     decoration: InputDecoration(
-                      labelText: 'Mật khẩu *',
-                      hintText: 'Tối thiểu 6 ký tự',
+                      labelText: sms ? 'Mật khẩu chủ quán' : 'Mật khẩu nhân viên',
+                      hintText: sms ? 'Xác nhận gửi SMS' : 'Tối thiểu 8 ký tự',
                       prefixIcon: const Icon(Icons.lock_outline),
                       border: const OutlineInputBorder(),
                       suffixIcon: IconButton(
@@ -233,8 +259,8 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                         onPressed: () => setDlg(() => obscure = !obscure),
                       ),
                     ),
-                    validator: (v) => (v == null || v.length < 6)
-                        ? 'Mật khẩu tối thiểu 6 ký tự'
+                    validator: (v) => (v == null || v.length < (sms ? 1 : 8))
+                        ? (sms ? 'Nhập mật khẩu chủ quán' : 'Mật khẩu tối thiểu 8 ký tự')
                         : null,
                   ),
                   const SizedBox(height: 12),
@@ -296,24 +322,17 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                       final storeId = ref.read(selectedStoreIdProvider);
 
                       try {
-                        if (!settings.standaloneMode) {
-                          // Chế độ Online: BẮT BUỘC lưu lên máy chủ chung trước để đồng bộ tất cả máy
-                          await ref.read(apiClientProvider).post('/users', {
+                        if (sms || !settings.standaloneMode) {
+                          final result = await ref.read(apiClientProvider).post(sms ? '/staff-invitations' : '/users', {
                             'fullName': cleanName,
                             'phone': cleanPhone,
-                            'email': '$cleanPhone@quanthit.vn',
-                            'password': pwd,
+                            if (sms) 'confirmPassword': pwd else 'password': pwd,
                             'role': role,
                             if (storeId != null) 'storeIds': [storeId],
                           });
-                          try {
-                            await ref.read(localDbProvider).createLocalStaff(
-                                  name: cleanName,
-                                  phone: cleanPhone,
-                                  password: pwd,
-                                  role: role,
-                                );
-                          } catch (_) {}
+                          if (sms && asMap(result.data)['smsAccepted'] != true) {
+                            throw Exception('Chưa xác nhận được SMS');
+                          }
                         } else {
                           await ref.read(localDbProvider).createLocalStaff(
                                 name: cleanName,
@@ -353,7 +372,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                         color: Colors.white,
                       ),
                     )
-                  : const Text('Tạo nhân viên'),
+                  : Text(sms ? 'Gửi SMS kích hoạt' : 'Tạo nhân viên'),
             ),
           ],
         ),
@@ -368,9 +387,9 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
       await _loadStaff();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             backgroundColor: Colors.green,
-            content: Text('Đã tạo tài khoản nhân viên thành công!'),
+            content: Text(sms ? 'eSMS đã tiếp nhận. Mật khẩu tạm có hiệu lực 10 phút.' : 'Đã tạo tài khoản nhân viên.'),
           ),
         );
       }

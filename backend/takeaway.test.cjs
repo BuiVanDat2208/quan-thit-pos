@@ -35,6 +35,7 @@ test('takeaway orders settle once and leave the pending list', { timeout: 45000 
     assert.equal(response.status, status, JSON.stringify(result));
     return result;
   }
+  assert.equal((await request('/staff-invitations/status')).configured,false);
   const create = () => request('/orders', {
     orderType: 'TAKEAWAY', items: [{ productName: 'A', qty: 2, price: 50000 }],
   }, 201);
@@ -159,8 +160,18 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   writeFileSync(data,JSON.stringify({users,stores:[{id:'store-1'},{id:'store-2'}],orders:[],products:[]}));
   writeFileSync(clock,'2026-12-31T16:59:59.999Z');
   writeFileSync(join(dir,'clock.cjs'),"Date.now=()=>Date.parse(require('node:fs').readFileSync(process.env.TEST_CLOCK,'utf8'))");
+  require('node:fs').appendFileSync(join(dir,'clock.cjs'),`;
+    global.fetch = async (url, options) => {
+      const sms = JSON.parse(options.body);
+      if(url!=='https://rest.esms.vn/MainService.svc/json/SendMultipleMessage_V4_post_json/' ||
+        sms.SmsType!=='2' || !sms.Content.includes(sms.Phone) || !sms.RequestId) throw Error('format');
+      const code = sms.Content.match(/tam: ([0-9]{8})/)[1];
+      require('node:fs').writeFileSync(process.env.TEST_CLOCK+'.code', code);
+      return {ok:true,json:async()=>sms.Phone.endsWith('9')?{CodeResult:'101'}:{CodeResult:'100',SMSID:'mock'}};
+    };
+  `);
   const child = spawn(process.execPath,['-r',join(dir,'clock.cjs'),join(__dirname,'demo-server.js')],{
-    env:{PORT:String(port),DATA_FILE:data,TEST_CLOCK:clock},stdio:['ignore','pipe','inherit']
+    env:{PORT:String(port),DATA_FILE:data,TEST_CLOCK:clock,ESMS_API_KEY:'fake',ESMS_SECRET_KEY:'test',ESMS_BRANDNAME:'mock'},stdio:['ignore','pipe','inherit']
   });
   t.after(async()=>{if(child.exitCode===null){const exit=once(child,'exit');child.kill();await exit}rmSync(dir,{recursive:true,force:true})});
   for await (const chunk of child.stdout.iterator({destroyOnReturn:false})) if(chunk.toString().includes('localhost:'))break;
@@ -179,6 +190,40 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   const login=async user=>(await call('/auth/login',{identifier:user.email,password})).accessToken;
   for(const staff of users.slice(1))await call(url,config,403,await login(staff));
   const owner=await login(users[0]);
+  const invite = '/staff-invitations';
+  const payload = {name:'Test',phone:'+84900000001',role:'CASHIER',confirmPassword:password};
+  await call(invite,payload,403);
+  await call(invite,payload,403,await login(users[1]));
+  await call(invite,{...payload,confirmPassword:'wrong'},403,owner);
+  await call(invite,{...payload,phone:'123'},400,owner);
+  await call(invite,{...payload,phone:'0900000009'},502,owner);
+  const invited = await call(invite,payload,201,owner);
+  assert.equal(invited.smsAccepted,true);
+  assert.equal(invited.invitation,undefined);
+  await call(invite,payload,429,owner);
+  const code=()=>require('node:fs').readFileSync(clock+'.code','utf8');
+  const temp={identifier:'0900000001',password:code()};
+  assert.equal(require('node:fs').readFileSync(data,'utf8').includes(temp.password),false);
+  const challenge=await call('/auth/login',temp);
+  assert.deepEqual(challenge,{requiresNewPassword:true});
+  await call('/auth/login',{...temp,newPassword:temp.password},400);
+  const activated=await call('/auth/login',{...temp,newPassword:password});
+  assert.equal(activated.user.credential,undefined);
+  assert.equal(activated.user.sessions,undefined);
+  assert.equal((await call('/auth/me',null,200,activated.accessToken)).phone,temp.identifier);
+  await call('/auth/login',temp,401);
+  await call('/auth/login',{identifier:payload.phone,password});
+  await call(invite,payload,409,owner);
+  const other={...payload,phone:'0900000002'};
+  await call(invite,other,201,owner);
+  const attempt={identifier:other.phone,password:code()};
+  for(let i=0;i<5;i++)await call('/auth/login',{...attempt,password:'wrong'},401);
+  await call('/auth/login',attempt,401);
+  writeFileSync(clock,'2026-12-31T17:01:00.000Z');
+  await call(invite,other,201,owner);
+  writeFileSync(clock,'2026-12-31T17:11:01.000Z');
+  await call('/auth/login',{identifier:other.phone,password:code()},401);
+  writeFileSync(clock,'2026-12-31T16:59:59.999Z');
   await call(url,{...config,password:'wrong'},403,owner);
   for(const percent of [-1,1.5,100,'10'])await call(url,{...config,percent},400,owner);
   const active=await call(url,config,200,owner);

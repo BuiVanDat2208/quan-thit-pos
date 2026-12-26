@@ -16,6 +16,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _identifierCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
+  final _next = TextEditingController();
+  final _confirm = TextEditingController();
+  bool _activation = false;
+  bool _saved = false;
+  String? _key;
   bool _obscure = true;
   bool _slowLogin = false;
   Timer? _slowLoginTimer;
@@ -25,10 +30,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     _slowLoginTimer?.cancel();
     _identifierCtrl.dispose();
     _passCtrl.dispose();
+    _next.dispose();
+    _confirm.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
+    if (ref.read(authProvider).loading) return;
     if (!_formKey.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
     _slowLoginTimer?.cancel();
@@ -41,7 +49,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     try {
       await ref
           .read(authProvider.notifier)
-          .login(_identifierCtrl.text, _passCtrl.text);
+          .login(_identifierCtrl.text, _passCtrl.text,
+            newPassword: _activation ? _next.text : null,
+            onActivation: () {
+              if (mounted) setState(() => _activation = true);
+            });
     } finally {
       _slowLoginTimer?.cancel();
       if (mounted) {
@@ -58,264 +70,26 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     return url.replaceFirst(RegExp(r'^https?://'), '');
   }
 
-  String _cleanExceptionMessage(Object e) =>
-      e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
-
-  /// Hộp thoại bắt buộc nhập Mật khẩu riêng của Chủ sở hữu (Offline).
-  Future<void> _showOwnerOfflineDialog() async {
-    final passCtrl = TextEditingController();
-    bool obscure = true;
-    bool busy = false;
-    String? errText;
-
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: const Row(
-            children: [
-              Icon(Icons.workspace_premium_rounded, color: Colors.amber),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Đăng nhập Chủ sở hữu',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'Nhập mật khẩu riêng của Chủ sở hữu để truy cập toàn quyền quản trị (Mặc định: 123456).',
-                style: TextStyle(fontSize: 12.5, color: Colors.black54),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: passCtrl,
-                obscureText: obscure,
-                autofocus: true,
-                decoration: InputDecoration(
-                  labelText: 'Mật khẩu riêng Chủ sở hữu',
-                  prefixIcon: const Icon(Icons.vpn_key_outlined),
-                  border: const OutlineInputBorder(),
-                  suffixIcon: IconButton(
-                    icon: Icon(
-                      obscure ? Icons.visibility : Icons.visibility_off,
-                    ),
-                    onPressed: () => setDlg(() => obscure = !obscure),
-                  ),
-                ),
-                onSubmitted: (_) async {
-                  if (busy) return;
-                  setDlg(() {
-                    busy = true;
-                    errText = null;
-                  });
-                  try {
-                    await ref
-                        .read(authProvider.notifier)
-                        .loginOwnerOffline(passCtrl.text);
-                    if (ctx.mounted) Navigator.of(ctx).pop();
-                  } catch (e) {
-                    setDlg(() {
-                      busy = false;
-                      errText = _cleanExceptionMessage(e);
-                    });
-                  }
-                },
-              ),
-              if (errText != null) ...[
-                const SizedBox(height: 10),
-                Text(
-                  errText!,
-                  style: TextStyle(
-                    color: Theme.of(ctx).colorScheme.error,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: busy ? null : () => Navigator.of(ctx).pop(),
-              child: const Text('Hủy'),
-            ),
-            FilledButton(
-              onPressed: busy
-                  ? null
-                  : () async {
-                      setDlg(() {
-                        busy = true;
-                        errText = null;
-                      });
-                      try {
-                        await ref
-                            .read(authProvider.notifier)
-                            .loginOwnerOffline(passCtrl.text);
-                        if (ctx.mounted) Navigator.of(ctx).pop();
-                      } catch (e) {
-                        setDlg(() {
-                          busy = false;
-                          errText = _cleanExceptionMessage(e);
-                        });
-                      }
-                    },
-              child: busy
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Text('Xác nhận'),
-            ),
-          ],
-        ),
-      ),
-    );
-    passCtrl.dispose();
-  }
-
-  /// Hộp thoại đăng nhập Nhân viên Offline bằng SĐT + Mật khẩu.
-  Future<void> _showStaffPhoneLoginDialog() async {
-    final phoneCtrl = TextEditingController();
-    final passCtrl = TextEditingController();
-    bool obscure = true;
-    bool busy = false;
-    String? errText;
-
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: const Row(
-            children: [
-              Icon(Icons.badge_outlined),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Nhân viên đăng nhập bằng SĐT',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ],
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'Nhập SĐT và mật khẩu do Chủ sở hữu tạo trong mục Quản lý nhân viên.',
-                  style: TextStyle(fontSize: 12.5, color: Colors.black54),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: phoneCtrl,
-                  keyboardType: TextInputType.phone,
-                  autofocus: true,
-                  textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(
-                    labelText: 'Số điện thoại nhân viên',
-                    hintText: 'VD: 0912345678',
-                    prefixIcon: Icon(Icons.phone_android_outlined),
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: passCtrl,
-                  obscureText: obscure,
-                  decoration: InputDecoration(
-                    labelText: 'Mật khẩu',
-                    prefixIcon: const Icon(Icons.lock_outline),
-                    border: const OutlineInputBorder(),
-                    suffixIcon: IconButton(
-                      icon: Icon(
-                        obscure ? Icons.visibility : Icons.visibility_off,
-                      ),
-                      onPressed: () => setDlg(() => obscure = !obscure),
-                    ),
-                  ),
-                ),
-                if (errText != null) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    errText!,
-                    style: TextStyle(
-                      color: Theme.of(ctx).colorScheme.error,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: busy ? null : () => Navigator.of(ctx).pop(),
-              child: const Text('Hủy'),
-            ),
-            FilledButton(
-              onPressed: busy
-                  ? null
-                  : () async {
-                      setDlg(() {
-                        busy = true;
-                        errText = null;
-                      });
-                      try {
-                        await ref.read(authProvider.notifier).loginStandalone(
-                              identifier: phoneCtrl.text,
-                              password: passCtrl.text,
-                            );
-                        if (ctx.mounted) Navigator.of(ctx).pop();
-                      } catch (e) {
-                        setDlg(() {
-                          busy = false;
-                          errText = _cleanExceptionMessage(e);
-                        });
-                      }
-                    },
-              child: busy
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Text('Đăng nhập'),
-            ),
-          ],
-        ),
-      ),
-    );
-    phoneCtrl.dispose();
-    passCtrl.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     final auth = ref.watch(authProvider);
     final settings = ref.watch(settingsProvider);
+    final key = 'pos.phone:${settings.serverUrl}';
+    if (_key != key) {
+      _key = key;
+      _identifierCtrl.text = ref.read(sharedPrefsProvider).getString(key) ?? '';
+      _saved = _identifierCtrl.text.length == 10;
+      _activation = false;
+      _passCtrl.clear();
+      _next.clear();
+      _confirm.clear();
+    }
     final cs = Theme.of(context).colorScheme;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text(
-          'Quan Thit',
+          'Quán Thịt',
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
         actions: [
@@ -373,7 +147,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     ),
                     const SizedBox(height: 14),
                     Text(
-                      'Quan Thit POS',
+                      'Quán Thịt POS',
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                             fontWeight: FontWeight.w800,
@@ -426,13 +200,33 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           ?.copyWith(color: cs.onSurfaceVariant),
                     ),
                     const SizedBox(height: 20),
-                    TextFormField(
+                    if (_saved || _activation)
+                      Wrap(alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text('••• ••• ${_identifierCtrl.text.substring(_identifierCtrl.text.length - 4)}'),
+                          TextButton(onPressed: auth.loading ? null : () {
+                            ref.read(sharedPrefsProvider).remove(key);
+                            setState(() {
+                              _saved = false;
+                              _activation = false;
+                              _obscure = true;
+                              _identifierCtrl.clear();
+                              _passCtrl.clear();
+                              _next.clear();
+                              _confirm.clear();
+                            });
+                          }, child: const Text('Đổi tài khoản')),
+                        ])
+                    else TextFormField(
+                      key: const ValueKey('identifier'),
+                      enabled: !auth.loading,
                       controller: _identifierCtrl,
                       keyboardType: TextInputType.text,
                       textInputAction: TextInputAction.next,
                       decoration: const InputDecoration(
                         labelText: 'Số điện thoại hoặc Email',
-                        hintText: 'VD: 0901234567 hoặc admin@demo.vn',
+                        hintText: 'Số điện thoại hoặc email',
                         prefixIcon: Icon(Icons.person_outline),
                         border: OutlineInputBorder(),
                       ),
@@ -441,7 +235,26 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           : null,
                     ),
                     const SizedBox(height: 14),
-                    TextFormField(
+                    if (_activation) ...[
+                      TextFormField(
+                        key: const ValueKey('newPassword'),
+                        controller: _next, obscureText: true,
+                        enabled: !auth.loading,
+                        decoration: const InputDecoration(labelText: 'Mật khẩu mới', border: OutlineInputBorder()),
+                        validator: (v) => (v ?? '').trim().length < 8 || v == _passCtrl.text
+                            ? 'Ít nhất 8 ký tự, khác mã SMS' : null,
+                      ),
+                      const SizedBox(height: 14),
+                      TextFormField(
+                        controller: _confirm, obscureText: true,
+                        enabled: !auth.loading,
+                        decoration: const InputDecoration(labelText: 'Nhập lại mật khẩu', border: OutlineInputBorder()),
+                        validator: (v) => v != _next.text ? 'Mật khẩu chưa trùng khớp' : null,
+                        onFieldSubmitted: (_) => _submit(),
+                      ),
+                    ] else TextFormField(
+                      key: const ValueKey('password'),
+                      enabled: !auth.loading,
                       controller: _passCtrl,
                       obscureText: _obscure,
                       textInputAction: TextInputAction.done,
@@ -489,9 +302,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                 color: Colors.white,
                               ),
                             )
-                          : const Text(
-                              'Đăng nhập Online (Đồng bộ nhiều máy)',
-                              style: TextStyle(
+                          : Text(
+                              _activation ? 'Lưu và đăng nhập' : 'Đăng nhập',
+                              style: const TextStyle(
                                 fontSize: 15.5,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -535,87 +348,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       ),
                     ],
                     const SizedBox(height: 18),
-                    Row(
-                      children: [
-                        const Expanded(child: Divider()),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          child: Text(
-                            'Offline (Chỉ lưu riêng máy này — không đồng bộ máy khác)',
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
-                                ?.copyWith(
-                                  color: Colors.orange.shade900,
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 11,
-                                ),
-                          ),
-                        ),
-                        const Expanded(child: Divider()),
-                      ],
+                    const Text(
+                      'Lần đầu đăng nhập? Dùng số điện thoại và mật khẩu tạm trong SMS do chủ quán cấp.',
+                      textAlign: TextAlign.center,
                     ),
-                    const SizedBox(height: 12),
-                    FilledButton.tonalIcon(
-                      onPressed: auth.loading ? null : _showOwnerOfflineDialog,
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          vertical: 12,
-                          horizontal: 12,
-                        ),
-                      ),
-                      icon: const Icon(Icons.vpn_key_outlined),
-                      label: const Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            '👑 Chủ sở hữu Offline (Cần mật khẩu riêng)',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          Text(
-                            '(Chỉ lưu riêng máy này — không đồng bộ máy khác)',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 11),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      onPressed:
-                          auth.loading ? null : _showStaffPhoneLoginDialog,
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          vertical: 12,
-                          horizontal: 12,
-                        ),
-                      ),
-                      icon: const Icon(Icons.phone_android_outlined),
-                      label: const Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            '👤 Nhân viên Offline (Đăng nhập bằng SĐT)',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          Text(
-                            '(Chỉ lưu riêng máy này — không đồng bộ máy khác)',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 11),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 10),
                     OutlinedButton.icon(
                       onPressed: () => ServerConfigDialog.show(context),
                       icon: const Icon(Icons.dns_outlined),
