@@ -317,7 +317,7 @@ export default function Layout() {
   });
 
   const occupiedFromQuery = (tablesNavData || []).filter((t) => t.status === 'OCCUPIED').length;
-  const activeTableBadge = Math.max(occupiedFromQuery, moneySync.activeTableCount || 0);
+  const activeTableBadge = tablesNavData ? occupiedFromQuery : (moneySync.activeTableCount || 0);
 
   useEffect(() => {
     const on = () => setOnline(true);
@@ -335,10 +335,13 @@ export default function Layout() {
     };
   }, []);
 
+  const moneyRevision = useRef(0);
   const hydrateRealtimeState = useCallback(async () => {
+    const revision = ++moneyRevision.current;
     if (!accessToken || !storeId) return;
     try {
       const res = await api.get('/sync/realtime-state', { params: { storeId } });
+      if (revision !== moneyRevision.current) return;
       const d = res.data as SyncMoneyEvent & {
         money?: SyncMoneyEvent;
         notifications?: AppNotification[];
@@ -348,13 +351,13 @@ export default function Layout() {
         useMoneySync.getState().setSnapshot({
           storeId,
           todayRevenue: Number(m.todayRevenue ?? m.revenue ?? 0),
-          todayCash: Number(m.todayCash ?? m.cash ?? 0),
-          todayVietQr: Number(m.todayVietQr ?? m.vietqr ?? 0),
-          todayCard: Number(m.todayCard ?? m.card ?? 0),
-          todayOrderCount: Number(m.todayOrderCount ?? m.orderCount ?? 0),
-          provisionalTotal: Number(m.provisionalTotal ?? 0),
-          activeTableCount: Number(m.activeTableCount ?? 0),
-          pendingTakeawayCount: Number(m.pendingTakeawayCount ?? 0),
+          todayCash: Number(m.todayCash ?? m.cashTotal ?? m.cash ?? 0),
+          todayVietQr: Number(m.todayVietQr ?? m.vietqrTotal ?? m.vietqr ?? 0),
+          todayCard: Number(m.todayCard ?? m.cardTotal ?? m.card ?? 0),
+          todayOrderCount: Number(m.todayOrderCount ?? m.ordersCount ?? m.orderCount ?? 0),
+          provisionalTotal: Number(m.provisionalTotal ?? m.totalPending ?? 0),
+          activeTableCount: Number(m.activeTableCount ?? m.occupiedTables ?? 0),
+          pendingTakeawayCount: Number(m.pendingTakeawayCount ?? m.activeTakeawayCount ?? 0),
           updatedAt: m.updatedAt || m.at || new Date().toISOString(),
         });
       }
@@ -403,30 +406,47 @@ export default function Layout() {
       return false;
     };
 
+    // One sale emits several events. Refresh each affected query once per burst.
+    const pending = new Set<string>();
+    let timer: number | undefined;
+    const queueRefresh = (...keys: string[]) => {
+      keys.forEach(key => pending.add(key));
+      if (timer !== undefined) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        const batch = new Set(pending);
+        pending.clear();
+        void qc.invalidateQueries({
+          predicate: q => typeof q.queryKey[0] === 'string' && batch.has(q.queryKey[0]),
+        });
+        void hydrateRealtimeState();
+      }, 100);
+    };
+    const cancelRefresh = () => {
+      window.clearTimeout(timer);
+      pending.clear();
+    };
+
     const handleSyncMoney = (p: SyncMoneyEvent | RealtimeEventPayload) => {
       if (p.storeId && storeId && p.storeId !== storeId) return;
+      ++moneyRevision.current;
       const snap = p as SyncMoneyEvent;
       useMoneySync.getState().setSnapshot({
         storeId: snap.storeId || storeId || undefined,
         todayRevenue: snap.todayRevenue ?? snap.revenue,
-        todayCash: snap.todayCash ?? snap.cash,
-        todayVietQr: snap.todayVietQr ?? snap.vietqr,
-        todayCard: snap.todayCard ?? snap.card,
-        todayOrderCount: snap.todayOrderCount ?? snap.orderCount,
-        provisionalTotal: snap.provisionalTotal,
-        activeTableCount: snap.activeTableCount,
-        pendingTakeawayCount: snap.pendingTakeawayCount,
+        todayCash: snap.todayCash ?? snap.cashTotal ?? snap.cash,
+        todayVietQr: snap.todayVietQr ?? snap.vietqrTotal ?? snap.vietqr,
+        todayCard: snap.todayCard ?? snap.cardTotal ?? snap.card,
+        todayOrderCount: snap.todayOrderCount ?? snap.ordersCount ?? snap.orderCount,
+        provisionalTotal: snap.provisionalTotal ?? snap.totalPending,
+        activeTableCount: snap.activeTableCount ?? snap.occupiedTables,
+        pendingTakeawayCount: snap.pendingTakeawayCount ?? snap.activeTakeawayCount,
         lastPaymentAmount: snap.lastPaymentAmount,
         lastPaymentMethod: snap.lastPaymentMethod,
         lastOrderCode: snap.lastOrderCode,
         updatedAt: snap.updatedAt || snap.at || new Date().toISOString(),
       });
-      qc.invalidateQueries({ queryKey: ['orders'] });
-      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
-      qc.invalidateQueries({ queryKey: ['tables'] });
-      qc.invalidateQueries({ queryKey: ['reports'] });
-      qc.invalidateQueries({ queryKey: ['report-summary'] });
-      qc.invalidateQueries({ queryKey: ['shift-current'] });
+      queueRefresh('orders', 'takeaway-orders', 'tables', 'reports', 'report-summary', 'shift-current');
     };
 
     const handleNotificationPush = (p: NotificationPushEvent | RealtimeEventPayload) => {
@@ -479,20 +499,14 @@ export default function Layout() {
         actorName: p.createdByName || 'Nhân viên',
         skipBroadcast: true,
       });
-      void hydrateRealtimeState();
-      qc.invalidateQueries({ queryKey: ['orders'] });
-      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
-      qc.invalidateQueries({ queryKey: ['tables'] });
-      qc.invalidateQueries({ queryKey: ['reports'] });
-      qc.invalidateQueries({ queryKey: ['report-summary'] });
-      qc.invalidateQueries({ queryKey: ['inventory'] });
+      queueRefresh('orders', 'takeaway-orders', 'tables', 'reports', 'report-summary', 'inventory');
     };
 
     const handlePaymentReceived = (p: PaymentReceived | RealtimeEventPayload) => {
       const amt = Number(p.amount);
       if (!Number.isFinite(amt) || amt <= 0) {
         for (const key of ['orders', 'takeaway-orders', 'tables']) {
-          qc.invalidateQueries({ queryKey: [key] });
+          queueRefresh(key);
         }
         return;
       }
@@ -500,12 +514,6 @@ export default function Layout() {
       if (!isDuplicate('voice.payment', `${p.orderId || p.orderCode || ''}:${Math.round(amt)}`)) {
         announcePayment(amt, p.speechText, false, p.orderId || p.orderCode);
       }
-      useMoneySync.getState().applyPaymentDelta({
-        amount: amt,
-        method: p.method,
-        orderCode: p.orderCode,
-        storeId: 'storeId' in p ? p.storeId : storeId || undefined,
-      });
       alertPaymentReceived({
         orderId: p.orderId,
         orderCode: p.orderCode || '',
@@ -521,14 +529,7 @@ export default function Layout() {
           detail: { ...p, _announcedByLayout: true },
         }),
       );
-      void hydrateRealtimeState();
-      qc.invalidateQueries({ queryKey: ['orders'] });
-      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
-      qc.invalidateQueries({ queryKey: ['tables'] });
-      qc.invalidateQueries({ queryKey: ['reports'] });
-      qc.invalidateQueries({ queryKey: ['report-summary'] });
-      qc.invalidateQueries({ queryKey: ['shift-current'] });
-      qc.invalidateQueries({ queryKey: ['einvoices'] });
+      queueRefresh('orders', 'takeaway-orders', 'tables', 'reports', 'report-summary', 'shift-current', 'einvoices');
     };
 
     const handleTableCreated = (p: RealtimeEventPayload) => {
@@ -541,7 +542,7 @@ export default function Layout() {
         seats: p.seats,
         skipBroadcast: true,
       });
-      qc.invalidateQueries({ queryKey: ['tables'] });
+      queueRefresh('tables');
     };
 
     const handleTableOpened = (p: RealtimeEventPayload) => {
@@ -555,9 +556,7 @@ export default function Layout() {
         actorName: p.createdByName,
         skipBroadcast: true,
       });
-      void hydrateRealtimeState();
-      qc.invalidateQueries({ queryKey: ['tables'] });
-      qc.invalidateQueries({ queryKey: ['orders'] });
+      queueRefresh('tables', 'orders');
     };
 
     const handleKitchenSent = (p: RealtimeEventPayload) => {
@@ -565,33 +564,28 @@ export default function Layout() {
       const message = p.message || `Đã gửi bếp ${p.tableName || ''} (#${p.orderCode || ''})`;
       pushPhoneAlert({ title: 'Phiếu bếp mới', body: message, category: 'order',
         dedupKey: `kitchen:${p.orderId || p.orderCode}:${p.at || ''}`, skipBroadcast: true });
-      qc.invalidateQueries({ queryKey: ['tables'] });
-      qc.invalidateQueries({ queryKey: ['orders'] });
-      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
+      queueRefresh('tables', 'orders', 'takeaway-orders');
     };
 
     const handleTableUpdated = () => {
-      void hydrateRealtimeState();
-      qc.invalidateQueries({ queryKey: ['tables'] });
-      qc.invalidateQueries({ queryKey: ['orders'] });
-      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
+      queueRefresh('tables', 'orders', 'takeaway-orders');
     };
 
-    const handleInv = () => qc.invalidateQueries({ queryKey: ['inventory'] });
+    const handleInv = () => queueRefresh('inventory');
     const handleOrderUpdated = () => {
-      void hydrateRealtimeState();
-      qc.invalidateQueries({ queryKey: ['orders'] });
-      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
-      qc.invalidateQueries({ queryKey: ['tables'] });
-      qc.invalidateQueries({ queryKey: ['reports'] });
-      qc.invalidateQueries({ queryKey: ['report-summary'] });
+      queueRefresh('orders', 'takeaway-orders', 'tables', 'reports', 'report-summary');
     };
 
     const handleDataChanged = (p?: DataChangedEvent) => {
-      for (const key of DATA_CHANGED_QUERY_KEYS) {
-        qc.invalidateQueries({ queryKey: [...key] });
+      if (p?.storeId && p.storeId !== storeId) return;
+      if (p?.resource === 'orders' || p?.resource === 'tables') {
+        queueRefresh('tables', 'orders', 'takeaway-orders', 'takeaway', 'reports',
+          'report-summary', 'shift-current', 'inventory', 'products', 'pos-products',
+          'pos-top-products', 'customers', 'pos-customers', 'customers-debt', 'debts',
+          'einvoices', 'report-sales-by-day', 'report-top-products', 'report-inventory-value');
+      } else {
+        queueRefresh(...DATA_CHANGED_QUERY_KEYS.map(([key]) => key));
       }
-      void hydrateRealtimeState();
 
       // Debounced (2s) automatic cloud mirror backup for Online OWNER
       const authState = useAuth.getState();
@@ -671,6 +665,7 @@ export default function Layout() {
       setOnlineDevices([]);
       setOnlineDeviceCount(0);
       return () => {
+        cancelRefresh();
         unsubLocal();
       };
     }
@@ -680,7 +675,7 @@ export default function Layout() {
     const onConnect = () => {
       setSocketConnected(true);
       setOnlineDeviceCount((prev) => (prev > 0 ? prev : 1));
-      void hydrateRealtimeState();
+      queueRefresh(...DATA_CHANGED_QUERY_KEYS.map(([key]) => key));
     };
     const onDisconnect = () => {
       setSocketConnected(false);
@@ -701,6 +696,7 @@ export default function Layout() {
     s.on('devices.online', handleDevicesOnline);
     s.on('user.permissions.updated', handleUserPermissionsUpdated);
     return () => {
+      cancelRefresh();
       unsubLocal();
       if (mirrorSaveTimerRef.current) {
         window.clearTimeout(mirrorSaveTimerRef.current);

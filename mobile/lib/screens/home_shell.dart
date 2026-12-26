@@ -51,7 +51,7 @@ class _NavItem {
   });
 }
 
-class _HomeShellState extends ConsumerState<HomeShell> {
+class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserver {
   static bool _updateCheckedThisSession = false;
 
   StreamSubscription<Map<String, dynamic>>? _paymentSub;
@@ -73,6 +73,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     Future<void>.delayed(const Duration(seconds: 3), _checkAutoUpdateOnce);
     Future<void>.delayed(
       const Duration(milliseconds: 900),
@@ -112,11 +113,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     });
 
     _dataChangedSub = socket.dataChangedStream.listen((_) {
-      _dataChangedDebounce?.cancel();
-      _dataChangedDebounce = Timer(const Duration(milliseconds: 250), () {
-        if (!mounted) return;
-        _reloadAllSyncedProviders();
-      });
+      _scheduleRefresh(full: true);
       _scheduleCloudMirrorSync(const Duration(seconds: 3));
     });
 
@@ -191,8 +188,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           'Có cập nhật mới từ cửa hàng';
       final amount = asInt(payload['amount']);
       if (['payment', 'payment_received', 'vietqr_confirmed'].contains(type) && amount <= 0) {
-        unawaited(ref.read(takeawayOrdersProvider.notifier).load());
-        unawaited(ref.read(tablesProvider.notifier).load());
+        _scheduleRefresh();
         return;
       }
       final orderCode = asStr(payload['orderCode']) ?? asStr(payload['code']) ?? '';
@@ -240,8 +236,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       }
 
       if (type == 'order' || type == 'order_created' || type == 'takeaway_created' || type == 'payment' || type == 'payment_received' || type == 'vietqr_confirmed') {
-        unawaited(ref.read(liveMoneyProvider.notifier).refresh());
-        unawaited(ref.read(takeawayOrdersProvider.notifier).load());
+        _scheduleRefresh();
       }
     });
 
@@ -249,8 +244,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       final settings = ref.read(settingsProvider);
       final speakerOn = settings.speakerEnabled;
       final amount = asInt(payload['amount']);
-      unawaited(ref.read(takeawayOrdersProvider.notifier).load());
-      unawaited(ref.read(tablesProvider.notifier).load());
+      _scheduleRefresh();
       if (amount <= 0) return;
       final code = asStr(payload['orderCode']) ?? '';
       final tableName = asStr(payload['tableName']);
@@ -272,7 +266,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         accountNo: accountNo,
         deduplicate: true,
       );
-      unawaited(ref.read(liveMoneyProvider.notifier).refresh());
     });
 
     _orderCreatedSub = socket.orderCreatedStream.listen((payload) async {
@@ -308,8 +301,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         await ref.read(ttsServiceProvider).speak(speech);
       }
 
-      unawaited(ref.read(liveMoneyProvider.notifier).refresh());
-      unawaited(ref.read(takeawayOrdersProvider.notifier).load());
+      _scheduleRefresh();
     });
 
     _tableCreatedSub = socket.tableCreatedStream.listen((payload) async {
@@ -416,6 +408,32 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         body: 'Đã tự động khôi phục dữ liệu cũ sau khi cập nhật.',
       ));
     }
+  }
+
+  bool _needsFullRefresh = false;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) _scheduleRefresh();
+  }
+
+  // Coalesce payment, notification and data.changed events without delaying
+  // updates indefinitely when the kitchen is busy.
+  void _scheduleRefresh({bool full = false}) {
+    if (!mounted) return;
+    _needsFullRefresh = _needsFullRefresh || full;
+    if (_dataChangedDebounce?.isActive == true) return;
+    _dataChangedDebounce = Timer(const Duration(milliseconds: 100), () {
+      if (!mounted) return;
+      if (_needsFullRefresh) {
+        _needsFullRefresh = false;
+        _reloadAllSyncedProviders();
+      } else {
+        unawaited(ref.read(tablesProvider.notifier).load());
+        unawaited(ref.read(takeawayOrdersProvider.notifier).load());
+        unawaited(ref.read(liveMoneyProvider.notifier).refresh());
+      }
+    });
   }
 
   void _reloadAllSyncedProviders() {
@@ -565,6 +583,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _keepAliveTimer?.cancel();
     _dataChangedDebounce?.cancel();
     _cloudMirrorDebounce?.cancel();

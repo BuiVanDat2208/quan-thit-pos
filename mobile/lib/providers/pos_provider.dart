@@ -583,6 +583,7 @@ class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
   static const _uuid = Uuid();
 
   int _listRevision = 0;
+  bool _hasServerList = false;
 
   Future<void> load() async {
     final revision = ++_listRevision;
@@ -600,7 +601,14 @@ class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
       try {
         final res = await _ref.read(apiClientProvider).get('/orders/takeaway',
             query: {'page': 1, 'limit': 500});
-        final remote = unwrapList(res.data).map((e) => Order.fromJson(asMap(e)));
+        if (!mounted || revision != _listRevision) return;
+        final payload = res.data;
+        if (payload is! List && (payload is! Map ||
+            (payload['data'] is! List && payload['items'] is! List))) {
+          throw const FormatException('Danh sách mang về không hợp lệ');
+        }
+        final remote = unwrapList(payload).map((e) => Order.fromJson(asMap(e))).toList();
+        _hasServerList = true;
         // Only local drafts are authoritative when the server is reachable.
         merged.removeWhere((id, _) => !id.startsWith('ta-'));
         for (final r in remote) {
@@ -609,7 +617,15 @@ class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
             merged[r.id] = r;
           }
         }
-      } catch (_) {}
+      } catch (_) {
+        if (!mounted || revision != _listRevision) return;
+        if (_hasServerList) {
+          state = state.copyWith(loading: false);
+          return;
+        }
+      }
+    } else {
+      _hasServerList = false;
     }
 
     if (!mounted || revision != _listRevision) return;

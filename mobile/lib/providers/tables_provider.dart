@@ -74,31 +74,44 @@ class TablesNotifier extends StateNotifier<TablesState> {
   final Ref _ref;
   static const _uuid = Uuid();
 
+  int _revision = 0;
+  bool _hasServerList = false;
+
   Future<void> load() async {
+    final revision = ++_revision;
     state = state.copyWith(loading: true);
     final db = _ref.read(localDbProvider);
 
     if (!_ref.read(settingsProvider).standaloneMode) {
       try {
         final res = await _ref.read(apiClientProvider).get('/tables');
-        final remote = unwrapList(res.data)
-            .map((e) => DiningTable.fromJson(asMap(e)))
-            .where((t) => t.id.isNotEmpty)
-            .toList();
-        if (remote.isNotEmpty) {
-          for (final t in remote) {
-            await db.upsertTable(t);
-          }
+        if (!mounted || revision != _revision) return;
+        final payload = res.data;
+        if (payload is List || (payload is Map &&
+            (payload['data'] is List || payload['items'] is List))) {
+          final remote = unwrapList(payload)
+              .map((e) => DiningTable.fromJson(asMap(e)))
+              .where((t) => t.id.isNotEmpty)
+              .toList();
+          _hasServerList = true;
           state = state.copyWith(loading: false, tables: remote);
+          if (remote.isNotEmpty) await db.upsertTables(remote);
           return;
         }
       } catch (_) {
-        // Nếu tạm mất mạng hoặc server chưa có dữ liệu bàn, hiển thị cache SQLite
+        // A failed refresh must not replace live tables with older SQLite rows.
       }
+      if (!mounted || revision != _revision) return;
+      if (_hasServerList) {
+        state = state.copyWith(loading: false);
+        return;
+      }
+    } else {
+      _hasServerList = false;
+      await db.seedTablesIfEmpty();
     }
-
-    await db.seedTablesIfEmpty();
     final list = await db.getTables();
+    if (!mounted || revision != _revision) return;
     state = state.copyWith(loading: false, tables: list);
   }
 

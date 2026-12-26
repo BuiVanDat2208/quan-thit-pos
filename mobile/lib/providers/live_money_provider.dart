@@ -88,7 +88,12 @@ class LiveMoneyNotifier extends StateNotifier<LiveMoneyState> {
           return;
         }
       } catch (_) {
-        // Fallback sang tính toán trực tiếp từ SQLite nội bộ
+        // Keep the most recent online totals on a transient network failure.
+      }
+      if (!mounted) return;
+      if (state.isLiveSynced) {
+        state = state.copyWith(loading: false);
+        return;
       }
     }
 
@@ -184,6 +189,8 @@ class LiveMoneyNotifier extends StateNotifier<LiveMoneyState> {
         DateTime.now();
 
     if (hasSnapshot) {
+      if (state.isLiveSynced && state.updatedAt != null &&
+          parsedUpdated.isBefore(state.updatedAt!)) return;
       final cash = asInt(nestedMoney['cashTotal'] ?? nestedMoney['cash']);
       final vietqr =
           asInt(nestedMoney['vietqrTotal'] ?? nestedMoney['vietqr']);

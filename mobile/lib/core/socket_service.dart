@@ -108,6 +108,10 @@ class SocketService {
       if (map.isNotEmpty) _orderCreatedCtrl.add(map);
     });
 
+    _socket!.on('table.updated', (data) {
+      _dataChangedCtrl.add({'resource': 'tables', 'action': 'updated'});
+    });
+
     _socket!.on('table.created', (data) {
       final map = asMap(data);
       if (map.isNotEmpty) _tableCreatedCtrl.add(map);

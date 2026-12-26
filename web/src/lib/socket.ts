@@ -35,6 +35,13 @@ export interface OrderCreatedEvent {
 }
 
 export interface SyncMoneyEvent {
+  cashTotal?: number;
+  vietqrTotal?: number;
+  cardTotal?: number;
+  ordersCount?: number;
+  totalPending?: number;
+  occupiedTables?: number;
+  activeTakeawayCount?: number;
   storeId?: string;
   todayRevenue?: number;
   todayCash?: number;
