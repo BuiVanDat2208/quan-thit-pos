@@ -351,6 +351,7 @@ function createDefaultDb() {
     suppliers: [],
     customers: [],
     promotions: [],
+    dailyOffers: [],
     shifts: [],
     debts: [],
     cashbook: [],
@@ -372,7 +373,7 @@ let einvoiceSeq = 1;
 const DB_ARRAY_KEYS = [
   'stores', 'users', 'areas', 'categories', 'bankAccounts', 'products',
   'inventory', 'tables', 'orders', 'purchaseOrders', 'suppliers',
-  'customers', 'promotions', 'shifts', 'debts', 'cashbook', 'payrolls',
+  'customers', 'promotions', 'dailyOffers', 'shifts', 'debts', 'cashbook', 'payrolls',
   'einvoices', 'kitchenTickets', 'notifications',
 ];
 
@@ -392,6 +393,7 @@ function serializeDbState() {
     suppliers: db.suppliers,
     customers: db.customers,
     promotions: db.promotions,
+    dailyOffers: db.dailyOffers,
     shifts: db.shifts,
     debts: db.debts,
     cashbook: db.cashbook,
@@ -908,7 +910,7 @@ function computeOrderDiscount(subtotal, rawDiscount, discountType, rawPercent) {
 }
 
 function applyDiscountUpdatesToOrder(order, body = {}) {
-  if (!order || !body || typeof body !== 'object') return false;
+  if (!order || order.dailyPercent || !body || typeof body !== 'object') return false;
   const hasDiscountUpdate =
     body.discount !== undefined ||
     body.discountType !== undefined ||
@@ -936,6 +938,10 @@ function applyDiscountUpdatesToOrder(order, body = {}) {
 }
 
 function recalculateOrderTotals(order) {
+  if (order.dailyPercent) {
+    order.discountType = 'PERCENT';
+    order.discountPercent = order.dailyPercent;
+  }
   order.subtotal = order.items.reduce((s, i) => s + Number(i.total || 0), 0);
   if (String(order.discountType || '').toUpperCase() === 'PERCENT' && Number(order.discountPercent || 0) > 0) {
     const pct = Math.min(100, Math.max(0, Number(order.discountPercent || 0)));
@@ -1004,6 +1010,7 @@ function enrichTable(table) {
     isTimed: Boolean(table.isTimed),
     isTimedRoom: Boolean(table.isTimedRoom ?? table.isTimed),
     startedAt: table.openedAt || activeOrder?.createdAt || null,
+    dailyPercent: activeOrder?.dailyPercent || 0,
     discount: activeOrder ? Number(activeOrder.discount || 0) : 0,
     note: activeOrder ? String(activeOrder.note || '') : '',
     customer: activeOrder?.customer || null,
@@ -1543,7 +1550,64 @@ mountCrud('products', 'products', () => ({
 }));
 mountCrud('customers', 'customers', () => ({ points: 0, debt: 0 }));
 mountCrud('suppliers', 'suppliers', () => ({ debt: 0 }));
+// Only an authenticated active owner can change a promotion. No demo fallback.
+function promotionOwner(req,res,next) {
+  const user = resolveUserFromToken(req.headers.authorization);
+  if (user?.role !== 'OWNER') return res.status(403).json({message:'Chỉ chủ quán được sửa khuyến mại.'});
+  req.promotionOwner = user;
+  next();
+}
+api.use('/promotions', (req,res,next) => req.method === 'GET' ? next() : promotionOwner(req,res,next));
 mountCrud('promotions', 'promotions', () => ({ active: true }));
+
+function dailyOffer(storeId, now = Date.now()) {
+  // Vietnam civil time, UTC+07. End is exclusive, even on a year boundary.
+  const day = new Date(now + 7 * 3600000).toISOString().slice(0,10);
+  const entry = db.dailyOffers.find(o => o.storeId === storeId && o.day === day);
+  return {day, storeId, percent: entry?.percent ?? 0, revision: entry?.id ?? null,
+    expiresAt: Date.parse(day + 'T00:00:00+07:00') + 86400000, serverTime: now};
+}
+api.get('/daily-offer', (req,res) => res.set('Cache-Control','no-store').json(dailyOffer(getStoreId(req))));
+api.post('/daily-offer', promotionOwner, (req,res) => {
+  const actor = req.promotionOwner;
+  const storeId = getStoreId(req);
+  const {percent, day, revision, password} = req.body || {};
+  if (!db.stores.some(s => s.id === storeId) || !actor.password || password !== actor.password) {
+    return res.status(403).json({message:'Kiểm tra cửa hàng và mật khẩu chủ quán.'});
+  }
+  if (!Number.isInteger(percent) || percent < 0 || percent > 99) {
+    return res.status(400).json({message:'Nhập số nguyên từ 1 đến 99 hoặc 0 để tắt.'});
+  }
+  const current = dailyOffer(storeId);
+  if (current.day !== day || current.revision !== revision) {
+    return res.status(409).json({message:'Ngày hoặc chương trình đã thay đổi. Tải lại để xác nhận.'});
+  }
+  const entry = {id:uid(), storeId, day, percent, createdById:actor.id, createdAt:nowIso()};
+  db.dailyOffers.unshift(entry);
+  emitDataChanged(storeId,'promotions','updated',actor,{id:entry.id});
+  res.json(dailyOffer(storeId));
+});
+
+function stampOffer(order, offer) {
+  if (!offer?.percent) return;
+  order.dailyPercent = offer.percent;
+  order.dailyOfferId = offer.revision;
+  order.dailyDay = offer.day;
+  recalculateOrderTotals(order);
+}
+function checkOffer(req,res,offer) {
+  const expected = req.body?.expectedDailyPercent;
+  if (expected === undefined || expected === offer.percent) return true;
+  res.status(409).json({message:'Khuyến mại đã thay đổi. Kiểm tra lại tổng tiền trước khi lưu.'});
+  return false;
+}
+function compatibleOffers(res, tables) {
+  const rates = new Set(tables.filter(t=>t?.activeOrderId)
+    .map(t=>db.orders.find(o=>o.id===t.activeOrderId)?.dailyPercent || 0));
+  if (rates.size <= 1) return true;
+  res.status(409).json({message:'Hai đơn có mức khuyến mại khác nhau. Hãy thanh toán riêng.'});
+  return false;
+}
 mountCrud('bank-accounts', 'bankAccounts', () => ({ active: true }));
 
 // ======================== AREAS & TABLES (SƠ ĐỒ BÀN/PHÒNG) ========================
@@ -1641,6 +1705,8 @@ api.patch('/tables/:id', (req, res) => {
   const body = req.body || {};
   const storeId = table.storeId || getStoreId(req);
 
+  const offer = dailyOffer(storeId);
+  if (!table.activeOrderId && body.items?.length && !checkOffer(req,res,offer)) return;
   if (body.name !== undefined && String(body.name).trim()) {
     table.name = String(body.name).trim();
   }
@@ -1731,6 +1797,7 @@ api.patch('/tables/:id', (req, res) => {
         payments: [],
         createdAt: body.startedAt || nowIso(),
       };
+      stampOffer(order, offer);
       recalculateOrderTotals(order);
       db.orders.unshift(order);
     } else {
@@ -1780,6 +1847,8 @@ api.post('/tables/:id/open-or-add', (req, res) => {
   let order = table.activeOrderId
     ? db.orders.find((o) => o.id === table.activeOrderId && o.status !== 'PAID' && o.status !== 'CANCELLED')
     : null;
+  const offer = dailyOffer(storeId);
+  if (!order && !checkOffer(req,res,offer)) return;
   let isNewOrder = false;
 
   if (!order) {
@@ -1830,6 +1899,7 @@ api.post('/tables/:id/open-or-add', (req, res) => {
       payments: [],
       createdAt: nowIso(),
     };
+    stampOffer(order, offer);
     recalculateOrderTotals(order);
     db.orders.unshift(order);
 
@@ -1975,6 +2045,7 @@ api.post('/tables/merge', (req, res) => {
     .map((id) => db.tables.find((t) => t.id === id))
     .filter((t) => t && t.status === 'OCCUPIED' && t.activeOrderId);
 
+  if (!compatibleOffers(res,[targetTable,...sourceTables])) return;
   if (sourceTables.length === 0) {
     return res.status(400).json({ statusCode: 400, message: 'Không có bàn nguồn nào đang phục vụ để gộp' });
   }
@@ -2060,6 +2131,7 @@ api.post('/tables/split', (req, res) => {
     return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng của bàn nguồn' });
   }
 
+  if (!compatibleOffers(res,[fromTable,toTable])) return;
   const movedItems = [];
   for (const reqItem of items) {
     const orig = fromOrder.items.find((i) => i.id === reqItem.itemId || i.productId === reqItem.itemId);
@@ -2127,8 +2199,9 @@ api.post('/tables/split', (req, res) => {
       payments: [],
       createdAt: nowIso(),
     };
-    recalculateOrderTotals(toOrder);
-    db.orders.unshift(toOrder);
+    stampOffer(toOrder, {percent:fromOrder.dailyPercent,revision:fromOrder.dailyOfferId,day:fromOrder.dailyDay});
+  recalculateOrderTotals(toOrder);
+  db.orders.unshift(toOrder);
     toTable.status = 'OCCUPIED';
     toTable.activeOrderId = toOrder.id;
     toTable.openedAt = nowIso();
@@ -2246,6 +2319,8 @@ api.get('/orders/:id', (req, res) => {
 
 api.post('/orders', (req, res) => {
   const storeId = req.body.storeId || getStoreId(req);
+  const offer = dailyOffer(storeId);
+  if (!checkOffer(req,res,offer)) return;
   const actorUser = getActorUser(req);
   const sendToKitchen = Boolean(req.body.sendToKitchen);
   const items = (req.body.items || []).map((it) => buildOrderItem(it, { sendToKitchen }));
@@ -2318,6 +2393,7 @@ api.post('/orders', (req, res) => {
     payments: [],
     createdAt: nowIso(),
   };
+  stampOffer(order, offer);
   db.orders.unshift(order);
   deductInventoryForItems(storeId, items);
 
@@ -2474,6 +2550,7 @@ api.get('/kitchen/tickets', (req, res) => {
 api.patch('/orders/:id', (req, res) => {
   const order = db.orders.find((o) => o.id === req.params.id);
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
+  if (!['DRAFT','PENDING_PAYMENT'].includes(order.status)) return res.status(409).json({message:'Đơn đã đóng.'});
   const actorUser = getActorUser(req);
   applyDiscountUpdatesToOrder(order, req.body || {});
   if (req.body?.note !== undefined) order.note = String(req.body.note);
@@ -2502,7 +2579,7 @@ api.post('/orders/:id/pay', (req, res) => {
   const amount = Number(req.body?.amount ?? due);
   if (!Number.isSafeInteger(amount) || amount < 0 || amount > due ||
       (amount === 0 && due !== 0) ||
-      ((isTakeawayOrder(order) || req.body?.settle === true) && amount !== due)) {
+      ((order.dailyPercent || isTakeawayOrder(order) || req.body?.settle === true) && amount !== due)) {
     return res.status(409).json({ message: 'Số tiền không khớp. Vui lòng tải lại đơn.' });
   }
   if (changed) Object.assign(order, next);
@@ -2746,7 +2823,7 @@ api.post('/orders/:id/vietqr', async (req, res) => {
   const amount = Number(req.body?.amount ?? due);
   if (!Number.isSafeInteger(amount) || amount < 0 || amount > due ||
       amount === 0 ||
-      ((isTakeawayOrder(order) || req.body?.settle === true) && amount !== due)) {
+      ((order.dailyPercent || isTakeawayOrder(order) || req.body?.settle === true) && amount !== due)) {
     return res.status(409).json({ message: 'Số tiền không khớp. Vui lòng tải lại đơn.' });
   }
   if (changed) Object.assign(order, next);
@@ -3845,6 +3922,7 @@ api.post('/tables/:id/merge', (req, res) => {
   const sources = (req.body?.sourceTableIds || []).map((id) => db.tables.find((t) => t.id === id)).filter(Boolean);
   if (!target || !target.activeOrderId || !sources.length) return res.status(400).json({ statusCode: 400, message: 'Chọn ít nhất 1 bàn để gộp' });
   const targetOrder = db.orders.find((o) => o.id === target.activeOrderId);
+  if (!compatibleOffers(res,[target,...sources])) return;
   for (const src of sources) {
     if (src.id === target.id || !src.activeOrderId) continue;
     const srcOrder = db.orders.find((o) => o.id === src.activeOrderId);
@@ -3902,6 +3980,7 @@ api.post('/tables/:id/split', (req, res) => {
     payments: [],
     createdAt: nowIso(),
   };
+  stampOffer(newOrder, {percent:fromOrder.dailyPercent,revision:fromOrder.dailyOfferId,day:fromOrder.dailyDay});
   recalculateOrderTotals(newOrder);
   db.orders.unshift(newOrder);
   if (to) { to.status = 'OCCUPIED'; to.activeOrderId = newOrder.id; to.openedAt = nowIso(); emitTableUpdated(to); }

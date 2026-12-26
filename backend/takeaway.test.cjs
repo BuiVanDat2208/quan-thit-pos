@@ -145,3 +145,68 @@ test('takeaway orders settle once and leave the pending list', { timeout: 45000 
   await request(route+'/items',{items},409);
   t.diagnostic('10/10 devices synced, 10 concurrent additions, 1 payment, 9 duplicate payments rejected');
 });
+
+test('owner daily promotion uses Vietnam day, locks at creation, rejects stale totals', {timeout:20000}, async t => {
+  const {writeFileSync} = require('node:fs');
+  const dir = mkdtempSync(join(tmpdir(),'daily-pos-'));
+  const clock = join(dir,'clock');
+  const data = join(dir,'test.json');
+  const port = 43000 + process.pid % 9000;
+  const password = require('node:crypto').randomUUID();
+  const users = ['OWNER','CASHIER','MANAGER'].map(role=>({
+    id:role,email:role.toLowerCase()+'@example.test',role,password,active:true
+  }));
+  writeFileSync(data,JSON.stringify({users,stores:[{id:'store-1'},{id:'store-2'}],orders:[],products:[]}));
+  writeFileSync(clock,'2026-12-31T16:59:59.999Z');
+  writeFileSync(join(dir,'clock.cjs'),"Date.now=()=>Date.parse(require('node:fs').readFileSync(process.env.TEST_CLOCK,'utf8'))");
+  const child = spawn(process.execPath,['-r',join(dir,'clock.cjs'),join(__dirname,'demo-server.js')],{
+    env:{PORT:String(port),DATA_FILE:data,TEST_CLOCK:clock},stdio:['ignore','pipe','inherit']
+  });
+  t.after(async()=>{if(child.exitCode===null){const exit=once(child,'exit');child.kill();await exit}rmSync(dir,{recursive:true,force:true})});
+  for await (const chunk of child.stdout.iterator({destroyOnReturn:false})) if(chunk.toString().includes('localhost:'))break;
+  async function call(path,body,status=200,token='',store='store-1'){
+    const response = await fetch('http://127.0.0.1:'+port+'/api/v1'+path,{
+      method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Store-Id':store,Authorization:'Bearer '+token},
+      body:JSON.stringify(body)
+    });
+    assert.equal(response.status,status,path);
+    return response.json();
+  }
+  const url='/daily-offer', before=await call(url);
+  assert.equal(before.day,'2026-12-31');
+  const config={...before,percent:10,password};
+  await call(url,config,403);
+  const login=async user=>(await call('/auth/login',{identifier:user.email,password})).accessToken;
+  for(const staff of users.slice(1))await call(url,config,403,await login(staff));
+  const owner=await login(users[0]);
+  await call(url,{...config,password:'wrong'},403,owner);
+  for(const percent of [-1,1.5,100,'10'])await call(url,{...config,percent},400,owner);
+  const active=await call(url,config,200,owner);
+  assert.equal(active.percent,10);
+  await call(url,config,409,owner);
+  assert.equal((await call(url,undefined,200,'','store-2')).percent,0);
+  const items=[{productName:'A',price:89000,qty:1},{productName:'B',price:178000,qty:1}];
+  const create={items,orderType:'TAKEAWAY',expectedDailyPercent:10,discount:99000};
+  const bill=await call('/orders',create,201);
+  assert.equal(bill.discount,26700);
+  assert.equal(bill.total,240300);
+  const table=await call('/tables',{name:'A'},201);
+  const dine=await call('/orders',{...create,orderType:'DINE_IN',tableId:table.id},201);
+  assert.equal(dine.total,240300);
+  const path='/orders/'+bill.id;
+  await call(path+'/pay',{method:'CASH',amount:200000,discount:67000},409);
+  await call(path+'/vietqr',{amount:267000},409);
+  writeFileSync(clock,'2026-12-31T17:00:00.000Z');
+  assert.equal((await call(url)).percent,0);
+  await call('/orders',create,409);
+  const plain=await call('/orders',{items,orderType:'TAKEAWAY',expectedDailyPercent:0},201);
+  assert.equal(plain.total,267000);
+  const added=await call(path+'/items',{items:[{productName:'C',price:10005,qty:1}]});
+  assert.equal(added.discount,27701);
+  assert.equal(added.total,249304);
+  const paid=await call(path+'/pay',{amount:249304,method:'CASH',discount:0});
+  assert.equal(paid.status,'PAID');
+  assert.equal(paid.discount,27701);
+  assert.equal((await call('/orders/'+dine.id+'/pay',{method:'CARD',amount:240300})).status,'PAID');
+  t.diagnostic('Daily offer: permissions, stale prices, rounding, midnight, reopened tickets and store isolation passed');
+});
