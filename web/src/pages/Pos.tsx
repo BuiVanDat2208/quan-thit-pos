@@ -731,7 +731,8 @@ export default function Pos() {
     const onPay = (ev: Event) => {
       const p = (ev as CustomEvent<PaymentReceived>).detail;
       if (p.orderId ? p.orderId === qrOrder.id : p.orderCode === qrOrder.code) {
-        const payAmt = p.amount || qrOrder.qr.amount || grandTotalWithExisting;
+        if (!(p.amount > 0) || (p.method && p.method !== 'VIETQR')) return;
+        const payAmt = p.amount;
         const mvCode = p.takeawayCode || qrOrder.takeawayCode;
         const rec = buildReceipt(qrOrder.code, payAmt, 'VIETQR', false, mvCode);
         const billModalData = buildPaidBillData(rec, 'VIETQR', payAmt, qrOrder.qr.bankAccount, p.at);

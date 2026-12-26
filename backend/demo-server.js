@@ -2488,16 +2488,22 @@ api.patch('/orders/:id', (req, res) => {
 api.post('/orders/:id/pay', (req, res) => {
   const order = db.orders.find((o) => o.id === req.params.id);
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
-  if (isTakeawayOrder(order) && !isOpenTakeaway(order)) {
-    return res.status(409).json({ message: 'Đơn mang về đã đóng. Vui lòng tải lại danh sách.' });
+  if (!['DRAFT', 'PENDING_PAYMENT'].includes(order.status) ||
+      (order.total > 0 && Number(order.paid || 0) >= order.total)) {
+    return res.status(409).json({ message: 'Đơn đã đóng. Vui lòng tải lại danh sách.' });
+  }
+  if (order.tableId && !db.tables.some(t => t.id === order.tableId && t.activeOrderId === order.id)) {
+    return res.status(409).json({ message: 'Đơn không còn gắn với bàn. Vui lòng tải lại.' });
   }
   const actorUser = getActorUser(req);
   const next = { ...order, paid: Number(order.paid || 0) };
   const changed = applyDiscountUpdatesToOrder(next, req.body || {});
   const due = next.total - next.paid;
   const amount = Number(req.body?.amount ?? due);
-  if (isTakeawayOrder(order) && (!Number.isSafeInteger(amount) || amount !== due || amount < 0)) {
-    return res.status(409).json({ message: 'Số tiền không khớp. Vui lòng tải lại đơn mang về.' });
+  if (!Number.isSafeInteger(amount) || amount < 0 || amount > due ||
+      (amount === 0 && due !== 0) ||
+      ((isTakeawayOrder(order) || req.body?.settle === true) && amount !== due)) {
+    return res.status(409).json({ message: 'Số tiền không khớp. Vui lòng tải lại đơn.' });
   }
   if (changed) Object.assign(order, next);
   order.paid = next.paid;
@@ -2542,6 +2548,13 @@ api.post('/orders/:id/pay', (req, res) => {
     if (db.einvoiceConfig.autoIssue && !order.einvoiceId) {
       issueEInvoiceForOrder(order);
     }
+  }
+
+  // A fully discounted order is closed, but no money was received.
+  if (amount === 0) {
+    realtime.to(`store:${order.storeId}`).emit('order.updated', order);
+    emitDataChanged(order.storeId, 'orders', 'closed', actorUser, { id: order.id });
+    return res.json(order);
   }
 
   const methodLabels = {
@@ -2720,15 +2733,21 @@ async function confirmVietQrPayment(order, bankAccount, providerTxId) {
 api.post('/orders/:id/vietqr', async (req, res) => {
   const order = db.orders.find((o) => o.id === req.params.id);
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
-  if (isTakeawayOrder(order) && !isOpenTakeaway(order)) {
-    return res.status(409).json({ message: 'Đơn mang về đã đóng. Vui lòng tải lại danh sách.' });
+  if (!['DRAFT', 'PENDING_PAYMENT'].includes(order.status) ||
+      (order.total > 0 && Number(order.paid || 0) >= order.total)) {
+    return res.status(409).json({ message: 'Đơn đã đóng. Vui lòng tải lại danh sách.' });
+  }
+  if (order.tableId && !db.tables.some(t => t.id === order.tableId && t.activeOrderId === order.id)) {
+    return res.status(409).json({ message: 'Đơn không còn gắn với bàn. Vui lòng tải lại.' });
   }
   const next = { ...order, paid: Number(order.paid || 0) };
   const changed = applyDiscountUpdatesToOrder(next, req.body || {});
   const due = next.total - next.paid;
   const amount = Number(req.body?.amount ?? due);
-  if (isTakeawayOrder(order) && (!Number.isSafeInteger(amount) || amount !== due || amount <= 0)) {
-    return res.status(409).json({ message: 'Số tiền không khớp. Vui lòng tải lại đơn mang về.' });
+  if (!Number.isSafeInteger(amount) || amount < 0 || amount > due ||
+      amount === 0 ||
+      ((isTakeawayOrder(order) || req.body?.settle === true) && amount !== due)) {
+    return res.status(409).json({ message: 'Số tiền không khớp. Vui lòng tải lại đơn.' });
   }
   if (changed) Object.assign(order, next);
   order.paid = next.paid;

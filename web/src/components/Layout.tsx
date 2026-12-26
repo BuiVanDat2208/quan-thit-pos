@@ -441,6 +441,7 @@ export default function Layout() {
       const actor = 'actorName' in p ? p.actorName : 'createdByName' in p ? p.createdByName : undefined;
       const amount = Number(p.amount ?? 0);
 
+      if (category === 'payment' && !(amount > 0)) return;
       if (category === 'payment' && amount > 0 && p.method !== 'DEBT') {
         if (!isDuplicate('voice.payment', `${p.orderId || p.orderCode || dedupId}:${Math.round(amount)}`)) {
           announcePayment(amount, p.speechText, false, p.orderId || p.orderCode || dedupId);
@@ -488,8 +489,14 @@ export default function Layout() {
     };
 
     const handlePaymentReceived = (p: PaymentReceived | RealtimeEventPayload) => {
+      const amt = Number(p.amount);
+      if (!Number.isFinite(amt) || amt <= 0) {
+        for (const key of ['orders', 'takeaway-orders', 'tables']) {
+          qc.invalidateQueries({ queryKey: [key] });
+        }
+        return;
+      }
       if (isDuplicate('payment.received', p.orderId || p.orderCode)) return;
-      const amt = Number(p.amount ?? ('total' in p ? p.total : 0) ?? 0);
       if (!isDuplicate('voice.payment', `${p.orderId || p.orderCode || ''}:${Math.round(amt)}`)) {
         announcePayment(amt, p.speechText, false, p.orderId || p.orderCode);
       }

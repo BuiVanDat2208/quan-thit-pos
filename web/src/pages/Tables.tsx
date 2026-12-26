@@ -35,7 +35,7 @@ export default function Tables() {
   const nav = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
-  const { storeId, user } = useAuth();
+  const { storeId, user, standaloneMode } = useAuth();
   const { autoPrint } = useSettings();
 
   const [viewTab, setViewTab] = useState<'tables' | 'takeaway'>(
@@ -90,6 +90,8 @@ export default function Tables() {
 
   const { data: tablesData, isLoading } = useQuery({
     queryKey: ['tables', storeId],
+    refetchInterval: standaloneMode ? false : 5000,
+    refetchOnWindowFocus: 'always',
     queryFn: async () => {
       const res = (await api.get('/tables')).data;
       return listOf<EnrichedTable>(res);
@@ -98,8 +100,21 @@ export default function Tables() {
 
   const { data: takeawayData, isLoading: takeawayLoading } = useQuery({
     queryKey: ['takeaway-orders', storeId],
+    refetchInterval: standaloneMode ? false : 5000,
+    refetchOnWindowFocus: 'always',
     queryFn: async () => listOf<LocalOrder>((await api.get('/orders/takeaway')).data).filter(isOpenTakeaway),
   });
+
+  // A payment on another device can complete while this sheet is open.
+  useEffect(() => {
+    if (!takeawayPayOrder || !takeawayData || takeawayPaying) return;
+    const current = takeawayData.find(o => o.id === takeawayPayOrder.id);
+    if (!current || current.total !== takeawayPayOrder.total || current.paid !== takeawayPayOrder.paid) {
+      setTakeawayPayOrder(null);
+      setTakeawayQrInfo(null);
+      toast.info('Đơn đã thay đổi trên thiết bị khác. Danh sách đã cập nhật.');
+    }
+  }, [takeawayData, takeawayPayOrder, takeawayPaying]);
 
   const tables = tablesData || [];
   const takeawayOrders = takeawayData || [];
@@ -372,15 +387,19 @@ export default function Tables() {
     if (!tbl || !ord) return;
     const m = methodOverride || payMethod;
     const { discountAmt, finalTotal, remain } = computeDiscountedRemain(ord, tableDiscountType, tableDiscountVal);
+    if (paying) return;
+    if (m === 'CASH' && cashGiven < remain) return toast.error('Tiền khách đưa chưa đủ.');
     setPaying(true);
     try {
-      await api.post(`/orders/${ord.id}/pay`, {
+      const result = await api.post<LocalOrder>(`/orders/${ord.id}/pay`, {
+        settle: true,
         method: m,
         amount: remain,
         discountType: tableDiscountType,
         discountPercent: tableDiscountType === 'PERCENT' ? tableDiscountVal : undefined,
         discount: discountAmt,
       });
+      if (result.data.status !== 'PAID') throw new Error('Bàn chưa được thanh toán hết.');
       const rec = buildOrderReceipt({ ...ord, discount: discountAmt, total: finalTotal }, tbl.name, m, remain, cashGiven, false);
       const itemCount = ord.items.reduce((s, it) => s + Number(it.qty || 1), 0);
       announcePayment(remain, undefined, false, ord.id);
@@ -572,7 +591,8 @@ export default function Tables() {
     const onPay = (ev: Event) => {
       const p = (ev as CustomEvent<PaymentReceived>).detail;
       if (p.orderId ? p.orderId === ord.id : p.orderCode === ord.code) {
-        const remain = p.amount || Math.max(0, ord.total - ord.paid);
+        if (!(p.amount > 0) || (p.method && p.method !== 'VIETQR')) return;
+        const remain = p.amount;
         const rec = buildOrderReceipt(ord, tbl.name, 'VIETQR', remain, remain, false);
         const itemCount = ord.items.reduce((s, it) => s + Number(it.qty || 1), 0);
         if (!p._announcedByLayout) {
@@ -627,7 +647,8 @@ export default function Tables() {
     const onPay = (ev: Event) => {
       const p = (ev as CustomEvent<PaymentReceived>).detail;
       if (p.orderId ? p.orderId === ord.id : p.orderCode === ord.code) {
-        const remain = p.amount || Math.max(0, ord.total - ord.paid);
+        if (!(p.amount > 0) || (p.method && p.method !== 'VIETQR')) return;
+        const remain = p.amount;
         const mvCode = p.takeawayCode || ord.takeawayCode || ord.code;
         const placeLabel = `Mang về #${mvCode}`;
         const rec = buildOrderReceipt(ord, placeLabel, 'VIETQR', remain, remain, true);

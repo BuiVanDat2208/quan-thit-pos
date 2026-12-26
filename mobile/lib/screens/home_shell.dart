@@ -190,6 +190,11 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           asStr(payload['body']) ??
           'Có cập nhật mới từ cửa hàng';
       final amount = asInt(payload['amount']);
+      if (['payment', 'payment_received', 'vietqr_confirmed'].contains(type) && amount <= 0) {
+        unawaited(ref.read(takeawayOrdersProvider.notifier).load());
+        unawaited(ref.read(tablesProvider.notifier).load());
+        return;
+      }
       final orderCode = asStr(payload['orderCode']) ?? asStr(payload['code']) ?? '';
       final tableName = asStr(payload['tableName']);
       final speechText = asStr(payload['speechText'])?.trim() ?? '';
@@ -244,6 +249,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       final settings = ref.read(settingsProvider);
       final speakerOn = settings.speakerEnabled;
       final amount = asInt(payload['amount']);
+      unawaited(ref.read(takeawayOrdersProvider.notifier).load());
+      unawaited(ref.read(tablesProvider.notifier).load());
+      if (amount <= 0) return;
       final code = asStr(payload['orderCode']) ?? '';
       final tableName = asStr(payload['tableName']);
       final accountNo = asStr(payload['bankAccountNo']) ?? settings.accountNo;

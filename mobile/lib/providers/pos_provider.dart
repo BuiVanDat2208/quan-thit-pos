@@ -582,7 +582,10 @@ class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
   final Ref _ref;
   static const _uuid = Uuid();
 
+  int _listRevision = 0;
+
   Future<void> load() async {
+    final revision = ++_listRevision;
     state = state.copyWith(loading: true);
     final db = _ref.read(localDbProvider);
     final localList = await db.getTakeawayOrders();
@@ -609,6 +612,7 @@ class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
       } catch (_) {}
     }
 
+    if (!mounted || revision != _listRevision) return;
     final list = merged.values.toList()
       ..sort((a, b) => (b.createdAt ?? '').compareTo(a.createdAt ?? ''));
     state = TakeawayOrdersState(loading: false, orders: list);
@@ -696,11 +700,12 @@ class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
     }
 
     await _ref.read(localDbProvider).upsertTakeawayOrder(order);
+    _listRevision++;
     final next = [
       order,
       ...state.orders.where((o) => o.id != order.id && o.id != existingId),
     ];
-    state = state.copyWith(orders: next);
+    state = state.copyWith(loading: false, orders: next);
 
     final staffName = _ref.read(authProvider).user?.name ?? 'Nhân viên';
     final recipientLabel = (order.recipientName ?? '').isNotEmpty
@@ -723,7 +728,9 @@ class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
 
   Future<void> removeTakeawayOrder(String id) async {
     await _ref.read(localDbProvider).deleteTakeawayOrder(id);
+    _listRevision++;
     state = state.copyWith(
+      loading: false,
       orders: state.orders.where((o) => o.id != id).toList(),
     );
     await _ref.read(liveMoneyProvider.notifier).refresh();

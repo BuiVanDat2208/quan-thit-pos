@@ -75,6 +75,9 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog>
     );
 
     _sub = ref.read(socketServiceProvider).paymentStream.listen((payload) {
+      if (asInt(payload['amount']) != widget.dynamicQr.amount ||
+          widget.dynamicQr.amount <= 0 ||
+          (payload['method'] != null && payload['method'] != 'VIETQR')) return;
       if (_matchesOrder(payload)) {
         _onPaidConfirmed(payload);
       }

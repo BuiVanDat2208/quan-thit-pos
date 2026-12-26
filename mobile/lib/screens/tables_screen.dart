@@ -1739,7 +1739,10 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
                 child: const Text('Hủy'),
               ),
               FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
+                onPressed: (method == 'CASH' && change < 0) ||
+                        (method == 'VIETQR' && finalTotal <= 0)
+                    ? null
+                    : () => Navigator.of(ctx).pop(true),
                 child: Text(
                   method == 'VIETQR'
                       ? 'Mở mã VietQR'
@@ -1772,7 +1775,8 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
       if (table.customer != null) 'customerId': table.customer!.id,
       if (table.customer != null) 'customerName': table.customer!.name,
       'code': orderCode,
-      'tableId': table.id,
+      'orderType': 'DINE_IN',
+      if (clearTableAfterPay) 'tableId': table.id,
       'tableName': table.name,
       'subtotal': subtotal,
       'discountType': discountType,
@@ -1794,14 +1798,46 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
     if (!settings.standaloneMode) {
       try {
         final api = ref.read(apiClientProvider);
-        final res = await api.post('/orders', orderPayload);
-        createdOrder = Order.fromJson(asMap(res.data));
+        // Settle the same ticket the web is showing. A split bill must
+        // never replace the remaining ticket linked to this table.
+        final activeId = table.activeOrderId;
+        final reuse = clearTableAfterPay && !table.isTimedRoom &&
+            !items.any((item) => item.isTimed);
+        if (reuse && (activeId == null || activeId.isEmpty)) {
+          await ref.read(tablesProvider.notifier).load();
+          throw StateError('Cần tải lại bàn để xác nhận mã đơn đang phục vụ.');
+        }
+        final res = reuse
+            ? await api.get('/orders/$activeId')
+            : await api.post('/orders', orderPayload);
+        final data = asMap(res.data);
+        createdOrder = Order.fromJson(data);
+        if (createdOrder.id.isEmpty || (reuse &&
+            (createdOrder.id != activeId || data['tableId'] != table.id ||
+             createdOrder.subtotal != subtotal || createdOrder.paid != 0 ||
+             !['PENDING_PAYMENT', 'DRAFT'].contains(createdOrder.status)))) {
+          await ref.read(tablesProvider.notifier).load();
+          throw StateError('Đơn đã thay đổi. Vui lòng kiểm tra lại bàn.');
+        }
         isLocalOrder = false;
-        if (method != 'VIETQR') {
-          await api.post('/orders/${createdOrder.id}/pay', {
+        final settlement = {
+          'settle': true,
+          'amount': finalTotal,
+          'discountType': discountType,
+          if (discountType == 'PERCENT') 'discountPercent': discountVal,
+          'discount': appliedDiscount,
+        };
+        if (method == 'VIETQR') {
+          await api.post('/orders/${createdOrder.id}/vietqr', settlement);
+        } else {
+          final paid = await api.post('/orders/${createdOrder.id}/pay', {
+            ...settlement,
             'method': method,
-            'amount': finalTotal,
           });
+          createdOrder = Order.fromJson(asMap(paid.data));
+          if (createdOrder.status != 'PAID') {
+            throw StateError('Máy chủ chưa xác nhận thanh toán đủ.');
+          }
         }
       } catch (e) {
         if (mounted) {
@@ -1830,6 +1866,16 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
     final printer = ref.read(printerServiceProvider);
     final store = ref.read(currentStoreProvider);
     final itemCount = items.fold<int>(0, (s, e) => s + e.qty);
+
+    Future<void> refreshAfterPayment() async {
+      final tables = ref.read(tablesProvider.notifier);
+      if (isLocalOrder) {
+        await tables.clearTable(table.id);
+      } else {
+        // The server released this order. A second PATCH could clear a new guest.
+        await tables.load();
+      }
+    }
 
     void onPrintReceipt() {
       unawaited(() async {
@@ -1878,7 +1924,7 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
                   .issueForOrder(createdOrder);
             }
             if (clearTableAfterPay) {
-              await ref.read(tablesProvider.notifier).clearTable(table.id);
+              await refreshAfterPayment();
             }
             await ref.read(liveMoneyProvider.notifier).refresh();
           },
@@ -1920,7 +1966,7 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
     }
 
     if (clearTableAfterPay) {
-      await ref.read(tablesProvider.notifier).clearTable(table.id);
+      await refreshAfterPayment();
     }
     await ref.read(liveMoneyProvider.notifier).refresh();
 

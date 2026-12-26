@@ -71,4 +71,29 @@ test('takeaway orders settle once and leave the pending list', { timeout: 20000 
   }
   assert.equal((await request('/orders/takeaway?status=PAID')).data.length, 5);
   assert.equal((await request('/orders/takeaway')).activeCount, 0);
+  // Two devices looking at the same bill. A stale retry must not affect the next guest.
+  const items = [{ productName: 'A', qty: 1, price: 89000 }, { productName: 'B', qty: 1, price: 178000 }];
+  const takeaway = await request('/orders', { orderType: 'TAKEAWAY', items }, 201);
+  const settle = { method: 'CASH', amount: 267000, settle: true };
+  const checkout = id => '/orders/' + id + '/pay';
+  await request(checkout(takeaway.id), { ...settle, amount: 0 }, 409);
+  assert.equal((await request('/orders/takeaway')).activeCount, 1);
+  await request(checkout(takeaway.id), settle);
+  assert.equal((await request('/orders/takeaway')).activeCount, 0);
+  await request(checkout(takeaway.id), settle, 409);
+  const table = await request('/tables', { name: 'Sân 1' }, 201);
+  const open = () => request('/orders', { tableId: table.id, orderType: 'DINE_IN', items }, 201);
+  const current = async () => (await request('/tables')).data.find(t => t.id === table.id);
+  const bill = await open();
+  assert.equal((await current()).activeOrderId, bill.id);
+  await request(checkout(bill.id), { ...settle, amount: 0 }, 409);
+  await request(checkout(bill.id), { ...settle, amount: 89000 }, 409);
+  assert.equal((await current()).status, 'OCCUPIED');
+  const receipt = await request(checkout(bill.id), settle);
+  assert.equal(receipt.status, 'PAID');
+  assert.equal(receipt.paid, 267000);
+  assert.equal((await current()).status, 'EMPTY');
+  const next = await open();
+  await request(checkout(bill.id), settle, 409);
+  assert.equal((await current()).activeOrderId, next.id);
 });
