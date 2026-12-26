@@ -468,16 +468,29 @@ function hydrateDbState(parsed) {
 }
 
 function loadDbFromDisk() {
-  try {
-    if (!fs.existsSync(DATA_FILE)) return;
-    const rawText = fs.readFileSync(DATA_FILE, 'utf8');
-    if (!rawText || !rawText.trim()) return;
-    const parsed = JSON.parse(rawText);
-    hydrateDbState(parsed);
-    console.log(`[QUAN THIT DB] Đã khôi phục dữ liệu từ ${DATA_FILE} (${db.users.length} nhân sự, ${db.products.length} món, ${db.orders.length} đơn)`);
-  } catch (err) {
-    console.error(`[QUAN THIT DB] Không thể đọc ${DATA_FILE}, dùng dữ liệu mặc định:`, err?.message || err);
+  const backup = DATA_FILE + '.before-upgrade';
+  if (!fs.existsSync(DATA_FILE)) {
+    if (fs.existsSync(backup) || process.env.POS_REQUIRE_EXISTING_DATA === '1') {
+      throw Error('Không tìm thấy dữ liệu POS. Kiểm tra ổ lưu trữ trước khi khởi động.');
+    }
+    return;
   }
+  const raw = fs.readFileSync(DATA_FILE, 'utf8');
+  const parsed = JSON.parse(raw);
+  const source = parsed?.snapshot ?? parsed?.db ?? parsed;
+  for (const key of ['users', 'stores', 'orders', 'products']) {
+    if (!Array.isArray(source?.[key])) throw Error('Bản lưu POS thiếu ' + key);
+  }
+  for (const key of DB_ARRAY_KEYS) {
+    if (key in source && !Array.isArray(source[key])) throw Error('Dữ liệu POS lỗi tại ' + key);
+  }
+  if (!source.users.length || !source.stores.length || !hydrateDbState(parsed)) {
+    throw Error('Bản lưu POS không hợp lệ. Dừng để tránh ghi đè.');
+  }
+  // Save the last valid startup snapshot outside the normal write path.
+  const tmp = backup + '.' + process.pid + '.tmp';
+  fs.writeFileSync(tmp, raw, { mode: 0o600, flush: true });
+  fs.renameSync(tmp, backup);
 }
 
 let saveDbTimer = null;
@@ -497,10 +510,11 @@ function writeDbSnapshotSync() {
     }
     const snapshot = JSON.stringify(serializeDbState(), null, 2);
     const tmpFile = `${DATA_FILE}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpFile, snapshot, 'utf8');
+    fs.writeFileSync(tmpFile, snapshot, { mode: 0o600, flush: true });
     fs.renameSync(tmpFile, DATA_FILE);
   } catch (err) {
     console.error('[QUAN THIT DB] Lỗi lưu dữ liệu xuống đĩa:', err?.message || err);
+    throw err;
   }
 }
 
@@ -726,6 +740,11 @@ function normalizeModifiers(rawMods) {
         ? { name: m, price: 0 }
         : { name: String(m.name || ''), price: Number(m.price || 0) },
     );
+}
+
+function isOpenTakeaway(order) {
+  return ['DRAFT', 'PENDING_PAYMENT'].includes(order.status) &&
+    (Number(order.total) > Number(order.paid || 0) || Number(order.total) === 0);
 }
 
 function isTakeawayOrder(order) {
@@ -1100,6 +1119,21 @@ function issueEInvoiceForOrder(order, body = {}) {
 // ======================== API ROUTES (/api/v1) ========================
 const api = express.Router();
 if (pgPool) api.use(posStorage.guard);
+else api.use((req, res, next) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  const json = res.json.bind(res);
+  res.json = function (body) {
+    if (res.statusCode < 400) {
+      try {
+        saveDbToDisk(true);
+      } catch {
+        return res.status(503).send('Không lưu được dữ liệu POS. Kiểm tra ổ đĩa và đơn trước khi thử lại.');
+      }
+    }
+    return json(body);
+  };
+  next();
+});
 
 api.get('/health', (_req, res) => {
   res.json({
@@ -2185,10 +2219,9 @@ api.post('/purchase-orders/:id/receive', (req, res) => {
 api.get('/orders/takeaway', (req, res) => {
   const storeId = getStoreId(req);
   let list = db.orders.filter((o) => (!storeId || o.storeId === storeId) && isTakeawayOrder(o));
-  if (req.query.status) list = list.filter((o) => o.status === req.query.status);
-  const activeCount = list.filter(
-    (o) => o.status !== 'PAID' && o.status !== 'CANCELLED' && o.status !== 'REFUNDED',
-  ).length;
+  if (!req.query.status) list = list.filter(isOpenTakeaway);
+  else if (req.query.status !== 'ALL') list = list.filter((o) => o.status === req.query.status);
+  const activeCount = list.filter(isOpenTakeaway).length;
   res.json({ ...paged(list, req), activeCount });
 });
 
@@ -2455,10 +2488,21 @@ api.patch('/orders/:id', (req, res) => {
 api.post('/orders/:id/pay', (req, res) => {
   const order = db.orders.find((o) => o.id === req.params.id);
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
+  if (isTakeawayOrder(order) && !isOpenTakeaway(order)) {
+    return res.status(409).json({ message: 'Đơn mang về đã đóng. Vui lòng tải lại danh sách.' });
+  }
   const actorUser = getActorUser(req);
-  applyDiscountUpdatesToOrder(order, req.body || {});
+  const next = { ...order, paid: Number(order.paid || 0) };
+  const changed = applyDiscountUpdatesToOrder(next, req.body || {});
+  const due = next.total - next.paid;
+  const amount = Number(req.body?.amount ?? due);
+  if (isTakeawayOrder(order) && (!Number.isSafeInteger(amount) || amount !== due || amount < 0)) {
+    return res.status(409).json({ message: 'Số tiền không khớp. Vui lòng tải lại đơn mang về.' });
+  }
+  if (changed) Object.assign(order, next);
+  order.paid = next.paid;
+
   const method = req.body.method || 'CASH';
-  const amount = Number(req.body.amount ?? Math.max(0, order.total - order.paid));
   const paidAt = nowIso();
   const payment = { id: uid(), method, amount, status: 'SUCCESS', createdAt: paidAt };
   order.payments.push(payment);
@@ -2676,15 +2720,27 @@ async function confirmVietQrPayment(order, bankAccount, providerTxId) {
 api.post('/orders/:id/vietqr', async (req, res) => {
   const order = db.orders.find((o) => o.id === req.params.id);
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
-  if (applyDiscountUpdatesToOrder(order, req.body || {})) {
+  if (isTakeawayOrder(order) && !isOpenTakeaway(order)) {
+    return res.status(409).json({ message: 'Đơn mang về đã đóng. Vui lòng tải lại danh sách.' });
+  }
+  const next = { ...order, paid: Number(order.paid || 0) };
+  const changed = applyDiscountUpdatesToOrder(next, req.body || {});
+  const due = next.total - next.paid;
+  const amount = Number(req.body?.amount ?? due);
+  if (isTakeawayOrder(order) && (!Number.isSafeInteger(amount) || amount !== due || amount <= 0)) {
+    return res.status(409).json({ message: 'Số tiền không khớp. Vui lòng tải lại đơn mang về.' });
+  }
+  if (changed) Object.assign(order, next);
+  order.paid = next.paid;
+  if (changed) {
     const tbl = order.tableId ? db.tables.find((t) => t.id === order.tableId) : null;
     if (tbl) emitTableUpdated(tbl);
     realtime.to(`store:${order.storeId}`).emit('order.updated', order);
     saveDbToDisk(false);
   }
   const bankAccount = getDefaultBankAccount(req.body?.bankAccountId);
-  const amount = Math.max(0, Number(req.body?.amount ?? (order.total - order.paid)));
-  const content = `QT${order.code}`;
+
+  const content = order.code.startsWith('QT') ? order.code : `QT${order.code}`;
   const qr = await generateVietQr({
     bankBin: bankAccount.bankBin,
     accountNo: bankAccount.accountNo,
@@ -2710,12 +2766,11 @@ api.post('/webhooks/:provider', (req, res) => {
   const amount = Number(req.body?.transferAmount || req.body?.amount || 0);
   const match = content.toUpperCase().match(/(?:QT|MS)([A-Z0-9]+)/);
   if (match) {
-    const code = match[1];
+    const code = match[1].replace(/^QT/, '');
     const order = db.orders.find(
       (o) =>
-        (o.code.toUpperCase() === code || `QT${o.code.toUpperCase()}` === `QT${code}`) &&
-        o.status !== 'PAID' &&
-        o.status !== 'CANCELLED',
+        o.code.toUpperCase().replace(/^QT/, '') === code &&
+        ['DRAFT', 'PENDING_PAYMENT'].includes(o.status),
     );
     if (order && amount >= order.total - order.paid) {
       confirmVietQrPayment(order, getDefaultBankAccount(), `WH_${Date.now()}`);
@@ -3840,6 +3895,9 @@ api.post('/tables/:id/split', (req, res) => {
 api.post('/orders/:id/items', (req, res) => {
   const order = db.orders.find((o) => o.id === req.params.id);
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
+  if (isTakeawayOrder(order) && !isOpenTakeaway(order)) {
+    return res.status(409).json({ message: 'Đơn mang về đã đóng. Vui lòng tải lại danh sách.' });
+  }
   const actorUser = getActorUser(req);
   const rawItems = Array.isArray(req.body?.items)
     ? req.body.items

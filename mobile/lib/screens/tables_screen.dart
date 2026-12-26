@@ -311,16 +311,22 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
   }
 
   Future<void> _checkoutTakeawayOrder(Order order) async {
+    final due = order.total - order.paid;
+    if (due < 0 || (due == 0 && order.paid > 0)) {
+      await ref.read(takeawayOrdersProvider.notifier).load();
+      return;
+    }
     String method = 'CASH';
-    final paidCtrl = TextEditingController(text: '${order.total}');
+    final paidCtrl = TextEditingController(text: '${due}');
 
     final proceed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) {
           final paid = parseMoneyInput(paidCtrl.text);
-          final change = paid - order.total;
+          final change = paid - due;
           return AlertDialog(
+            insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             title: Text(
               'Thanh toán Mang về • ${order.takeawayCode ?? order.code}',
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
@@ -331,7 +337,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    'Tổng thanh toán: ${fmtMoney(order.total)}',
+                    'Tổng thanh toán: ${fmtMoney(due)}',
                     style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
@@ -400,7 +406,10 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
                 child: const Text('Hủy'),
               ),
               FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
+                onPressed: (method == 'CASH' && change < 0) ||
+                        (method == 'VIETQR' && due == 0)
+                    ? null
+                    : () => Navigator.of(ctx).pop(true),
                 child: Text(
                   method == 'VIETQR'
                       ? 'Mở mã VietQR'
@@ -451,30 +460,29 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
     if (!settings.standaloneMode) {
       try {
         final api = ref.read(apiClientProvider);
-        if (!order.id.startsWith('ta-')) {
-          if (method != 'VIETQR') {
-            await api.post('/orders/${order.id}/pay', {
-              'method': method,
-              'amount': order.total,
-            });
-          }
-          paidOrder = order.copyWith(
-            status: method == 'VIETQR' ? 'PENDING_PAYMENT' : 'PAID',
-            paid: method == 'VIETQR' ? 0 : order.total,
-            debt: method == 'VIETQR' ? order.total : 0,
-            paymentMethod: method,
-          );
-          isLocalOrder = false;
-        } else {
-          final res = await api.post('/orders', orderPayload);
+        paidOrder = order;
+        if (order.id.startsWith('ta-')) {
+          final payload = Map<String, dynamic>.from(orderPayload)
+            ..remove('paymentMethod')
+            ..['status'] = 'PENDING_PAYMENT'
+            ..['paid'] = 0;
+          final res = await api.post('/orders', payload);
           paidOrder = Order.fromJson(asMap(res.data));
-          isLocalOrder = false;
-          if (method != 'VIETQR') {
-            await api.post('/orders/${paidOrder.id}/pay', {
-              'method': method,
-              'amount': order.total,
-            });
-          }
+          if (paidOrder.id.isEmpty) throw StateError('Thiếu mã đơn hàng');
+          await ref.read(localDbProvider).upsertTakeawayOrder(paidOrder);
+          await ref.read(takeawayOrdersProvider.notifier).removeTakeawayOrder(order.id);
+          await ref.read(takeawayOrdersProvider.notifier).load();
+        }
+        isLocalOrder = false;
+        if (method == 'VIETQR') {
+          await api.post('/orders/${paidOrder.id}/vietqr', {'amount': due});
+        } else {
+          final result = await api.post('/orders/${paidOrder.id}/pay', {
+            'method': method,
+            'amount': due,
+          });
+          paidOrder = Order.fromJson(asMap(result.data));
+          if (paidOrder.status != 'PAID') throw StateError('Đơn chưa thanh toán hết');
         }
       } catch (e) {
         if (mounted) {
@@ -530,7 +538,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
     if (method == 'VIETQR') {
       final dynamicQr = buildLocalVietQr(
         orderCode: paidOrder.code,
-        amount: order.total,
+        amount: due,
         bankBin: settings.bankBin,
         bankName: settings.bankName,
         accountNo: settings.accountNo,
@@ -554,7 +562,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
             }
             await ref
                 .read(takeawayOrdersProvider.notifier)
-                .removeTakeawayOrder(order.id);
+                .removeTakeawayOrder(isLocalOrder ? order.id : paidOrder.id);
             await ref.read(liveMoneyProvider.notifier).refresh();
           },
           onPrint: onPrintReceipt,
@@ -565,11 +573,11 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
       final methodLabel = method == 'CARD' ? 'Thẻ' : 'Tiền mặt';
       await ref.read(notificationProvider.notifier).notify(
             'Thanh toán Mang về #${paidOrder.code}',
-            '$takeawayLabel • ${fmtMoney(order.total)} • $methodLabel',
+            '$takeawayLabel • ${fmtMoney(due)} • $methodLabel',
             type: 'payment',
           );
       await SystemNotificationService.instance.showPaymentAlert(
-        amount: order.total,
+        amount: due,
         orderCode: paidOrder.code,
         tableName: takeawayLabel,
         method: methodLabel,
@@ -590,14 +598,14 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
 
     await ref
         .read(takeawayOrdersProvider.notifier)
-        .removeTakeawayOrder(order.id);
+        .removeTakeawayOrder(isLocalOrder ? order.id : paidOrder.id);
     await ref.read(liveMoneyProvider.notifier).refresh();
 
     if (mounted) {
       await showPaidBillDialog(
         context,
         orderCode: paidOrder.code,
-        amount: order.total,
+        amount: due,
         method: method,
         takeawayCode: takeawayTag,
         itemCount: itemCount,

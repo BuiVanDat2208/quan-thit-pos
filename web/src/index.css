@@ -95,3 +95,19 @@
   .receipt .right { text-align: right; }
   .receipt hr { border: 0; border-top: 1px dashed #000; margin: 4px 0; }
 }
+
+.pos-overlay {
+  padding-left: max(0px, env(safe-area-inset-left));
+  padding-right: max(0px, env(safe-area-inset-right));
+  padding-top: max(8px, env(safe-area-inset-top));
+}
+.pos-sheet {
+  max-height: 92vh;
+  max-height: min(92dvh, 100%);
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .pos-sheet input, .pos-sheet textarea, .pos-sheet select { font-size: 16px; }
+  .pos-sheet button { min-height: 44px; }
+  .pos-sheet { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+}

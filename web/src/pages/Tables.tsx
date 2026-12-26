@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
 import { fmt, money, numInputDisplay, parseNumericText } from '../lib/format';
-import { getLocalDefaultBankAccountNo, LocalDiningTable, LocalOrder } from '../lib/localDb';
+import { isOpenTakeaway, getLocalDefaultBankAccountNo, LocalDiningTable, LocalOrder } from '../lib/localDb';
 import { alertPaymentReceived, alertTableEvent } from '../lib/notify';
 import { broadcastLocalEvent } from '../lib/realtimeBus';
 import { PaymentReceived } from '../lib/socket';
@@ -98,7 +98,7 @@ export default function Tables() {
 
   const { data: takeawayData, isLoading: takeawayLoading } = useQuery({
     queryKey: ['takeaway-orders', storeId],
-    queryFn: async () => listOf<LocalOrder>((await api.get('/orders/takeaway')).data),
+    queryFn: async () => listOf<LocalOrder>((await api.get('/orders/takeaway')).data).filter(isOpenTakeaway),
   });
 
   const tables = tablesData || [];
@@ -466,13 +466,15 @@ export default function Tables() {
     const initType = ord.discountType === 'PERCENT' ? 'PERCENT' : 'AMOUNT';
     setTakeawayDiscountType(initType);
     setTakeawayDiscountVal(initType === 'PERCENT' ? Number(ord.discountPercent || 0) : Number(ord.discount || 0));
-    setTakeawayCashGiven(Math.max(0, ord.total - ord.paid));
+    setTakeawayCashGiven(Math.max(0, ord.total - Number(ord.paid || 0)));
     setTakeawayQrInfo(null);
   };
 
   const startTakeawayVietQr = async () => {
     if (!takeawayPayOrder) return;
     const { discountAmt, remain } = computeDiscountedRemain(takeawayPayOrder, takeawayDiscountType, takeawayDiscountVal);
+    if (takeawayPaying) return;
+    if (remain <= 0) return toast.error('Không còn tiền cần chuyển khoản.');
     setTakeawayPaying(true);
     try {
       const qr = (
@@ -485,6 +487,7 @@ export default function Tables() {
       ).data as VietQrInfo;
       setTakeawayQrInfo(qr);
     } catch (e) {
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
       toast.error(errMsg(e));
     } finally {
       setTakeawayPaying(false);
@@ -497,15 +500,19 @@ export default function Tables() {
     const m = methodOverride || takeawayPayMethod;
     const { discountAmt, finalTotal, remain } = computeDiscountedRemain(ord, takeawayDiscountType, takeawayDiscountVal);
     const placeLabel = `Mang về #${ord.takeawayCode || ord.code}`;
+    if (takeawayPaying) return;
+    if (m === 'CASH' && takeawayCashGiven < remain) return toast.error('Tiền khách đưa chưa đủ.');
+    if (m === 'DEBT' && !ord.customerId) return toast.error('Cần chọn khách hàng để ghi nợ.');
     setTakeawayPaying(true);
     try {
-      await api.post(`/orders/${ord.id}/pay`, {
+      const result = await api.post<LocalOrder>(`/orders/${ord.id}/pay`, {
         method: m,
         amount: remain,
         discountType: takeawayDiscountType,
         discountPercent: takeawayDiscountType === 'PERCENT' ? takeawayDiscountVal : undefined,
         discount: discountAmt,
       });
+      if (result.data.status !== 'PAID') throw new Error('Đơn chưa được thanh toán hết.');
       const rec = buildOrderReceipt({ ...ord, discount: discountAmt, total: finalTotal }, placeLabel, m, remain, takeawayCashGiven, true);
       const itemCount = ord.items.reduce((s, it) => s + Number(it.qty || 1), 0);
       announcePayment(remain, undefined, false, ord.id);
@@ -550,6 +557,7 @@ export default function Tables() {
       qc.invalidateQueries({ queryKey: ['reports'] });
       if (billData) setPaidBill(billData);
     } catch (e) {
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
       toast.error(errMsg(e));
     } finally {
       setTakeawayPaying(false);
@@ -563,7 +571,7 @@ export default function Tables() {
     if (!payOpen || !qrInfo || !tbl || !ord) return;
     const onPay = (ev: Event) => {
       const p = (ev as CustomEvent<PaymentReceived>).detail;
-      if (p.orderId === ord.id || p.orderCode === ord.code) {
+      if (p.orderId ? p.orderId === ord.id : p.orderCode === ord.code) {
         const remain = p.amount || Math.max(0, ord.total - ord.paid);
         const rec = buildOrderReceipt(ord, tbl.name, 'VIETQR', remain, remain, false);
         const itemCount = ord.items.reduce((s, it) => s + Number(it.qty || 1), 0);
@@ -618,7 +626,7 @@ export default function Tables() {
     if (!ord || !takeawayQrInfo) return;
     const onPay = (ev: Event) => {
       const p = (ev as CustomEvent<PaymentReceived>).detail;
-      if (p.orderId === ord.id || p.orderCode === ord.code) {
+      if (p.orderId ? p.orderId === ord.id : p.orderCode === ord.code) {
         const remain = p.amount || Math.max(0, ord.total - ord.paid);
         const mvCode = p.takeawayCode || ord.takeawayCode || ord.code;
         const placeLabel = `Mang về #${mvCode}`;
@@ -1322,7 +1330,7 @@ export default function Tables() {
             />
           ) : (
             <div className="space-y-4">
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 gap-2 min-[420px]:grid-cols-4">
                 {([
                   ['CASH', '💵 Tiền mặt'],
                   ['VIETQR', '📱 VietQR'],
@@ -1344,7 +1352,7 @@ export default function Tables() {
 
               {/* Giảm giá (% hoặc đ) trực tiếp khi thanh toán bàn */}
               <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-700">Giảm giá</span>
                   <div className="flex items-center gap-1.5">
                     <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
@@ -1454,13 +1462,7 @@ export default function Tables() {
                 </div>
               )}
 
-              {payMethod === 'VIETQR' && (
-                <div className="rounded-lg bg-indigo-50 p-3 text-sm text-indigo-800">
-                  Hỗ trợ cả <b>VietQR Động</b> (tự điền số tiền + nội dung <b>{order.code}</b>) và <b>VietQR Tĩnh</b> (MB Bank 6522082003 — BUI VAN DAT). Thanh toán xong tự giải phóng bàn &amp; phát Loa Heo Vàng!
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
                 <button type="button" className="btn-outline" onClick={() => setPayOpen(false)}>Huỷ</button>
                 {payMethod === 'VIETQR' ? (
                   <button type="button" className="btn-primary px-5" disabled={paying} onClick={startVietQr}>
@@ -1520,7 +1522,7 @@ export default function Tables() {
                 </div>
               )}
 
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 gap-2 min-[420px]:grid-cols-4">
                 {([
                   ['CASH', '💵 Tiền mặt'],
                   ['VIETQR', '📱 VietQR'],
@@ -1544,7 +1546,7 @@ export default function Tables() {
 
               {/* Giảm giá (% hoặc đ) trực tiếp khi thanh toán Mang về */}
               <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-700">Giảm giá</span>
                   <div className="flex items-center gap-1.5">
                     <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
@@ -1552,7 +1554,9 @@ export default function Tables() {
                         type="button"
                         onClick={() => {
                           setTakeawayDiscountType('PERCENT');
-                          setTakeawayDiscountVal((v) => Math.min(100, v));
+                          const pct = Math.min(100, takeawayDiscountVal);
+                          setTakeawayDiscountVal(pct);
+                          setTakeawayCashGiven(computeDiscountedRemain(takeawayPayOrder, 'PERCENT', pct).remain);
                         }}
                         className={`rounded-md px-2.5 py-0.5 text-xs font-bold ${
                           takeawayDiscountType === 'PERCENT' ? 'bg-brand-600 text-white' : 'text-slate-600'
@@ -1565,6 +1569,7 @@ export default function Tables() {
                         onClick={() => {
                           setTakeawayDiscountType('AMOUNT');
                           setTakeawayDiscountVal(0);
+                          setTakeawayCashGiven(computeDiscountedRemain(takeawayPayOrder, 'AMOUNT', 0).remain);
                         }}
                         className={`rounded-md px-2.5 py-0.5 text-xs font-bold ${
                           takeawayDiscountType === 'AMOUNT' ? 'bg-brand-600 text-white' : 'text-slate-600'
@@ -1628,7 +1633,7 @@ export default function Tables() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between rounded-xl border border-brand-200 bg-brand-50 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-200 bg-brand-50 p-3">
                 <span className="text-sm font-medium text-slate-700">Khách cần thanh toán</span>
                 <span className="text-2xl font-extrabold text-brand-600">
                   {money(takeawayRemainAmt)}
@@ -1657,14 +1662,7 @@ export default function Tables() {
                 </div>
               )}
 
-              {takeawayPayMethod === 'VIETQR' && (
-                <div className="rounded-lg bg-indigo-50 p-3 text-sm text-indigo-800">
-                  Hỗ trợ cả <b>VietQR Động</b> (tự điền số tiền + nội dung <b>{takeawayPayOrder.code}</b>) và{' '}
-                  <b>VietQR Tĩnh</b> (MB Bank 6522082003 — BUI VAN DAT). Thanh toán xong tự phát Loa Heo Vàng!
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
                 <button type="button" className="btn-outline" onClick={() => setTakeawayPayOrder(null)}>
                   Huỷ
                 </button>
@@ -1672,7 +1670,7 @@ export default function Tables() {
                   <button
                     type="button"
                     className="btn-primary px-5"
-                    disabled={takeawayPaying}
+                    disabled={takeawayPaying || takeawayRemainAmt <= 0}
                     onClick={startTakeawayVietQr}
                   >
                     {takeawayPaying ? 'Đang tạo QR...' : '📱 Hiển thị mã VietQR'}
@@ -1720,7 +1718,7 @@ export default function Tables() {
           <div className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
             🌿 Bàn mới sẽ được thêm trực tiếp vào khu vực <b>Ngoài sân</b>.
           </div>
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
             <button type="button" className="btn-outline" onClick={() => setAddOpen(false)}>Huỷ</button>
             <button type="submit" className="btn-primary" disabled={createTableMut.isPending}>
               Lưu bàn ngoài sân

@@ -94,7 +94,10 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog>
 
     if (oid.isNotEmpty &&
         widget.order.id.isNotEmpty &&
-        oid == widget.order.id) {
+        oid != widget.order.id) {
+      return false;
+    }
+    if (oid.isNotEmpty && oid == widget.order.id) {
       return true;
     }
     if (code.isNotEmpty &&
@@ -294,20 +297,16 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog>
       return;
     }
     try {
-      await ref.read(apiClientProvider).post('/orders/${widget.order.id}/pay', {
+      final result = await ref.read(apiClientProvider).post('/orders/${widget.order.id}/pay', {
         'method': 'VIETQR',
         'amount': widget.dynamicQr.amount,
       });
+      if (asMap(result.data)['status'] != 'PAID') {
+        throw StateError('Đơn chưa thanh toán hết');
+      }
       await _onPaidConfirmed(null);
     } catch (e) {
-      if (isNetworkError(e)) {
-        await ref.read(localDbProvider).markOrderPaidLocal(
-              widget.order.clientId ?? widget.order.id,
-              paidAmount: widget.dynamicQr.amount,
-              method: 'VIETQR',
-            );
-        await _onPaidConfirmed(null);
-      } else if (mounted) {
+      if (mounted) {
         setState(() => _confirming = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(apiErrorMessage(e))),
@@ -335,6 +334,8 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog>
     return PopScope(
       canPop: false,
       child: AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        scrollable: true,
         titlePadding: const EdgeInsets.fromLTRB(18, 16, 18, 6),
         contentPadding: const EdgeInsets.fromLTRB(18, 8, 18, 8),
         title: Column(
@@ -493,6 +494,7 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog>
 
               // Dynamic / Static VietQR toggle
               SegmentedButton<bool>(
+                showSelectedIcon: false,
                 segments: const [
                   ButtonSegment(
                     value: false,
@@ -590,17 +592,6 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog>
                   ],
                 ),
 
-              const SizedBox(height: 4),
-              Text(
-                (widget.isLocalOrder || settings.standaloneMode)
-                    ? 'Quét bằng App Ngân hàng bất kỳ rồi bấm "✅ Đã nhận tiền (Xác nhận)" để chốt đơn.'
-                    : 'Tự động chốt đơn & báo Loa Heo Vàng ngay khi ngân hàng báo tiền, hoặc bấm xác nhận thủ công bên dưới.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: cs.onSurfaceVariant,
-                ),
-              ),
             ],
           ),
         ),
