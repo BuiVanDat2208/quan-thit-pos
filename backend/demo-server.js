@@ -32,6 +32,8 @@ const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'quanthi
 const pgPool = process.env.DATABASE_URL && Pool
   ? new Pool({
       connectionString: process.env.DATABASE_URL,
+      connectionTimeoutMillis: 10000,
+      statement_timeout: 15000,
       ssl: process.env.DATABASE_SSL === 'false' ? false : { rejectUnauthorized: false },
     })
   : null;
@@ -41,6 +43,10 @@ if (pgPool) {
   });
 }
 let pgReady = false;
+if ((process.env.RENDER || process.env.DATABASE_URL || process.env.POS_REQUIRE_PG === '1') && !pgPool) {
+  throw Error('Cần DATABASE_URL và gói pg. Không khởi động với tệp tạm.');
+}
+const posStorage = pgPool && require('./pos-storage.cjs').storage(pgPool, serializeDbState);
 
 const app = express();
 app.use(express.json({ limit: '25mb' }));
@@ -457,8 +463,7 @@ function hydrateDbState(parsed) {
   kitchenSeq = Math.max(1, Number(seq.kitchenSeq || 1), 1 + db.kitchenTickets.length);
   einvoiceSeq = Math.max(1, Number(seq.einvoiceSeq || 1), 1 + db.einvoices.length);
 
-  // Tự động bổ sung thực đơn Quán Thịt chính thức (không ghi đè hay xóa dữ liệu cũ)
-  ensureOfficialMenuSeeded(db);
+  // Tôn trọng thực đơn đã chỉnh sửa khi tải lại.
   return true;
 }
 
@@ -476,90 +481,12 @@ function loadDbFromDisk() {
 }
 
 let saveDbTimer = null;
-let pgSaveTimer = null;
-let pgWriteInFlight = null;
-let pgWritePending = false;
-
-async function upsertSnapshotToPg() {
-  if (!pgPool) return;
-  const payloadJson = JSON.stringify(serializeDbState());
-  await pgPool.query(
-    `INSERT INTO quanthit_state (id, payload, updated_at)
-     VALUES ('main', $1::jsonb, NOW())
-     ON CONFLICT (id) DO UPDATE
-     SET payload = EXCLUDED.payload, updated_at = NOW()`,
-    [payloadJson],
-  );
-}
-
-function flushPgSaveNow() {
-  if (!pgPool || !pgReady) return Promise.resolve();
-  if (pgWriteInFlight) {
-    pgWritePending = true;
-    return pgWriteInFlight;
-  }
-  pgWriteInFlight = (async () => {
-    try {
-      await upsertSnapshotToPg();
-    } catch (err) {
-      console.error('[QUAN THIT DB] Lỗi lưu dữ liệu lên PostgreSQL:', err?.message || err);
-    } finally {
-      pgWriteInFlight = null;
-      if (pgWritePending) {
-        pgWritePending = false;
-        flushPgSaveNow();
-      }
-    }
-  })();
-  return pgWriteInFlight;
-}
-
-function schedulePgSave(immediate = false) {
-  if (!pgPool || !pgReady) return Promise.resolve();
-  if (immediate) {
-    if (pgSaveTimer) {
-      clearTimeout(pgSaveTimer);
-      pgSaveTimer = null;
-    }
-    return flushPgSaveNow();
-  }
-  if (pgSaveTimer) clearTimeout(pgSaveTimer);
-  pgSaveTimer = setTimeout(() => {
-    pgSaveTimer = null;
-    flushPgSaveNow();
-  }, 150);
-  return Promise.resolve();
-}
-
 async function initPgStorage() {
   if (!pgPool) return false;
-  try {
-    await pgPool.query(
-      `CREATE TABLE IF NOT EXISTS quanthit_state (
-        id TEXT PRIMARY KEY,
-        payload JSONB NOT NULL,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )`,
-    );
-    const { rows } = await pgPool.query(
-      `SELECT payload FROM quanthit_state WHERE id = 'main'`,
-    );
-    if (rows.length > 0 && rows[0]?.payload) {
-      hydrateDbState(rows[0].payload);
-      writeDbSnapshotSync();
-      console.log(`[QUAN THIT DB] Đã tải dữ liệu từ PostgreSQL (${db.users.length} nhân sự, ${db.products.length} món, ${db.orders.length} đơn)`);
-    } else {
-      await upsertSnapshotToPg();
-      console.log('[QUAN THIT DB] Khởi tạo bản ghi trạng thái đầu tiên trên PostgreSQL');
-    }
-    pgReady = true;
-    console.log('[QUAN THIT DB] Đã kết nối PostgreSQL bền vững (DATABASE_URL) — Dữ liệu được bảo toàn 100% qua mọi lần cập nhật!');
-    return true;
-  } catch (err) {
-    pgReady = false;
-    console.error('[QUAN THIT DB] Không thể kết nối PostgreSQL, tự động dùng file JSON nội bộ:', err?.message || err);
-    return false;
-  }
+  const previous = await posStorage.load();
+  if (!hydrateDbState(previous)) throw Error('Không đọc được dữ liệu cũ');
+  pgReady = true;
+  return true;
 }
 
 function writeDbSnapshotSync() {
@@ -578,6 +505,7 @@ function writeDbSnapshotSync() {
 }
 
 function saveDbToDisk(options = false) {
+  if (pgPool) return pgReady ? posStorage.save() : Promise.resolve(false);
   const immediate = typeof options === 'boolean' ? options : Boolean(options && options.immediate);
   if (immediate) {
     if (saveDbTimer) {
@@ -585,14 +513,14 @@ function saveDbToDisk(options = false) {
       saveDbTimer = null;
     }
     writeDbSnapshotSync();
-    return schedulePgSave(true);
+    return Promise.resolve();
   }
   if (saveDbTimer) clearTimeout(saveDbTimer);
   saveDbTimer = setTimeout(() => {
     saveDbTimer = null;
     writeDbSnapshotSync();
   }, 100);
-  schedulePgSave(false);
+
   return Promise.resolve();
 }
 
@@ -602,28 +530,20 @@ function flushDbToDiskSync() {
     saveDbTimer = null;
     writeDbSnapshotSync();
   }
-  if (pgSaveTimer) {
-    clearTimeout(pgSaveTimer);
-    pgSaveTimer = null;
-    if (pgPool && pgReady) {
-      flushPgSaveNow();
-    }
-  }
 }
-
-function flushPendingSave() {
-  flushDbToDiskSync();
-}
-
+function flushPendingSave() { flushDbToDiskSync(); }
+let closing = false;
 async function shutdownGracefully() {
+  if (closing) return;
+  closing = true;
+  const stopped = new Promise(resolve => server.close(resolve));
+  io.close();
+  await stopped;
   flushDbToDiskSync();
-  if (pgWriteInFlight) {
-    try {
-      await Promise.race([
-        pgWriteInFlight,
-        new Promise((resolve) => setTimeout(resolve, 2000)),
-      ]);
-    } catch { /* ignore */ }
+  if (pgPool) {
+    const ok = await posStorage.drain();
+    await pgPool.end();
+    process.exit(ok ? 0 : 1);
   }
   process.exit(0);
 }
@@ -638,7 +558,7 @@ process.on('beforeExit', () => {
   flushDbToDiskSync();
 });
 
-loadDbFromDisk();
+if (!pgPool) loadDbFromDisk();
 
 function emitDataChanged(storeId, resource, action, actorUser, extra = {}) {
   const targetStoreId = storeId || 'store-1';
@@ -1179,6 +1099,7 @@ function issueEInvoiceForOrder(order, body = {}) {
 
 // ======================== API ROUTES (/api/v1) ========================
 const api = express.Router();
+if (pgPool) api.use(posStorage.guard);
 
 api.get('/health', (_req, res) => {
   res.json({
@@ -4125,4 +4046,7 @@ async function boot() {
   });
 }
 
-boot();
+boot().catch(err => {
+  console.error('Không thể khởi động POS. Kiểm tra PostgreSQL và dữ liệu đã chuyển.', err.code || 'storage');
+  process.exit(1);
+});
