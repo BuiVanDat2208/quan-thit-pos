@@ -1231,22 +1231,24 @@ class DailyOfferScreen extends ConsumerStatefulWidget {
 
 class _DailyOfferScreenState extends ConsumerState<DailyOfferScreen> {
   final password = TextEditingController();
+  final amount = TextEditingController();
   String input = '';
   String message = '';
   bool busy = false;
 
   @override
   void dispose() {
+    amount.dispose();
     password.dispose();
     super.dispose();
   }
 
-  Future<void> save(Map<String, dynamic> offer, int rate) async {
+  Future<void> save(Map<String, dynamic> offer, int rate, {bool remove=false}) async {
     if (busy || password.text.isEmpty) return;
     final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
       scrollable: true,
       title: const Text('Xác nhận khuyến mại'),
-      content: Text(rate == 0 ? 'Dừng giảm cho các bill mới?' :
+      content: Text(remove ? 'Xóa chương trình hôm nay? Bill đã lưu giữ nguyên mức giảm.' : rate == 0 ? 'Dừng giảm cho các bill mới?' :
         'Giảm $rate% cho bill mới đến hết ngày ${offer["day"]} theo giờ Việt Nam?'),
       actions: [
         TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
@@ -1258,9 +1260,12 @@ class _DailyOfferScreenState extends ConsumerState<DailyOfferScreen> {
     try {
       await ref.read(apiClientProvider).post('/daily-offer', {
         'day': offer['day'], 'revision': offer['revision'], 'percent': rate,
-        'password': password.text,
+        'password': password.text, if (remove) 'action':'delete',
       });
-      message = 'Đã lưu. Bill đã mở giữ nguyên mức giảm.';
+      if (!mounted) return;
+      input='';
+      amount.clear();
+      message = remove ? 'Đã xóa. Bill đã lưu giữ nguyên mức giảm.' : 'Đã lưu. Bill đã mở giữ nguyên mức giảm.';
     } catch (e) {
       message = apiErrorMessage(e);
     } finally {
@@ -1282,27 +1287,42 @@ class _DailyOfferScreenState extends ConsumerState<DailyOfferScreen> {
       body: SafeArea(child: SingleChildScrollView(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         if (data == null || data.isEmpty) const Text('Cần kết nối máy chủ của quán.')
         else ...[
-          Card(child: Padding(padding: const EdgeInsets.all(16), child: Text(
-            '${data["day"]} · ${asInt(data["percent"]) == 0 ? "Chưa áp dụng" : "Đang giảm ${data["percent"]}%"}',
-            style: Theme.of(context).textTheme.titleMedium,
-          ))),
-          const SizedBox(height: 12),
-          const Text('Áp dụng cho bill mới tại bàn và mang về đến 0 giờ Việt Nam. Không cộng dồn. Bill đã lưu giữ nguyên tỷ lệ khi thêm món.'),
+          Container(padding:const EdgeInsets.all(20),
+            decoration:BoxDecoration(color:const Color(0xff831c28),borderRadius:BorderRadius.circular(22)),
+            child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Text(asInt(data['percent'])>0?'Đang giảm ${data["percent"]}%':data['canDelete']==true?'Đã dừng':'Chưa áp dụng',
+                style:const TextStyle(color:Colors.white,fontSize:26,fontWeight:FontWeight.w800)),
+              const SizedBox(height:8),
+              Text('${data["day"].toString().split("-").reversed.join("/")} · Đến 0 giờ Việt Nam',style:const TextStyle(color:Color(0xffffe4e6))),
+            ])),
           const SizedBox(height: 16),
-          TextField(keyboardType: TextInputType.number, maxLength: 2,
+          const Text('Áp dụng cho bill mới tại bàn và mang về. Không cộng dồn. Bill đã lưu giữ nguyên mức giảm khi thêm món.'),
+          const SizedBox(height: 12),
+          Wrap(spacing:8,runSpacing:6,children:[
+            for (final v in ['5','10','15','20'])
+              ChoiceChip(label:Text('$v%'),selected:input==v,showCheckmark:false,
+                onSelected:busy?null:(_)=>setState((){amount.text=v;input=v;})),
+          ]),
+          const SizedBox(height: 12),
+          TextField(controller:amount,enabled:!busy,keyboardType: TextInputType.number, maxLength: 2,
             decoration: const InputDecoration(labelText: 'Mức giảm từ 1 đến 99', suffixText: '%', border: OutlineInputBorder()),
             onChanged: (v) => setState(() => input = v)),
-          if (valid) Text('Bill 100.000 đ còn ${fmtMoney(100000 - 1000 * rate)}'),
+          if (valid) Container(padding:const EdgeInsets.all(12),decoration:BoxDecoration(color:const Color(0xffecfdf5),borderRadius:BorderRadius.circular(12)),child:Text('Bill 100.000 đ còn ${fmtMoney(100000 - 1000 * rate)}',style:const TextStyle(color:Color(0xff065f46),fontWeight:FontWeight.bold))),
           const SizedBox(height: 12),
           TextField(controller: password, obscureText: true, enableSuggestions: false, autocorrect: false,
             onChanged: (_) => setState(() {}),
             decoration: const InputDecoration(labelText: 'Mật khẩu chủ quán', border: OutlineInputBorder())),
           const SizedBox(height: 16),
           FilledButton(onPressed: !busy && valid && password.text.isNotEmpty ? () => save(data, rate) : null,
+            style:FilledButton.styleFrom(backgroundColor:const Color(0xff831c28),minimumSize:const Size(0,48)),
             child: const Text('Áp dụng hôm nay')),
           if (asInt(data['percent']) > 0)
             OutlinedButton(onPressed: !busy && password.text.isNotEmpty ? () => save(data, 0) : null,
               child: const Text('Dừng khuyến mại')),
+          if (data['canDelete']==true || asInt(data['percent'])>0)
+            OutlinedButton.icon(style:OutlinedButton.styleFrom(foregroundColor:Colors.red.shade800),
+              onPressed:!busy && password.text.isNotEmpty ? ()=>save(data,0,remove:true):null,
+              icon:const Icon(Icons.delete_outline),label:const Text('Xóa khuyến mại')),
         ],
         if (message.isNotEmpty) Text(message),
       ]))),

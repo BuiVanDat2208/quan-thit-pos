@@ -36,6 +36,7 @@ interface Offer {
   day: string;
   percent: number;
   revision: string | null;
+  canDelete?: boolean;
   serverTime: number;
   expiresAt: number;
 }
@@ -64,36 +65,41 @@ export default function Promotions() {
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState('');
   if (user?.role !== 'OWNER') return <Navigate to="/dashboard" replace />;
-  const save = async (value: number) => {
+  const save = async (value: number, remove=false) => {
     if (!data || busy || !password) return;
-    if (!window.confirm(value ? `Giảm ${value}% cho bill mới đến hết ngày ${data.day} (giờ Việt Nam)?` : 'Dừng giảm giá cho bill mới?')) return;
+    if (!window.confirm(remove ? 'Xóa chương trình hôm nay? Bill đã lưu giữ nguyên mức giảm.' : value ? `Giảm ${value}% cho bill mới đến hết ngày ${data.day} (giờ Việt Nam)?` : 'Dừng giảm giá cho bill mới?')) return;
     setBusy(true);
     try {
-      await api.post('/daily-offer', {day:data.day, revision:data.revision, percent:value, password});
-      setMessage('Đã lưu. Các bill đã mở giữ nguyên mức giảm.');
+      await api.post('/daily-offer', {day:data.day, revision:data.revision, percent:value, password, action:remove?'delete':undefined});
+      setMessage(remove?'Đã xóa. Bill đã lưu giữ nguyên mức giảm.':'Đã lưu. Các bill đã mở giữ nguyên mức giảm.');
       setPercent('');
     } catch (e) { setMessage(errMsg(e)); }
     finally { setPassword(''); await refetch(); setBusy(false); }
   };
   return <div className="space-y-5">
-    <section className="card space-y-3 p-4">
-      <h1 className="text-lg font-bold">Khuyến mại hôm nay</h1>
-      {!data ? <p>{standaloneMode ? 'Cần kết nối máy chủ của quán.' : 'Đang kiểm tra chương trình với máy chủ…'}</p> : <>
-        <p className="rounded-xl bg-emerald-50 p-3 font-semibold text-emerald-900">
-          {data.day.split('-').reverse().join('/')} · {data.percent ? `Đang giảm ${data.percent}%` : 'Chưa áp dụng giảm tự động'}
-        </p>
-        <p className="text-sm text-slate-600">Áp dụng cho bill mới tại bàn và mang về đến 0 giờ Việt Nam. Không cộng thêm giảm giá khác trên bill. Bill đã lưu giữ nguyên tỷ lệ khi gọi thêm món.</p>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label>Mức giảm (%)<input className="input" value={percent} inputMode="numeric" placeholder="Từ 1 đến 99" onChange={e=>setPercent(e.target.value)} /></label>
-          <label>Mật khẩu chủ quán<input className="input" type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} /></label>
-        </div>
-        {/^[1-9][0-9]?$/.test(percent) && <p>Bill 100.000 đ còn <b>{money(100000 - Number(percent)*1000)}</b></p>}
-        <div className="flex flex-wrap gap-2">
-          <button className="btn-primary" disabled={busy || !password || !/^[1-9][0-9]?$/.test(percent)} onClick={()=>save(Number(percent))}>Áp dụng hôm nay</button>
-          {!!data.percent && <button className="btn-outline" disabled={busy || !password} onClick={()=>save(0)}>Dừng khuyến mại</button>}
-        </div>
-      </>}
-      <p role="status">{message}</p>
+    <section className="mx-auto max-w-3xl overflow-hidden rounded-3xl border border-stone-200 bg-white shadow-sm">
+      <header className="bg-[#831c28] p-5 text-white sm:p-7">
+        <h1 className="text-sm font-semibold tracking-wide text-rose-100">Khuyến mại hôm nay</h1>
+        <div className="my-2 text-3xl font-extrabold">{!data?'Đang kết nối…':data.percent ? `Đang giảm ${data.percent}%` : data.canDelete?'Đã dừng':'Chưa áp dụng'}</div>
+        {data && <p className="text-sm text-rose-100">{data.day.split('-').reverse().join('/')} · Đến 0 giờ Việt Nam</p>}
+      </header>
+      <div className="space-y-4 p-5 sm:p-7">
+        {!data ? <p>{standaloneMode?'Cần kết nối máy chủ của quán.':'Đang kiểm tra chương trình…'}</p> : <>
+          <p className="text-sm leading-6 text-stone-600">Áp dụng cho bill mới tại bàn và mang về. Không cộng dồn. Bill đã lưu giữ nguyên mức giảm khi thêm món.</p>
+          <div className="flex flex-wrap gap-2">{['5','10','15','20'].map(v=>
+            <button key={v} disabled={busy} onClick={()=>setPercent(v)} aria-pressed={v===percent}
+              className={`min-h-11 flex-1 rounded-xl border px-3 text-sm font-bold ${v===percent?'border-brand-700 bg-rose-50 text-brand-800':'border-stone-200 text-stone-700'}`}>{v}%</button>)}</div>
+          <label className="block text-sm font-semibold">Mức giảm (%)<input className="input mt-2 min-h-12 text-base" value={percent} disabled={busy} inputMode="numeric" maxLength={2} placeholder="Từ 1 đến 99" onChange={e=>setPercent(e.target.value)} /></label>
+          {/^[1-9][0-9]?$/.test(percent) && <p className="rounded-xl bg-emerald-50 p-3 text-emerald-900">Bill 100.000 đ còn <b>{money(100000 - Number(percent)*1000)}</b></p>}
+          <label className="block text-sm font-semibold">Mật khẩu chủ quán<input className="input mt-2 min-h-12 text-base" type="password" disabled={busy} autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} /></label>
+          <button className="btn-primary min-h-12 w-full" disabled={busy || !password || !/^[1-9][0-9]?$/.test(percent)} onClick={()=>save(Number(percent))}>Áp dụng hôm nay</button>
+          <div className="flex flex-wrap gap-2">
+            {!!data.percent && <button className="btn-outline min-h-11 flex-1" disabled={busy || !password} onClick={()=>save(0)}>Dừng khuyến mại</button>}
+            {(data.canDelete||!!data.percent) && <button className="btn-outline min-h-11 flex-1 text-red-700" disabled={busy || !password} onClick={()=>save(0,true)}>Xóa khuyến mại</button>}
+          </div>
+        </>}
+        {message && <p role="status" className="text-sm font-medium">{message}</p>}
+      </div>
     </section>
     <ManualPromotions />
   </div>;

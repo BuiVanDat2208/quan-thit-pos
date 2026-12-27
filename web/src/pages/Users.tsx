@@ -43,6 +43,33 @@ export default function Users() {
   const [q, setQ] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('');
 
+  const [employee,setEmployee]=useState<StaffRow|null>(null);
+  const [banks,setBanks]=useState<Record<string,string>>({});
+  const blankBank={bankBin:'',accountNo:'',accountName:'',revision:'',confirmPassword:''};
+  const [bank,setBank]=useState(blankBank);
+  const [bankBusy,setBankBusy]=useState(false);
+  async function editBank(u:StaffRow) {
+    setBankBusy(true);
+    try {
+      const {data}=await api.get('/salary-account/'+encodeURIComponent(u.id));
+      setBanks(data.banks);
+      setBank({...blankBank,...data.account});
+      setEmployee(u);
+    } catch(e) {toast.error(errMsg(e));}
+    finally {setBankBusy(false);}
+  }
+  async function saveBank(e:FormEvent) {
+    e.preventDefault();
+    if (!employee || bankBusy) return;
+    setBankBusy(true);
+    try {
+      await api.put('/salary-account/'+encodeURIComponent(employee.id),bank);
+      toast.success('Đã lưu tài khoản nhận lương.');
+      setEmployee(null);setBank(blankBank);
+    } catch(e) {toast.error(errMsg(e));}
+    finally {setBankBusy(false);}
+  }
+
   // Create / Edit Staff Modal
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<StaffRow | null>(null);
@@ -375,6 +402,7 @@ export default function Users() {
                   </td>
                   <td className="whitespace-nowrap text-right">
                     <div className="inline-flex flex-wrap justify-end gap-1.5">
+                      {currentUser?.role==='OWNER' && !isOwner && <button type="button" className="rounded-lg border bg-rose-50 px-3 py-2 text-xs font-semibold text-brand-800" disabled={bankBusy} onClick={()=>editBank(u)}>Tài khoản lương</button>}
                       {u.pendingActivation && active && status.data && currentUser?.role==='OWNER' && <button type="button"
                         className="rounded-lg bg-amber-50 px-3 py-2 font-semibold text-amber-900" onClick={()=>{
                           openCreateModal();
@@ -437,6 +465,19 @@ export default function Users() {
         </table>
       </div>
 
+      {employee && <Modal open={true} width="max-w-md" onClose={()=>{if(!bankBusy){setEmployee(null);setBank(blankBank);}}} title="Tài khoản nhận lương">
+        <form onSubmit={saveBank} className="space-y-4 text-sm">
+          <div className="rounded-2xl bg-[#831c28] p-4 text-white"><b className="text-lg">{getDisplayName(employee)}</b><p>{employee.phone}</p></div>
+          <label className="block">Ngân hàng<select className="input mt-1 min-h-12 text-base" required value={bank.bankBin} onChange={e=>setBank({...bank,bankBin:e.target.value})}>
+            <option value="">Chọn ngân hàng</option>
+            {Object.entries(banks).sort((a,b)=>a[1].localeCompare(b[1])).map(([bin,name])=><option key={bin} value={bin}>{name}</option>)}
+          </select></label>
+          <label className="block">Số tài khoản<input autoComplete="off" className="input mt-1 min-h-12 text-base" required inputMode="numeric" pattern="[0-9]{5,19}" value={bank.accountNo} onChange={e=>setBank({...bank,accountNo:e.target.value.replace(/\s/g,'')})}/></label>
+          <label className="block">Tên chủ tài khoản<input className="input mt-1 min-h-12 text-base uppercase" required value={bank.accountName} onChange={e=>setBank({...bank,accountName:e.target.value})}/></label>
+          <label className="block">Mật khẩu chủ quán<input type="password" autoComplete="current-password" className="input mt-1 min-h-12 text-base" required value={bank.confirmPassword} onChange={e=>setBank({...bank,confirmPassword:e.target.value})}/></label>
+          <button className="btn-primary min-h-12 w-full" disabled={bankBusy}>Lưu tài khoản nhận lương</button>
+        </form>
+      </Modal>}
       {/* Create / Edit Staff Modal */}
       <Modal
         open={formOpen}

@@ -87,12 +87,14 @@ function cleanStaffDisplayName(name?: string): string {
 function normalizeSalaryType(raw?: string): SalaryType {
   const s = String(raw || 'SHIFT').toUpperCase();
   if (s === 'DAY' || s === 'HOUR' || s === 'MONTHLY') return s;
-  if (s === 'FIXED') return 'MONTHLY';
+  if (s==='THEO_GIO') return 'HOUR';
+  if (s==='THEO_NGAY') return 'DAY';
+  if (s === 'FIXED' || s==='CO_DINH') return 'MONTHLY';
   return 'SHIFT';
 }
 
 function normalizeCashbookRow(raw: Record<string, unknown>): LocalCashbookEntry {
-  const payRaw = String(raw.paymentMethod || raw.method || 'CASH').toUpperCase();
+  const payRaw = String(raw.paymentMethod || raw.paidMethod || raw.method || 'CASH').toUpperCase();
   return {
     id: String(raw.id || ''),
     storeId: String(raw.storeId || ''),
@@ -127,7 +129,7 @@ function normalizePayrollRow(raw: Record<string, unknown>): LocalPayrollRecord {
     advance,
     penalty,
   });
-  const payMethodRaw = raw.paymentMethod || raw.method;
+  const payMethodRaw = raw.paymentMethod || raw.paidMethod || raw.method;
   return {
     id: String(raw.id || ''),
     storeId: String(raw.storeId || ''),
@@ -139,7 +141,7 @@ function normalizePayrollRow(raw: Record<string, unknown>): LocalPayrollRecord {
       : userObj.phone
         ? String(userObj.phone)
         : undefined,
-    staffRole: (String(raw.staffRole || userObj.role || 'CASHIER').toUpperCase() as Role),
+    staffRole: (String(raw.staffRole || raw.role || userObj.role || 'CASHIER').toUpperCase() as Role),
     salaryType,
     baseRate,
     workUnits,
@@ -207,6 +209,18 @@ export default function Finance() {
   const [paySalaryTarget, setPaySalaryTarget] = useState<LocalPayrollRecord | null>(null);
   const [paySalaryMethod, setPaySalaryMethod] = useState<CashbookPaymentMethod>('CASH');
   const [paySalaryNote, setPaySalaryNote] = useState('');
+
+  const [checked,setChecked]=useState(false);
+  const [previewKey,setPreviewKey]=useState(0);
+  const preview=useQuery({
+    queryKey:['salary-preview',storeId,user?.id,paySalaryTarget?.id,previewKey],
+    enabled:!!paySalaryTarget && paySalaryMethod==='VIETQR' && user?.role==='OWNER',
+    retry:false,gcTime:0,refetchOnWindowFocus:false,refetchOnReconnect:false,
+    queryFn:async()=>{
+      const p=paySalaryTarget!;
+      return (await api.post('/payroll/'+encodeURIComponent(p.id)+'/transfer',{userId:p.userId,month:p.month,amount:p.netSalary})).data;
+    },
+  });
 
   // ---------------- QUERIES ----------------
   const { data: usersData } = useQuery({
@@ -460,6 +474,8 @@ export default function Finance() {
       if (!paySalaryTarget) throw new Error('Chưa chọn nhân viên');
       return (
         await api.post(`/payroll/${paySalaryTarget.id}/pay`, {
+          amount:paySalaryTarget.netSalary,userId:paySalaryTarget.userId,month:paySalaryTarget.month,
+          revision:preview.data?.revision,confirmed:checked,
           paymentMethod: paySalaryMethod,
           method: paySalaryMethod,
           note: paySalaryNote.trim() || undefined,
@@ -1097,7 +1113,7 @@ export default function Finance() {
                           <button
                             type="button"
                             className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                            onClick={() => openEditPayrollModal(rec)}
+                            disabled={isPaid} onClick={() => openEditPayrollModal(rec)}
                           >
                             ✏️ Sửa lương
                           </button>
@@ -1106,6 +1122,7 @@ export default function Finance() {
                               type="button"
                               className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700"
                               onClick={() => {
+                                setPreviewKey(k=>k+1); setChecked(false);
                                 setPaySalaryTarget(rec);
                                 setPaySalaryMethod('CASH');
                                 setPaySalaryNote('');
@@ -1540,7 +1557,7 @@ export default function Finance() {
             <button
               type="button"
               className="btn bg-emerald-600 px-5 font-bold text-white hover:bg-emerald-700"
-              disabled={payPayrollMut.isPending}
+              disabled={payPayrollMut.isPending || !paySalaryTarget?.netSalary || (paySalaryMethod==='VIETQR' && (!checked||!preview.data?.revision||preview.isFetching||preview.isError))}
               onClick={() => payPayrollMut.mutate()}
             >
               {payPayrollMut.isPending ? 'Đang xử lý...' : '✅ Xác nhận đã trả lương'}
@@ -1575,7 +1592,7 @@ export default function Finance() {
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => setPaySalaryMethod('CASH')}
+                  disabled={payPayrollMut.isPending} onClick={() => {setChecked(false);setPaySalaryMethod('CASH');}}
                   className={`rounded-xl border-2 py-2.5 text-xs font-bold transition ${
                     paySalaryMethod === 'CASH'
                       ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
@@ -1586,7 +1603,8 @@ export default function Finance() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPaySalaryMethod('VIETQR')}
+                  disabled={user?.role!=='OWNER'||payPayrollMut.isPending}
+                  onClick={() => {setChecked(false);setPaySalaryMethod('VIETQR');}}
                   className={`rounded-xl border-2 py-2.5 text-xs font-bold transition ${
                     paySalaryMethod === 'VIETQR'
                       ? 'border-indigo-600 bg-indigo-50 text-indigo-800'
@@ -1598,6 +1616,17 @@ export default function Finance() {
               </div>
             </div>
 
+            {paySalaryMethod==='VIETQR' && <section className="rounded-2xl border border-stone-200 bg-stone-50 p-4 text-sm">
+              {preview.isError ? <p className="text-red-800">{errMsg(preview.error)}</p> : !preview.data ? 'Đang tạo VietQR…' : <>
+                <h3 className="font-bold text-brand-800">Tài khoản nhận lương</h3>
+                <p className="mt-2 break-words font-semibold">{preview.data.accountName}</p>
+                <p className="break-all tabular-nums">{preview.data.bankName} · {preview.data.accountNo}</p>
+                <img src={preview.data.qrDataUrl} alt="VietQR trả lương" className="mx-auto my-3 w-56 max-w-full rounded-xl"/>
+                <p className="text-center font-bold">{money(preview.data.amount)} · {preview.data.content}</p>
+                <p className="my-3">Đối chiếu tên người nhận và số tiền trong ứng dụng ngân hàng trước khi chuyển.</p>
+                <label className="flex items-start gap-2 font-semibold"><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)} className="mt-1 h-4 w-4 shrink-0"/>Ngân hàng đã báo chuyển thành công</label>
+              </>}
+            </section>}
             <div>
               <label className="label">Ghi chú chi trả (tùy chọn)</label>
               <input

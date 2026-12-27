@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -82,7 +83,7 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
   Future<void> _loadAll() async {
     setState(() => _loading = true);
     final db = ref.read(localDbProvider);
-    await db.seedFinanceDemoIfEmpty();
+    if (ref.read(settingsProvider).standaloneMode) await db.seedFinanceDemoIfEmpty();
 
     final users = await _loadAllUsers();
     final entries = await _loadCashbookEntries();
@@ -123,6 +124,7 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
           'page': 1,
           'limit': 100,
         });
+        byId.clear();
         for (final raw in unwrapList(res.data)) {
           final m = asMap(raw);
           final id = asStr(m['id']) ?? '';
@@ -184,6 +186,7 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
         for (final item in remote) {
           await db.upsertCashbookEntry(item);
         }
+        return remote;
       } catch (_) {
         // Giữ dữ liệu SQLite cục bộ
       }
@@ -211,6 +214,7 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
         for (final item in remote) {
           await db.upsertPayroll(item);
         }
+        return remote;
       } catch (_) {
         // Dùng dữ liệu SQLite
       }
@@ -770,7 +774,8 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
     }
 
     await db.upsertPayroll(persisted);
-    final refreshed = await db.getPayrolls(_monthKey);
+    final refreshed = ref.read(settingsProvider).standaloneMode ? await db.getPayrolls(_monthKey)
+        : [for (final row in _payrolls) if (row.id==updated.id) persisted else row];
     if (mounted) {
       setState(() => _payrolls = refreshed);
     }
@@ -1128,11 +1133,19 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
   Future<void> _payStaffSalary(StaffPayroll payroll) async {
     if (payroll.isPaid) return;
     String method = 'CASH';
+    final settings=ref.read(settingsProvider);
+    final owner=ref.read(authProvider).user?.role=='OWNER';
+    final payload={'userId':payroll.userId,'amount':payroll.totalSalary,'month':payroll.month};
+    Map<String,dynamic>? preview;
+    bool confirmedTransfer=false;
+    bool loading=false;
+    String? error;
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
+          scrollable:true,
           title: const Row(
             children: [
               Icon(Icons.payments_rounded, color: Colors.green),
@@ -1179,16 +1192,37 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
                   ChoiceChip(
                     label: const Text('Tiền mặt'),
                     selected: method == 'CASH',
-                    onSelected: (_) => setDlg(() => method = 'CASH'),
+                    onSelected: loading?null:(_) => setDlg(() {method='CASH';confirmedTransfer=false;preview=null;error=null;}),
                   ),
-                  ChoiceChip(
-                    label: const Text('Chuyển khoản'),
-                    selected: method == 'TRANSFER',
-                    onSelected: (_) => setDlg(() => method = 'TRANSFER'),
-                  ),
+                  if (owner && !settings.standaloneMode)
+                    ChoiceChip(label:const Text('VietQR'),selected:method=='VIETQR',
+                      onSelected:loading?null:(_) async {
+                        setDlg((){loading=true;method='VIETQR';error=null;preview=null;confirmedTransfer=false;});
+                        try {
+                          final response=await ref.read(apiClientProvider).post('/payroll/${payroll.id}/transfer',payload);
+                          if(ctx.mounted) setDlg(()=>preview=asMap(response.data));
+                        } catch(e) {
+                          if(ctx.mounted) setDlg(()=>error=apiErrorMessage(e));
+                        } finally {
+                          if(ctx.mounted) setDlg(()=>loading=false);
+                        }
+                      }),
+
                 ],
               ),
               const SizedBox(height: 10),
+              if(loading) const LinearProgressIndicator(),
+              if(error!=null) Text(error!,style:const TextStyle(color:Colors.red)),
+              if(preview!=null) ...[
+                const Text('Tài khoản nhận lương',style:TextStyle(color:Color(0xff831c28),fontWeight:FontWeight.bold)),
+                SelectableText('${preview!["accountName"]}\n${preview!["bankName"]} · ${preview!["accountNo"]}'),
+                Image.memory(base64Decode(preview!['qrDataUrl'].toString().split(',').last),height:210,fit:BoxFit.contain),
+                Text('${fmtMoney(payroll.totalSalary)} · ${preview!["content"]}',textAlign:TextAlign.center),
+                const Text('Đối chiếu tên người nhận và số tiền trong ứng dụng ngân hàng trước khi chuyển.'),
+                CheckboxListTile(contentPadding:EdgeInsets.zero,value:confirmedTransfer,
+                  title:const Text('Ngân hàng đã báo chuyển thành công'),
+                  onChanged:(v)=>setDlg(()=>confirmedTransfer=v??false)),
+              ],
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
@@ -1212,33 +1246,39 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
               style: FilledButton.styleFrom(
                 backgroundColor: Colors.green.shade700,
               ),
-              onPressed: () => Navigator.of(ctx).pop(true),
+              onPressed: loading || payroll.totalSalary<=0 || (method=='VIETQR' && (!confirmedTransfer||preview?['revision']==null)) ? null : () => Navigator.of(ctx).pop(true),
               icon: const Icon(Icons.check, size: 18),
-              label: const Text('Chi trả ngay'),
+              label: const Text('Xác nhận đã trả'),
             ),
           ],
         ),
       ),
     );
-    if (confirmed != true) return;
+    if (!mounted || confirmed != true) return;
 
     final now = DateTime.now();
     final db = ref.read(localDbProvider);
-    final settings = ref.read(settingsProvider);
+
 
     // 1) Đánh dấu bảng lương đã thanh toán (Online: gọi máy chủ trước)
     if (!settings.standaloneMode) {
       try {
         await ref.read(apiClientProvider).post('/payroll/${payroll.id}/pay', {
-          'method': method,
+          ...payload,'method': method,
+          'revision':preview?['revision'],'confirmed':confirmedTransfer,
           'paidAt': now.toIso8601String(),
         });
+        if(mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Đã trả lương và ghi một phiếu chi.')));
+          await _loadAll();
+        }
+        return;
       } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               backgroundColor: Colors.red.shade700,
-              content: Text('Không chi trả lương được trên máy chủ: ${apiErrorMessage(e)}'),
+              content: Text('Kiểm tra sổ chi và ngân hàng trước khi thử lại. ${apiErrorMessage(e)}'),
             ),
           );
         }
@@ -1260,22 +1300,6 @@ class _FinancePayrollScreenState extends ConsumerState<FinancePayrollScreen> {
           'Chi trả lương $_monthLabel • ${payroll.staffName} (${payroll.salaryTypeLabel})',
       date: now,
     );
-    if (!settings.standaloneMode) {
-      try {
-        await ref
-            .read(apiClientProvider)
-            .post('/cashbook', expenseEntry.toJson());
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: Colors.orange.shade800,
-              content: Text('Đã trả lương nhưng lỗi ghi sổ chi máy chủ: ${apiErrorMessage(e)}'),
-            ),
-          );
-        }
-      }
-    }
     await db.upsertCashbookEntry(expenseEntry);
 
     // 3) Gửi thông báo trong app & thông báo nổi hệ thống

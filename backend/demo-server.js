@@ -5,8 +5,8 @@
  *   - REST API /api/v1/* (Sơ đồ bàn, Thực đơn, Chuyển/Gộp/Tách bàn, Topping/Modifiers,
  *     Gửi bếp, Sổ Thu Chi theo từng người, Tính lương từng nhân viên, Hóa đơn điện tử NĐ70,
  *     VietQR tĩnh & động)
- *   - Socket.IO /realtime + VietQR EMVCo thật (MB Bank 6522082003 - BUI VAN DAT)
- *   - Khởi tạo sạch: chỉ có tài khoản Chủ sở hữu (OWNER), 1 cơ sở, 2 danh mục trống & MB Bank
+ *   - Socket.IO /realtime + VietQR EMVCo thật
+ *   - Khởi tạo sạch: chỉ có tài khoản Chủ sở hữu (OWNER), 1 cơ sở, 2 danh mục trống & ngân hàng tùy cấu hình
  */
 const fs = require('fs');
 const path = require('path');
@@ -281,8 +281,8 @@ function ensureOfficialMenuSeeded(targetDb = db) {
       mainStore.address = 'Kiot 50, HH02-2B Khu đô thị Thanh Hà';
       changed = true;
     }
-    if (mainStore && (!String(mainStore.phone || '').trim() || mainStore.phone === '0901234567')) {
-      mainStore.phone = '0342236598';
+    if (mainStore && !mainStore.phone && process.env.POS_STORE_PHONE) {
+      mainStore.phone = process.env.POS_STORE_PHONE;
       changed = true;
     }
   }
@@ -293,10 +293,10 @@ function ensureOfficialMenuSeeded(targetDb = db) {
 function createDefaultOwner() {
   return {
     id: 'user-1',
-    email: 'admin@demo.vn',
-    name: 'Bùi Văn Đạt (Chủ quán)',
-    phone: '0901234567',
-    password: '123456',
+    email: process.env.POS_OWNER_EMAIL || '',
+    name: 'Chủ quán',
+    phone: process.env.POS_OWNER_PHONE || '',
+    password: process.env.POS_OWNER_PASSWORD || crypto.randomUUID(),
     role: 'OWNER',
     storeIds: ['store-1'],
     active: true,
@@ -333,16 +333,18 @@ function createDefaultDb() {
       name: 'Quán Thịt',
     },
     stores: [
-      { id: 'store-1', code: 'QT01', name: 'Quán Thịt', address: 'Kiot 50, HH02-2B Khu đô thị Thanh Hà', phone: '0342236598', createdAt: nowIso() },
+      { id: 'store-1', code: 'QT01', name: 'Quán Thịt', address: 'Kiot 50, HH02-2B Khu đô thị Thanh Hà', phone: process.env.POS_STORE_PHONE || '', createdAt: nowIso() },
     ],
     users: [createDefaultOwner()],
     areas: [
       { id: 'area-1', name: 'Ngoài sân' },
     ],
     categories: OFFICIAL_CATEGORIES.map((c) => ({ ...c })),
-    bankAccounts: [
-      { id: 'bank-1', bankBin: '970422', bankName: 'MB Bank', accountNo: '6522082003', accountName: 'BUI VAN DAT', provider: 'SEPAY', webhookSecret: 'demo-sepay-key', active: true },
-    ],
+    bankAccounts: process.env.POS_BANK_BIN && process.env.POS_BANK_ACCOUNT ? [{
+      id:'bank-1',bankBin:process.env.POS_BANK_BIN,bankName:process.env.POS_BANK_NAME || '',
+      accountNo:process.env.POS_BANK_ACCOUNT,accountName:process.env.POS_BANK_HOLDER || '',
+      provider:'SEPAY',webhookSecret:process.env.POS_WEBHOOK_SECRET || crypto.randomUUID(),active:true,
+    }]:[],
     products: cloneOfficialMenuProducts(),
     inventory: [],
     tables: [],
@@ -629,7 +631,7 @@ function normalizePhone(value) {
 
 function sanitizeUser(user) {
   if (!user) return null;
-  const { password: _password, credential, invitation, sessions, ...safe } = user;
+  const { password: _password, credential, invitation, sessions, salaryBank, ...safe } = user;
   return {...safe, pendingActivation: !!invitation};
 }
 
@@ -1647,7 +1649,8 @@ function dailyOffer(storeId, now = Date.now()) {
   // Vietnam civil time, UTC+07. End is exclusive, even on a year boundary.
   const day = new Date(now + 7 * 3600000).toISOString().slice(0,10);
   const entry = db.dailyOffers.find(o => o.storeId === storeId && o.day === day);
-  return {day, storeId, percent: entry?.percent ?? 0, revision: entry?.id ?? null,
+  return {day, storeId, percent: entry?.percent ?? 0,
+    canDelete: Boolean(entry && !entry.deleted), revision: entry?.id ?? null,
     expiresAt: Date.parse(day + 'T00:00:00+07:00') + 86400000, serverTime: now};
 }
 api.get('/daily-offer', (req,res) => res.set('Cache-Control','no-store').json(dailyOffer(getStoreId(req))));
@@ -1665,9 +1668,13 @@ api.post('/daily-offer', promotionOwner, (req,res) => {
   if (current.day !== day || current.revision !== revision) {
     return res.status(409).json({message:'Ngày hoặc chương trình đã thay đổi. Tải lại để xác nhận.'});
   }
-  const entry = {id:uid(), storeId, day, percent, createdById:actor.id, createdAt:nowIso()};
+  const deleted = req.body.action==='delete';
+  if (deleted && (!current.canDelete || percent!==0))
+    return res.status(409).json({message:'Không còn chương trình để xóa.'});
+  // Retain immutable revisions for settled and open tickets. Never reactivate an older offer.
+  const entry = {id:uid(), storeId, day, percent, deleted, createdById:actor.id, createdAt:nowIso()};
   db.dailyOffers.unshift(entry);
-  emitDataChanged(storeId,'promotions','updated',actor,{id:entry.id});
+  emitDataChanged(storeId,'promotions',deleted?'deleted':'updated',actor,{id:entry.id});
   res.json(dailyOffer(storeId));
 });
 
@@ -3178,6 +3185,7 @@ function updateCashbookEntry(req, res) {
   if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy phiếu thu chi' });
 
   const current = db.cashbook[idx];
+  if (current.payrollId) return res.status(409).json({message:'Phiếu chi lương đã chốt.'});
   const body = req.body || {};
   const nextType = body.type !== undefined ? String(body.type).trim().toUpperCase() : current.type;
   if (nextType !== 'INCOME' && nextType !== 'EXPENSE') {
@@ -3216,6 +3224,7 @@ api.put('/cashbook/:id', updateCashbookEntry);
 api.delete('/cashbook/:id', (req, res) => {
   const idx = db.cashbook.findIndex((c) => c.id === req.params.id);
   if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy phiếu thu chi' });
+  if (db.cashbook[idx].payrollId) return res.status(409).json({message:'Phiếu chi lương đã chốt.'});
   const [removed] = db.cashbook.splice(idx, 1);
   const targetStoreId = removed.storeId || getStoreId(req);
   realtime.to(`store:${targetStoreId}`).emit('sync.money', computeLiveMoneySummary(targetStoreId));
@@ -3304,12 +3313,126 @@ function ensurePayrollEntriesForMonth(month, storeId = 'store-1') {
   }
 }
 
+// Salary beneficiaries are independent of the store's collection accounts.
+// Supported domestic bank BINs from https://api.vietqr.io/v2/banks
+const payrollBanks = {
+  "970400": "SaigonBank",
+  "970403": "Sacombank",
+  "970405": "Agribank",
+  "970407": "Techcombank",
+  "970409": "BacABank",
+  "970412": "PVcomBank",
+  "970414": "MBV",
+  "970415": "VietinBank",
+  "970416": "ACB",
+  "970418": "BIDV",
+  "970419": "NCB",
+  "970422": "MBBank",
+  "970423": "TPBank",
+  "970424": "ShinhanBank",
+  "970425": "ABBANK",
+  "970426": "MSB",
+  "970427": "VietABank",
+  "970428": "NamABank",
+  "970429": "SCB",
+  "970430": "PGBank",
+  "970431": "Eximbank",
+  "970432": "VPBank",
+  "970433": "VietBank",
+  "970434": "IndovinaBank",
+  "970436": "Vietcombank",
+  "970437": "HDBank",
+  "970438": "BaoVietBank",
+  "970440": "SeABank",
+  "970441": "VIB",
+  "970443": "SHB",
+  "970444": "CBBank",
+  "970446": "COOPBANK",
+  "970448": "OCB",
+  "970449": "LPBank",
+  "970452": "KienLongBank",
+  "970454": "VietCapitalBank",
+  "970457": "Woori",
+  "970462": "KookminHN",
+  "970463": "KookminHCM"
+};
+function salaryOwner(req,res,next) {
+  const owner=resolveUserFromToken(req.headers.authorization);
+  res.set('Cache-Control','private, no-store');
+  if (owner?.role!=='OWNER') return res.status(403).json({message:'Chỉ chủ quán được quản lý tài khoản nhận lương.'});
+  req.salaryOwner=owner;
+  next();
+}
+api.get('/salary-account/:id',salaryOwner,(req,res)=>{
+  const employee=db.users.find(u=>u.id===req.params.id);
+  if (!employee) return res.status(404).json({message:'Không tìm thấy nhân viên.'});
+  res.json({banks:payrollBanks,account:employee.salaryBank || null});
+});
+api.put('/salary-account/:id',salaryOwner,(req,res)=>{
+  const employee=db.users.find(u=>u.id===req.params.id);
+  if (!employee) return res.status(404).json({message:'Không tìm thấy nhân viên.'});
+  const {bankBin,accountNo,accountName,revision,confirmPassword}=req.body || {};
+  if (!req.salaryOwner.password || req.salaryOwner.password!==confirmPassword)
+    return res.status(403).json({message:'Sai mật khẩu chủ quán.'});
+  if ((employee.salaryBank?.revision || '')!==revision)
+    return res.status(409).json({message:'Tài khoản đã thay đổi. Đóng và mở lại để kiểm tra.'});
+  if (typeof bankBin!=='string' || !Object.hasOwn(payrollBanks,bankBin) ||
+      typeof accountNo!=='string' || !/^\d{5,19}$/.test(accountNo) || /^0+$/.test(accountNo) ||
+      typeof accountName!=='string' || !/^[\p{L}\p{M} .'-]{2,80}$/u.test(accountName.trim()) || !/\p{L}/u.test(accountName))
+    return res.status(400).json({message:'Kiểm tra ngân hàng, số tài khoản 5–19 chữ số và tên chủ tài khoản.'});
+  employee.salaryBank={bankBin,bankName:payrollBanks[bankBin],accountNo,
+    accountName:accountName.trim().toUpperCase(),revision:crypto.randomUUID()};
+  emitDataChanged(getStoreId(req),'payroll','beneficiary',req.salaryOwner,{id:employee.id});
+  res.json({ok:true});
+});
+
+api.use('/payroll',(req,res,next)=>{
+  const actor=resolveUserFromToken(req.headers.authorization);
+  if (!['OWNER','MANAGER'].includes(actor?.role)) return res.status(403).json({message:'Không có quyền xem bảng lương.'});
+  const entry=db.payrolls.find(e=>encodeURIComponent(e.id)===req.path.split('/')[1] || e.id===req.path.split('/')[1]);
+  if (entry && entry.storeId && entry.storeId!==getStoreId(req)) return res.status(403).json({message:'Sai cửa hàng.'});
+  if (entry?.status==='PAID' && req.method!=='GET')
+    return res.status(409).json({message:'Lương đã được thanh toán. Vui lòng tải lại.'});
+  next();
+});
+function salaryTransfer(req,res,entry) {
+  const employee=db.users.find(u=>u.id===entry.userId && u.active!==false);
+  const bank=employee?.salaryBank;
+  const amount=computePayrollTotal(entry);
+  if (resolveUserFromToken(req.headers.authorization)?.role!=='OWNER') {
+    res.status(403).json({message:'Chỉ chủ quán được chuyển khoản lương.'});return;
+  }
+  if (!bank) {
+    res.status(409).json({message:'Chưa có tài khoản nhận lương. Vào Nhân viên để cập nhật.'});return;
+  }
+  if (!Number.isSafeInteger(amount) || amount<=0 || req.body?.amount!==amount ||
+      req.body?.userId!==employee.id || req.body?.month!==entry.month ||
+      (employee.name || employee.fullName)!==entry.staffName) {
+    res.status(409).json({message:'Kiểm tra lại nhân viên, tháng và số tiền thực lĩnh. Vui lòng tải lại.'});return;
+  }
+  return {bank,amount};
+}
+api.post('/payroll/:id/transfer',salaryOwner,async(req,res)=>{
+  const entry=db.payrolls.find(e=>e.id===req.params.id);
+  if (!entry) return res.status(404).json({message:'Không tìm thấy bảng lương.'});
+  const transfer=salaryTransfer(req,res,entry);
+  if (!transfer) return;
+  const {bank,amount}=transfer;
+  try {
+    const {qrDataUrl,content}=await generateVietQr({...bank,amount,content:'LUONG '+entry.month.replace('-','')+' '+entry.id.slice(-6).replace(/[^A-Za-z0-9]/g,'')});
+    if (entry.status==='PAID' || computePayrollTotal(entry)!==amount ||
+        db.users.find(u=>u.id===entry.userId)?.salaryBank!==bank)
+      return res.status(409).json({message:'Thông tin đã thay đổi. Hãy tải lại.'});
+    res.json({...bank,amount,qrDataUrl,content});
+  } catch { res.status(503).json({message:'Không tạo được VietQR. Chưa ghi chi.'}); }
+});
+
 api.get('/payroll', (req, res) => {
   const storeId = getStoreId(req);
   const month = String(req.query.month || DEFAULT_PAYROLL_MONTH).trim() || DEFAULT_PAYROLL_MONTH;
   ensurePayrollEntriesForMonth(month, storeId);
 
-  const monthAll = db.payrolls.filter((p) => p.month === month);
+  const monthAll = db.payrolls.filter((p) => p.month === month && (!p.storeId || p.storeId===storeId));
   let list = monthAll;
   const statusFilter = String(req.query.status || '').trim().toUpperCase();
   if (statusFilter === 'DRAFT' || statusFilter === 'PAID') {
@@ -3363,6 +3486,8 @@ api.post('/payroll', (req, res) => {
     : null;
 
   if (existing) {
+    if (existing.status==='PAID' || (existing.storeId && existing.storeId!==getStoreId(req)))
+      return res.status(409).json({message:'Không thể sửa bảng lương đã trả hoặc khác cửa hàng.'});
     existing.staffName = String(body.staffName || linkedUser?.name || existing.staffName).trim();
     existing.staffPhone = body.staffPhone !== undefined ? String(body.staffPhone).trim() : (linkedUser?.phone || existing.staffPhone);
     existing.role = body.role || linkedUser?.role || existing.role;
@@ -3421,7 +3546,8 @@ function updatePayrollEntry(req, res) {
 
   const body = req.body || {};
   if (body.salaryType !== undefined) {
-    const nextType = String(body.salaryType).trim().toUpperCase();
+    const rawType=String(body.salaryType).trim().toUpperCase();
+    const nextType=({SHIFT:'THEO_CA',DAY:'THEO_NGAY',HOUR:'THEO_GIO',MONTHLY:'CO_DINH'})[rawType] || rawType;
     if (!VALID_SALARY_TYPES.includes(nextType)) {
       return res.status(400).json({
         statusCode: 400,
@@ -3440,7 +3566,7 @@ function updatePayrollEntry(req, res) {
   if (body.advance !== undefined) entry.advance = Math.max(0, Number(body.advance || 0));
   if (body.penalty !== undefined) entry.penalty = Math.max(0, Number(body.penalty || 0));
   if (body.note !== undefined) entry.note = String(body.note).trim();
-  if (body.status === 'DRAFT' || body.status === 'PAID') entry.status = body.status;
+
 
   entry.totalSalary = computePayrollTotal(entry);
   entry.updatedAt = nowIso();
@@ -3468,7 +3594,18 @@ api.post('/payroll/:id/pay', (req, res) => {
 
   const actorUser = getActorUser(req);
   const storeId = entry.storeId || getStoreId(req);
-  const method = String(req.body?.method || 'CASH').trim().toUpperCase() === 'VIETQR' ? 'VIETQR' : 'CASH';
+  const method = String(req.body?.method || req.body?.paymentMethod || '').toUpperCase();
+  const amount=computePayrollTotal(entry);
+  if (!['CASH','VIETQR'].includes(method) || !Number.isSafeInteger(amount) || amount<=0 ||
+      req.body.amount!==amount || req.body.userId!==entry.userId || req.body.month!==entry.month)
+    return res.status(409).json({message:'Thông tin chi trả không khớp. Cập nhật ứng dụng và tải lại bảng lương.'});
+  if (method==='VIETQR') {
+    const transfer=salaryTransfer(req,res,entry);
+    if (!transfer) return;
+    if (req.body.revision!==transfer.bank.revision || req.body.confirmed!==true)
+      return res.status(409).json({message:'Chưa xác nhận chuyển khoản hoặc tài khoản đã thay đổi. Kiểm tra lịch sử ngân hàng trước khi tiếp tục.'});
+    entry.beneficiary={bankName:transfer.bank.bankName,last4:transfer.bank.accountNo.slice(-4)};
+  }
   const payNote = String(req.body?.note || '').trim();
   const paidAt = nowIso();
 
@@ -3669,9 +3806,9 @@ api.post('/admin/reset-data', (req, res) => {
 
   const keptOwner = {
     id: owner.id || 'user-1',
-    email: owner.email || 'admin@demo.vn',
-    name: owner.name || 'Bùi Văn Đạt (Chủ quán)',
-    phone: owner.phone || '0901234567',
+    email: owner.email || process.env.POS_OWNER_EMAIL || '',
+    name: owner.name || 'Chủ quán',
+    phone: owner.phone || process.env.POS_OWNER_PHONE || '',
     password: owner.password,
     role: 'OWNER',
     storeIds: ['store-1'],
@@ -3682,23 +3819,12 @@ api.post('/admin/reset-data', (req, res) => {
 
   db.tenant = { id: 'tenant-1', code: 'QUANTHIT', name: 'Quán Thịt' };
   db.stores = [
-    { id: 'store-1', code: 'QT01', name: 'Quán Thịt', address: 'Kiot 50, HH02-2B Khu đô thị Thanh Hà', phone: '0342236598', createdAt: nowIso() },
+    { id: 'store-1', code: 'QT01', name: 'Quán Thịt', address: 'Kiot 50, HH02-2B Khu đô thị Thanh Hà', phone: process.env.POS_STORE_PHONE || '', createdAt: nowIso() },
   ];
   db.users = [keptOwner];
   db.areas = [{ id: 'area-1', name: 'Ngoài sân' }];
   db.categories = OFFICIAL_CATEGORIES.map((c) => ({ ...c }));
-  db.bankAccounts = [
-    {
-      id: 'bank-1',
-      bankBin: '970422',
-      bankName: 'MB Bank',
-      accountNo: '6522082003',
-      accountName: 'BUI VAN DAT',
-      provider: 'SEPAY',
-      webhookSecret: 'demo-sepay-key',
-      active: true,
-    },
-  ];
+  // Retain configured payment accounts when resetting the menu.
   db.products = cloneOfficialMenuProducts();
   db.inventory = [];
   db.tables = [];
@@ -3792,21 +3918,7 @@ api.post('/admin/restore', async (req, res) => {
   if (mode === 'replace') {
     hydrateDbState(rawSnapshot);
   } else {
-    // Khôi phục mật khẩu tùy chỉnh của Chủ sở hữu nếu bản hiện tại vẫn đang dùng mặc định '123456'
-    if (Array.isArray(rawSnapshot.users)) {
-      const currentOwner = db.users.find((u) => u && u.role === 'OWNER');
-      const incomingOwner = rawSnapshot.users.find((u) => u && u.role === 'OWNER');
-      if (
-        currentOwner &&
-        incomingOwner &&
-        incomingOwner.password &&
-        String(incomingOwner.password) !== '123456' &&
-        String(currentOwner.password || '') === '123456'
-      ) {
-        currentOwner.password = String(incomingOwner.password);
-      }
-    }
-
+    // A merge must not replace the active owner password.
     mergeArrayByKeys(db.stores, rawSnapshot.stores, [
       (s) => s?.code,
     ]);
@@ -4326,8 +4438,6 @@ async function boot() {
     console.log(`\n=============================================================`);
     console.log(`  Quan Thit POS Server đang chạy!`);
     console.log(`  Web POS (PC & Mobile): http://localhost:${PORT}`);
-    console.log(`  Tài khoản Chủ quán:    admin@demo.vn / 0901234567 / 123456`);
-    console.log(`  VietQR MB Bank:        6522082003 (BUI VAN DAT)`);
     console.log(`  Storage Mode:          ${pgReady ? 'PostgreSQL (DATABASE_URL)' : `Local JSON (${DATA_FILE})`}`);
     console.log(`  Real-Time Sync:        /realtime (devices.online, data.changed, user.permissions.updated)`);
     console.log(`  Sổ Thu Chi & Lương:    /api/v1/cashbook & /api/v1/payroll`);

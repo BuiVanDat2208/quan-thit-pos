@@ -11,7 +11,7 @@ test('takeaway orders settle once and leave the pending list', { timeout: 45000 
   const dir = mkdtempSync(join(tmpdir(), 'pos-test-'));
   const port = 32000 + (process.pid % 10000);
   const child = spawn(process.execPath, [join(__dirname, 'demo-server.js')], {
-    env: { PORT: String(port), DATA_FILE: join(dir, 'data.json') },
+    env: { POS_BANK_BIN:'970422', POS_BANK_ACCOUNT:'0000000000', PORT: String(port), DATA_FILE: join(dir, 'data.json') },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   t.after(async () => {
@@ -171,13 +171,13 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
     };
   `);
   const child = spawn(process.execPath,['-r',join(dir,'clock.cjs'),join(__dirname,'demo-server.js')],{
-    env:{PORT:String(port),DATA_FILE:data,TEST_CLOCK:clock,ESMS_API_KEY:'fake',ESMS_SECRET_KEY:'test',ESMS_BRANDNAME:'mock'},stdio:['ignore','pipe','inherit']
+    env:{POS_BANK_BIN:'970422',POS_BANK_ACCOUNT:'0000000000',PORT:String(port),DATA_FILE:data,TEST_CLOCK:clock,ESMS_API_KEY:'fake',ESMS_SECRET_KEY:'test',ESMS_BRANDNAME:'mock'},stdio:['ignore','pipe','inherit']
   });
   t.after(async()=>{if(child.exitCode===null){const exit=once(child,'exit');child.kill();await exit}rmSync(dir,{recursive:true,force:true})});
   for await (const chunk of child.stdout.iterator({destroyOnReturn:false})) if(chunk.toString().includes('localhost:'))break;
-  async function call(path,body,status=200,token='',store='store-1'){
+  async function call(path,body,status=200,token='',store='store-1',verb){
     const response = await fetch('http://127.0.0.1:'+port+'/api/v1'+path,{
-      method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Store-Id':store,...(token ? {Authorization:'Bearer '+token} : {})},
+      method:verb || (body?'POST':'GET'),headers:{'Content-Type':'application/json','X-Store-Id':store,...(token ? {Authorization:'Bearer '+token} : {})},
       body:JSON.stringify(body)
     });
     assert.equal(response.status,status,path);
@@ -292,5 +292,47 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   assert.ok((await sync(devices[1].accessToken)).notifications.some(n=>n.id===receipt.id));
   assert.equal((await call(path)).paid,249304);
   t.diagnostic('Receipts, old-client refund rejection, read, clear, account isolation, reload and concurrent new payment passed');
+  const today = await call(url);
+  const deal = await call(url,{...today,password,percent:15},200,owner);
+  const reserved = await call('/orders',{items,orderType:'TAKEAWAY',expectedDailyPercent:15},201);
+  const remove = {...deal,password,percent:0,action:'delete'};
+  await call(url,remove,403,devices[1].accessToken);
+  const deleted=await call(url,remove,200,owner);
+  assert.equal(deleted.percent,0);
+  assert.equal(deleted.canDelete,false);
+  await call(url,remove,409,owner);
+  assert.equal((await call('/orders/'+reserved.id)).total,226950);
+  assert.equal((await call('/orders',{items,orderType:'TAKEAWAY',expectedDailyPercent:0},201)).total,267000);
+
+  const employee=activated.user.id;
+  const bankPath='/salary-account/'+employee;
+  const bank={bankBin:'970422',accountNo:'001234567890',accountName:'TEST USER',revision:'',confirmPassword:password};
+  await call(bankPath,undefined,403,devices[1].accessToken);
+  await call(bankPath,bank,403,devices[1].accessToken,'store-1','PUT');
+  await call(bankPath,{...bank,accountNo:'invalid'},400,owner,'store-1','PUT');
+  await call(bankPath,bank,200,owner,'store-1','PUT');
+  await call(bankPath,bank,409,owner,'store-1','PUT');
+  assert.ok(!JSON.stringify(await call('/users',undefined,200,owner)).includes(bank.accountNo));
+  const amount=2589000,month='2027-01';
+  const payroll=await call('/payroll',{month,userId:employee,baseRate:amount,salaryType:'CO_DINH'},201,owner);
+  const payPath='/payroll/'+payroll.id;
+  const request={userId:employee,amount,month};
+  await call(payPath+'/transfer',request,403,devices[1].accessToken);
+  await call(payPath+'/transfer',{...request,amount:1},409,owner);
+  const preview=await call(payPath+'/transfer',request,200,owner);
+  assert.equal(preview.accountNo,bank.accountNo);
+  assert.equal(preview.amount,amount);
+  assert.match(preview.qrDataUrl,/^data:image\/png;base64,/);
+  const confirm={...request,method:'VIETQR',revision:preview.revision,confirmed:true};
+  await call(payPath+'/pay',{...confirm,confirmed:false},409,owner);
+  await call(bankPath,{...bank,revision:preview.revision,accountNo:'000987654321'},200,owner,'store-1','PUT');
+  await call(payPath+'/pay',confirm,409,owner);
+  confirm.revision=(await call(payPath+'/transfer',request,200,owner)).revision;
+  const paidSalary=await call(payPath+'/pay',confirm,200,owner);
+  assert.equal(paidSalary.cashbookEntry.method,'VIETQR');
+  assert.equal(paidSalary.cashbookEntry.amount,amount);
+  await call(payPath+'/pay',confirm,409,owner);
+  assert.equal((await call('/cashbook',undefined,200,owner)).data.filter(e=>e.payrollId===payroll.id).length,1);
+  t.diagnostic('Offer deletion, locked bills, payroll account access, leading zeros, stale QR rejection, single expense passed');
   t.diagnostic('Daily offer: permissions, stale prices, rounding, midnight, reopened tickets and store isolation passed');
 });

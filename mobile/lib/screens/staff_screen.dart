@@ -407,6 +407,63 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
     }
   }
 
+  Future<void> _salaryBank(_StaffItem item) async {
+    final path='/salary-account/${Uri.encodeComponent(item.id)}';
+    final api=ref.read(apiClientProvider);
+    final Map<String,dynamic> data;
+    try {
+      data=asMap((await api.get(path)).data);
+    } catch(e) {
+      if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(apiErrorMessage(e))));
+      return;
+    }
+    if(!mounted) return;
+    final banks=asMap(data['banks']).entries.toList()..sort((a,b)=>a.value.toString().compareTo(b.value.toString()));
+    final account=asMap(data['account']);
+    String? bank=asStr(account['bankBin']);
+    final number=TextEditingController(text:asStr(account['accountNo']));
+    final holder=TextEditingController(text:asStr(account['accountName']));
+    final password=TextEditingController();
+    String? error;
+    bool saving=false;
+    final result=await showDialog<bool>(context:context,barrierDismissible:false,builder:(ctx)=>StatefulBuilder(
+      builder:(ctx,update)=>AlertDialog(
+        scrollable:true,title:const Text('Tài khoản nhận lương'),
+        content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          Container(padding:const EdgeInsets.all(14),decoration:BoxDecoration(color:const Color(0xff831c28),borderRadius:BorderRadius.circular(16)),
+            child:Text('${item.name}\n${item.phone}',style:const TextStyle(color:Colors.white,fontWeight:FontWeight.bold))),
+          const SizedBox(height:14),
+          DropdownButtonFormField<String>(isExpanded:true,value:bank,
+            decoration:const InputDecoration(labelText:'Ngân hàng',border:OutlineInputBorder()),
+            items:[for(final b in banks) DropdownMenuItem<String>(value:b.key,child:Text(b.value.toString(),overflow:TextOverflow.ellipsis))],
+            onChanged:saving?null:(v)=>update(()=>bank=v)),
+          const SizedBox(height:14),
+          TextField(enabled:!saving,controller:number,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'Số tài khoản',border:OutlineInputBorder())),
+          const SizedBox(height:14),
+          TextField(enabled:!saving,controller:holder,textCapitalization:TextCapitalization.characters,decoration:const InputDecoration(labelText:'Tên chủ tài khoản',border:OutlineInputBorder())),
+          const SizedBox(height:14),
+          TextField(enabled:!saving,controller:password,obscureText:true,decoration:const InputDecoration(labelText:'Mật khẩu chủ quán',border:OutlineInputBorder())),
+          if(error!=null) Text(error!,style:const TextStyle(color:Colors.red)),
+        ]),
+        actions:[
+          TextButton(onPressed:saving?null:()=>Navigator.pop(ctx),child:const Text('Hủy')),
+          FilledButton(onPressed:saving?null:() async {
+            update(()=>saving=true);
+            try {
+              await api.dio.put(path,data:{'bankBin':bank,'accountNo':number.text.replaceAll(RegExp(r'\s'),''),'accountName':holder.text.trim(),
+                'confirmPassword':password.text,'revision':account['revision']??''});
+              if(ctx.mounted) Navigator.pop(ctx,true);
+            } catch(e) {
+              if(ctx.mounted) update((){error=apiErrorMessage(e);saving=false;});
+            }
+          },child:const Text('Lưu tài khoản')),
+        ],
+      )));
+    if(result==true && mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Đã lưu tài khoản nhận lương.')));
+    await Future<void>.delayed(const Duration(milliseconds:400));
+    number.dispose();holder.dispose();password.dispose();
+  }
+
   Future<void> _changeStaffPassword(_StaffItem item) async {
     final passCtrl = TextEditingController();
     bool obscure = true;
@@ -813,7 +870,9 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                                 ),
                                 trailing: item.isOwner ? null : PopupMenuButton<String>(
                                   onSelected: (action) {
-                                    if (action == 'resend') {
+                                    if (action=='bank') {
+                                      _salaryBank(item);
+                                    } else if (action == 'resend') {
                                       _showCreateStaffDialog(item);
                                     } else if (action == 'password') {
                                       _changeStaffPassword(item);
@@ -824,6 +883,8 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                                     }
                                   },
                                   itemBuilder: (_) => [
+                                    if (user?.role=='OWNER' && !_offlineMode)
+                                      const PopupMenuItem(value:'bank',child:Text('Tài khoản lương')),
                                     if (item.pending && item.isActive && user?.role == 'OWNER')
                                       const PopupMenuItem(value:'resend', child:Text('Gửi lại SMS')),
                                     if (!item.pending && !item.isOwner)
