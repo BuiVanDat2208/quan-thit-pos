@@ -4,6 +4,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 /// Lưu token JWT (access + refresh) an toàn, có cache bộ nhớ.
 class TokenStore {
   static const _s = FlutterSecureStorage();
+  int generation = 0;
   String? access;
   String? refresh;
 
@@ -14,18 +15,18 @@ class TokenStore {
 
   Future<void> save(String a, String? r) async {
     access = a;
-    await _s.write(key: 'accessToken', value: a);
-    if (r != null) {
-      refresh = r;
-      await _s.write(key: 'refreshToken', value: r);
-    }
+    if (r != null) refresh = r;
+    await Future.wait([
+      _s.write(key: 'accessToken', value: a),
+      if (r != null) _s.write(key: 'refreshToken', value: r),
+    ]);
   }
 
   Future<void> clear() async {
+    generation++;
     access = null;
     refresh = null;
-    await _s.delete(key: 'accessToken');
-    await _s.delete(key: 'refreshToken');
+    await Future.wait([_s.delete(key: 'accessToken'), _s.delete(key: 'refreshToken')]);
   }
 }
 
@@ -40,6 +41,7 @@ class ApiClient {
     dio = Dio(_options());
     dio.interceptors.add(QueuedInterceptorsWrapper(
       onRequest: (o, h) {
+        o.extra['sessionGeneration'] ??= tokens.generation;
         final t = tokens.access;
         if (t != null && o.headers['Authorization'] == null) o.headers['Authorization'] = 'Bearer $t';
         final sid = storeIdGetter();
@@ -52,10 +54,13 @@ class ApiClient {
             req.path.contains('/auth/refresh') ||
             req.path.contains('/auth/register');
         if (e.response?.statusCode == 401 && !skip && req.extra['retried'] != true) {
+          final generation = req.extra['sessionGeneration'];
+          if (generation != tokens.generation || tokens.access == null) return h.next(e);
           final usedToken = (req.headers['Authorization'] as String?)?.replaceFirst('Bearer ', '');
           // Nếu token đã được làm mới bởi request khác trong hàng đợi thì chỉ cần retry.
           final ok = (usedToken != null && usedToken != tokens.access && tokens.access != null) ||
               await _refresh();
+          if (generation != tokens.generation) return h.next(e);
           if (ok) {
             req.headers['Authorization'] = 'Bearer ${tokens.access}';
             req.extra['retried'] = true;
@@ -88,13 +93,27 @@ class ApiClient {
         contentType: Headers.jsonContentType,
       );
 
+  Future<void> revokeSession(String token) async {
+    // Independent client: no retries with the next cashier's credentials.
+    final client = Dio(_options());
+    try {
+      await client.post('/auth/logout',
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      ).timeout(const Duration(seconds: 6));
+    } catch (_) {
+      // Local sign-out must also work offline.
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<bool> _refresh() async {
     final r = tokens.refresh;
     if (r == null) return false;
     try {
       final res = await Dio(_options()).post('/auth/refresh', data: {'refreshToken': r});
       final a = res.data['accessToken'] as String?;
-      if (a == null) return false;
+      if (a == null || tokens.refresh != r) return false;
       await tokens.save(a, res.data['refreshToken'] as String?);
       return true;
     } on DioException catch (e) {

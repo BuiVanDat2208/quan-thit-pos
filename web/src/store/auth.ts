@@ -39,7 +39,7 @@ export const useAuth = create<AuthState>()(
       },
       setStoreId: (storeId) => set({ storeId }),
       setStandaloneMode: (standaloneMode) => set({ standaloneMode }),
-      logoutLocal: () => set({ accessToken: null, refreshToken: null, user: null, standaloneMode: false }),
+      logoutLocal: () => set({ stores: [], storeId: null, accessToken: null, refreshToken: null, user: null, standaloneMode: false }),
     }),
     { name: 'quanthit-auth' },
   ),

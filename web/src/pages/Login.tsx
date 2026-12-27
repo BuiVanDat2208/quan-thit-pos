@@ -53,7 +53,7 @@ export default function Login() {
   }
 
   return <main className="grid min-h-screen place-items-center bg-[#faf6f2] px-4 py-8 text-slate-900">
-    <section className="w-full max-w-sm rounded-3xl border border-stone-100 bg-white p-5 shadow-lg sm:p-8">
+    <section className="pos-login-card w-full max-w-sm rounded-3xl border border-stone-100 bg-white p-5 shadow-lg sm:p-8">
       <img src={import.meta.env.BASE_URL+'logo.jpg'} alt="" className="mx-auto mb-3 h-16 w-16 rounded-2xl object-cover" />
       <p className="text-center text-xs font-bold tracking-widest text-brand-700">QUÁN THỊT POS</p>
       <h1 className="mb-5 mt-2 text-center text-2xl font-bold">{activate?'Đặt mật khẩu riêng':saved?'Chào mừng trở lại':'Đăng nhập'}</h1>

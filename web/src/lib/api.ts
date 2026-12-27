@@ -79,11 +79,12 @@ async function doRefresh(): Promise<string | null> {
       { refreshToken },
       { timeout: 45000 },
     );
+    if (useAuth.getState().refreshToken !== refreshToken) return null;
     const at = res.data.accessToken as string;
     setTokens(at, res.data.refreshToken || refreshToken);
     return at;
   } catch {
-    logoutLocal();
+    if (useAuth.getState().refreshToken === refreshToken) logoutLocal();
     return null;
   }
 }
@@ -133,10 +134,12 @@ api.interceptors.response.use(
       return handleLocalRequest(original);
     }
     if (error.response?.status === 401 && original && !original._retry && !original.url?.includes('/auth/')) {
+      const current = useAuth.getState().accessToken;
+      if (!current || original.headers.Authorization !== `Bearer ${current}`) return Promise.reject(error);
       original._retry = true;
       refreshPromise = refreshPromise || doRefresh().finally(() => (refreshPromise = null));
       const token = await refreshPromise;
-      if (token) {
+      if (token && token === useAuth.getState().accessToken) {
         original.headers.Authorization = `Bearer ${token}`;
         return api(original);
       }

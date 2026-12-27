@@ -31,6 +31,8 @@ class _QuanThitAppState extends ConsumerState<QuanThitApp> {
     );
 
     return MaterialApp(
+      // Drop all protected routes and dialogs when the session ends.
+      key: ValueKey(auth.isAuthenticated),
       title: 'Quan Thit',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
@@ -118,7 +120,13 @@ class _QuanThitAppState extends ConsumerState<QuanThitApp> {
             )
           : auth.isAuthenticated
               ? const HomeShell()
-              : const LoginScreen(),
+              : TweenAnimationBuilder<double>(
+                  tween: Tween(begin: 0.65, end: 1.0),
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOut,
+                  builder: (_, opacity, child) => Opacity(opacity: opacity, child: child),
+                  child: const LoginScreen(),
+                ),
     );
   }
 }

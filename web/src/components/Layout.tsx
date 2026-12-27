@@ -1,7 +1,7 @@
 import { ComponentType, FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, errMsg, getApiRoot, listOf } from '../lib/api';
+import { api, errMsg, getApiBase, getApiRoot, listOf } from '../lib/api';
 import { Role, Store, useAuth, User, useSettings } from '../store/auth';
 import { AppNotification, NotificationType, useMoneySync, useNotifications } from '../store/notifications';
 import {
@@ -308,7 +308,7 @@ export default function Layout() {
     queryKey: ['stores-all'],
     queryFn: async () => {
       const s = listOf<Store>((await api.get('/stores', { params: { limit: 100 } })).data);
-      setStores(s);
+      if (useAuth.getState().accessToken === accessToken) setStores(s);
       return s;
     },
   });
@@ -317,7 +317,7 @@ export default function Layout() {
     queryKey: ['me'],
     queryFn: async () => {
       const me = (await api.get('/auth/me')).data;
-      useAuth.getState().setUser(me.user || me);
+      if (useAuth.getState().accessToken === accessToken) useAuth.getState().setUser(me.user || me);
       return me;
     },
   });
@@ -806,6 +806,7 @@ export default function Layout() {
         stores?: Store[];
       };
 
+      if (useAuth.getState().accessToken !== accessToken) return;
       if (data.accessToken && data.user) {
         setSession(data.accessToken, data.refreshToken || refreshToken || '', data.user);
         if (data.stores?.length) setStores(data.stores);
@@ -849,6 +850,7 @@ export default function Layout() {
         },
       });
       const data = res.data as { accessToken: string; refreshToken: string; user: User; stores?: Store[] };
+      if (useAuth.getState().accessToken !== accessToken) return;
       setSession(data.accessToken, data.refreshToken, data.user);
       if (data.stores?.length) setStores(data.stores);
       setStaffSwitchOpen(false);
@@ -864,12 +866,19 @@ export default function Layout() {
     }
   };
 
-  const logout = async () => {
-    try { await api.post('/auth/logout', { refreshToken }); } catch { /* ignore */ }
+  const logout = () => {
+    const session = useAuth.getState();
+    if (session.accessToken && !session.standaloneMode) {
+      // Use the captured session even if another cashier signs in immediately.
+      void fetch(`${getApiBase()}/auth/logout`, {
+        method: 'POST', keepalive: true,
+        headers: { Authorization: `Bearer ${session.accessToken}` },
+      }).catch(() => undefined);
+    }
     disconnectSocket();
     logoutLocal();
     qc.clear();
-    nav('/login');
+    nav('/login', { replace: true });
   };
 
   const items = NAV.filter((n) => !n.roles || (user && n.roles.includes(user.role)));
@@ -887,12 +896,7 @@ export default function Layout() {
   const switchBtnLabel =
     user?.role === 'OWNER' ? 'Sang Nhân viên' : 'Sang Chủ sở hữu';
 
-  const switchToOnlineLogin = () => {
-    disconnectSocket();
-    logoutLocal();
-    qc.clear();
-    nav('/login');
-  };
+  const switchToOnlineLogin = logout;
 
   const liveDeviceCount = Math.max(onlineDeviceCount, onlineDevices.length, socketConnected ? 1 : 0);
   const displayedDevices: OnlineDeviceInfo[] =

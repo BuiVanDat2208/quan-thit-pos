@@ -1,3 +1,6 @@
+import 'dart:async';
+import '../lib/core/api_client.dart';
+import '../lib/providers/app_providers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +9,30 @@ import '../lib/core/settings.dart';
 import '../lib/screens/login_screen.dart';
 
 void main() {
+  test('Slow logout cannot block or clear the next session', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final tokens = _Tokens()..access = 'old'..refresh = 'old-refresh';
+    final api = _SlowApi(tokens);
+    final container = ProviderContainer(overrides: [
+      sharedPrefsProvider.overrideWithValue(prefs),
+      tokenStoreProvider.overrideWithValue(tokens),
+      apiClientProvider.overrideWithValue(api),
+    ]);
+    addTearDown(container.dispose);
+    final done = container.read(authProvider.notifier).logout();
+    expect(container.read(authProvider).initialized, isTrue);
+    expect(container.read(authProvider).isAuthenticated, isFalse);
+    expect(tokens.access, isNull);
+    expect(tokens.refresh, isNull);
+    expect(api.revoked, 'old');
+    await done.timeout(const Duration(seconds: 2));
+    tokens.access = 'new';
+    api.pending.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(tokens.access, 'new');
+  });
+
   for (final size in const [Size(320,568),Size(375,667),Size(390,844),
       Size(393,852),Size(430,932),Size(440,956),Size(844,390)]) {
     for (final scale in [1.0,1.5]) {
@@ -39,5 +66,26 @@ void main() {
         expect(tester.takeException(),isNull);
       });
     }
+  }
+}
+
+class _Tokens extends TokenStore {
+  @override
+  Future<void> clear() async {
+    generation++;
+    access = refresh = null;
+  }
+}
+
+class _SlowApi extends ApiClient {
+  _SlowApi(TokenStore tokens) : super(baseUrl: 'https://example.invalid',
+    tokens: tokens, storeIdGetter: () => null, onAuthFailed: () {});
+  final pending = Completer<void>();
+  String? revoked;
+
+  @override
+  Future<void> revokeSession(String token) {
+    revoked = token;
+    return pending.future;
   }
 }

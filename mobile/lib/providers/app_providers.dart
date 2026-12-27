@@ -349,8 +349,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> _loadProfileAndStores() async {
+    final tokens = _ref.read(tokenStoreProvider);
+    final session = tokens.generation;
     final api = _ref.read(apiClientProvider);
     final meRes = await api.get('/auth/me');
+    if (tokens.generation != session) return;
     final meMap = asMap(meRes.data);
     final userMap = meMap['user'] is Map ? asMap(meMap['user']) : meMap;
     final user = User.fromJson(userMap);
@@ -363,6 +366,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
           .toList();
     } catch (_) {}
 
+    if (tokens.generation != session) return;
     String? storeId = _ref.read(selectedStoreIdProvider);
     if (stores.isNotEmpty &&
         (storeId == null || !stores.any((s) => s.id == storeId))) {
@@ -370,6 +374,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       await _ref.read(selectedStoreIdProvider.notifier).select(storeId);
     }
 
+    if (tokens.generation != session) return;
     state = state.copyWith(user: user, stores: stores, clearError: true);
     _connectRealtime(storeId);
   }
@@ -384,6 +389,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     try {
       final api = _ref.read(apiClientProvider);
       final meRes = await api.get('/auth/me');
+      if (_ref.read(tokenStoreProvider).access != access) return;
       final meMap = asMap(meRes.data);
       final userMap = meMap['user'] is Map ? asMap(meMap['user']) : meMap;
       final user = User.fromJson(userMap);
@@ -428,29 +434,25 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  Future<void> logout() async {
-    final cur = _ref.read(settingsProvider);
-    if (!cur.standaloneMode) {
-      try {
-        final refresh = _ref.read(tokenStoreProvider).refresh;
-        await _ref.read(apiClientProvider).post('/auth/logout', {
-          if (refresh != null) 'refreshToken': refresh,
-        });
-      } catch (_) {}
+  Future<void> logout() {
+    final token = _ref.read(tokenStoreProvider).access;
+    if (token != null && !_ref.read(settingsProvider).standaloneMode) {
+      unawaited(_ref.read(apiClientProvider).revokeSession(token));
     }
-    await forceLogout();
+    return forceLogout();
   }
 
   Future<void> forceLogout() async {
     _ref.read(socketServiceProvider).disconnect();
-    await _ref.read(tokenStoreProvider).clear();
+    final clearing = _ref.read(tokenStoreProvider).clear();
+    state = const AuthState(initialized: true);
     final cur = _ref.read(settingsProvider);
     if (cur.standaloneMode) {
       await _ref.read(settingsProvider.notifier).update(
             cur.copyWith(standaloneMode: false, clearStandaloneUserId: true),
           );
     }
-    state = const AuthState(initialized: true);
+    await clearing;
   }
 }
 

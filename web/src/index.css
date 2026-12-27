@@ -127,3 +127,11 @@
 @media (prefers-reduced-motion: reduce) {
   .pos-workspace *, .pos-sheet { animation: none !important; transition: none !important; }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .pos-login-card { animation: login-enter 180ms ease-out; }
+  @keyframes login-enter {
+    from { opacity: .65; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
