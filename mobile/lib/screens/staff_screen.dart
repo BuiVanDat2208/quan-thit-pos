@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/settings.dart';
@@ -159,19 +161,17 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
     final online = !ref.read(settingsProvider).standaloneMode;
     final owner = ref.read(authProvider).user?.role == 'OWNER';
     bool configured = false;
-    bool unavailable = false;
+
     if (online && owner) {
       try {
         final result = await ref.read(apiClientProvider).get('/staff-invitations/status');
         configured = asMap(result.data)['configured'] == true;
-      } catch (_) { unavailable = true; }
+      } catch (_) { configured = false; }
     }
     if (!mounted) return;
-    if (resend != null && !configured) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Chưa kết nối được eSMS.')));
-      return;
-    }
-    bool sms = configured;
+    final device = !configured;
+    bool sms = owner && online;
+    Map<String,dynamic>? draft;
     final formKey = GlobalKey<FormState>();
     final nameCtrl = TextEditingController();
     final phoneCtrl = TextEditingController();
@@ -188,7 +188,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
-          title: const Row(
+          title: resend!=null ? const Text('Gửi SMS đăng nhập') : const Row(
             children: [
               Icon(Icons.person_add_alt_1_rounded),
               SizedBox(width: 8),
@@ -241,18 +241,19 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                     },
                   ),
                   const SizedBox(height: 12),
-                  if (configured) ...[
+                  if (owner && online) ...[
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Gửi mật khẩu tạm qua SMS'),
-                      subtitle: sms ? const Text('Mã có hiệu lực 10 phút. Gửi lại sau 60 giây với cùng tên, số và vai trò.') : null,
+                      subtitle: sms ? Text(device ? 'Bấm Gửi trong Tin nhắn. Mã có hiệu lực 10 phút.' : 'Gửi tự động qua eSMS. Mã có hiệu lực 10 phút.') : null,
                       value: sms, onChanged: saving || resend != null ? null : (v) => setDlg(() {
                         sms = v;
                         passCtrl.clear();
                         obscure = true;
                       }),
                     ),
-                  ] else if (owner) Text(unavailable ? 'Không kiểm tra được eSMS. Chỉ cấp thủ công.' : 'Chưa bật eSMS. Cấp thủ công, không gửi SMS.'),
+                  ],
+                  if (resend!=null && !resend.pending) const Text('Mật khẩu hiện tại vẫn dùng được đến khi nhân viên đặt mật khẩu mới.'),
                   const SizedBox(height: 10),
                   TextFormField(
                     enabled: !saving,
@@ -338,10 +339,15 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                             'fullName': cleanName,
                             'phone': cleanPhone,
                             if (sms) 'confirmPassword': pwd else 'password': pwd,
+                            if (sms) 'delivery':device?'device':'esms',
+                            if (resend!=null) 'employeeId':resend.id,
                             'role': role,
                             if (storeId != null) 'storeIds': [storeId],
                           });
-                          if (sms && asMap(result.data)['smsAccepted'] != true) {
+                          if (sms && device) {
+                            draft=asMap(asMap(result.data)['draft']);
+                            if(draft?['body']==null || draft?['phone']==null) throw Exception('Chưa tạo được SMS.');
+                          } else if (sms && asMap(result.data)['smsAccepted'] != true) {
                             throw Exception('Chưa xác nhận được SMS');
                           }
                         } else {
@@ -353,6 +359,10 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                               );
                         }
 
+                        if (sms) {
+                          if (ctx.mounted) Navigator.of(ctx).pop(true);
+                          return;
+                        }
                         final roleTxt =
                             role == 'MANAGER' ? 'Quản lý' : 'Thu ngân';
                         await ref.read(notificationProvider.notifier).notify(
@@ -383,7 +393,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                         color: Colors.white,
                       ),
                     )
-                  : Text(sms ? 'Gửi SMS kích hoạt' : 'Tạo nhân viên'),
+                  : Text(sms ? (device ? 'Soạn SMS' : 'Gửi qua eSMS') : 'Tạo nhân viên'),
             ),
           ],
         ),
@@ -395,6 +405,12 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
     passCtrl.dispose();
 
     if (created == true) {
+      if (draft!=null && mounted) {
+        await _showSmsDraft(draft!);
+        if (mounted) await _loadStaff();
+        return;
+      }
+      if (!mounted) return;
       await _loadStaff();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -405,6 +421,48 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
         );
       }
     }
+  }
+
+  Future<void> _showSmsDraft(Map<String,dynamic> draft) async {
+    final phone=draft['phone'].toString();
+    final body=draft['body'].toString();
+    if (!RegExp(r'^0[35789]\d{8}$').hasMatch(phone)) return;
+    final separator=Theme.of(context).platform==TargetPlatform.iOS?'&':'?';
+    final uri=Uri.parse('sms:$phone${separator}body=${Uri.encodeComponent(body)}');
+    bool fallback=false;
+    Timer? expire;
+    try {
+      await showDialog<void>(context:context,builder:(ctx){
+        expire ??= Timer(const Duration(minutes:10),(){
+          if(ctx.mounted && ModalRoute.of(ctx)?.isCurrent==true) Navigator.of(ctx).pop();
+        });
+        return StatefulBuilder(builder:(ctx,update)=>AlertDialog(
+          scrollable:true,title:const Text('Soạn SMS đăng nhập'),
+          content:Column(crossAxisAlignment:CrossAxisAlignment.stretch,mainAxisSize:MainAxisSize.min,children:[
+            Container(padding:const EdgeInsets.all(14),decoration:BoxDecoration(color:const Color(0xff831c28),borderRadius:BorderRadius.circular(16)),
+              child:Text('Gửi đến $phone',style:const TextStyle(color:Colors.white,fontWeight:FontWeight.bold))),
+            const SizedBox(height:12),
+            const Text('Kiểm tra số người nhận rồi bấm Gửi trong Tin nhắn. Mã dùng trong 10 phút kể từ lúc tạo.'),
+            const SizedBox(height:12),
+            FilledButton(onPressed:() async {
+              try {
+                if(await launchUrl(uri,mode:LaunchMode.externalApplication)) return;
+              } catch (_) {}
+              if(ctx.mounted) update(()=>fallback=true);
+            },child:const Text('Mở Tin nhắn')),
+            TextButton(onPressed:()=>update(()=>fallback=!fallback),child:const Text('Không mở được hoặc thiếu nội dung?')),
+            if(fallback)...[
+              SelectableText(body),
+              OutlinedButton(onPressed:() async {
+                await Clipboard.setData(ClipboardData(text:body));
+                if(ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content:Text('Đã sao chép. Dán vào Tin nhắn.')));
+              },child:const Text('Sao chép nội dung')),
+            ],
+          ]),
+          actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Đóng'))],
+        ));
+      });
+    } finally {expire?.cancel();}
   }
 
   Future<void> _salaryBank(_StaffItem item) async {
@@ -885,8 +943,8 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                                   itemBuilder: (_) => [
                                     if (user?.role=='OWNER' && !_offlineMode)
                                       const PopupMenuItem(value:'bank',child:Text('Tài khoản lương')),
-                                    if (item.pending && item.isActive && user?.role == 'OWNER')
-                                      const PopupMenuItem(value:'resend', child:Text('Gửi lại SMS')),
+                                    if (!_offlineMode && item.phone.isNotEmpty && item.isActive && user?.role == 'OWNER')
+                                      PopupMenuItem(value:'resend', child:Text(item.pending?'Gửi lại SMS':'Gửi SMS đăng nhập')),
                                     if (!item.pending && !item.isOwner)
                                     const PopupMenuItem(
                                       value: 'password',

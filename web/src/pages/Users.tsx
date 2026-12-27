@@ -1,4 +1,4 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, listOf } from '../lib/api';
 import { pushPhoneAlert } from '../lib/notify';
@@ -37,7 +37,7 @@ function getIsActive(u: StaffRow): boolean {
 
 export default function Users() {
   const qc = useQueryClient();
-  const { stores, user: currentUser } = useAuth();
+  const { stores, user: currentUser, standaloneMode } = useAuth();
   const storeMap = useMemo(() => new Map(stores.map((s) => [s.id, s.name])), [stores]);
 
   const [q, setQ] = useState('');
@@ -107,6 +107,14 @@ export default function Users() {
     return { total: all.length, activeCount, lockedCount };
   }, [data]);
 
+  const [draft,setDraft] = useState<{phone:string;body:string;until:number}|null>(null);
+  const [recipient,setRecipient] = useState('');
+  const [device,setDevice] = useState(true);
+  useEffect(()=>{
+    if (!draft) return;
+    const timer=window.setTimeout(()=>setDraft(null),Math.max(0,Math.min(600000,draft.until-Date.now())));
+    return ()=>window.clearTimeout(timer);
+  },[draft]);
   const [sms, setSms] = useState(false);
   const [ownerPass, setOwnerPass] = useState('');
   const status = useQuery({
@@ -116,7 +124,9 @@ export default function Users() {
   });
   const invite = !editing && sms;
   const openCreateModal = () => {
-    setSms(status.data===true);
+    setRecipient('');
+    setDevice(!status.data);
+    setSms(currentUser?.role==='OWNER' && !standaloneMode);
     setOwnerPass('');
     setEditing(null);
     setShowPw(false);
@@ -132,6 +142,7 @@ export default function Users() {
   };
 
   const openEditModal = (u: StaffRow) => {
+    setRecipient('');
     setEditing(u);
     setShowPw(false);
     setForm({
@@ -171,9 +182,12 @@ export default function Users() {
       }
 
       if (invite) {
-        const result = await api.post('/staff-invitations',{...payload,confirmPassword:ownerPass});
-        if (!result.data.smsAccepted) throw new Error('Chưa xác nhận được SMS');
-        return result.data as StaffRow;
+        const result = await api.post('/staff-invitations',{...payload,confirmPassword:ownerPass,
+          delivery:device?'device':'esms',employeeId:recipient||undefined});
+        const {draft:message,...saved}=result.data;
+        if (device && message?.phone && message?.body) setDraft(message);
+        else if (!saved.smsAccepted) throw new Error('Chưa tạo được SMS');
+        return saved as StaffRow;
       }
       if (form.password.trim().length < 4) {
         throw new Error('Vui lòng nhập mật khẩu đăng nhập (tối thiểu 4 ký tự)');
@@ -188,7 +202,7 @@ export default function Users() {
 
       setOwnerPass('');
       if (invite) {
-        toast.success('eSMS đã tiếp nhận. Mật khẩu tạm có hiệu lực 10 phút.');
+        if (!device) toast.success('eSMS đã tiếp nhận. Mật khẩu tạm có hiệu lực 10 phút.');
       } else if (editing) {
         toast.success(`Đã cập nhật thông tin nhân viên ${displayName}`);
       } else {
@@ -403,11 +417,11 @@ export default function Users() {
                   <td className="whitespace-nowrap text-right">
                     <div className="inline-flex flex-wrap justify-end gap-1.5">
                       {currentUser?.role==='OWNER' && !isOwner && <button type="button" className="rounded-lg border bg-rose-50 px-3 py-2 text-xs font-semibold text-brand-800" disabled={bankBusy} onClick={()=>editBank(u)}>Tài khoản lương</button>}
-                      {u.pendingActivation && active && status.data && currentUser?.role==='OWNER' && <button type="button"
+                      {active && !isOwner && u.phone && !standaloneMode && currentUser?.role==='OWNER' && <button type="button"
                         className="rounded-lg bg-amber-50 px-3 py-2 font-semibold text-amber-900" onClick={()=>{
-                          openCreateModal();
+                          openCreateModal(); setRecipient(u.id);
                           setForm({name,phone:u.phone || '',role:u.role,storeIds:u.storeIds||[],email:'',password:''});
-                        }}>Gửi lại SMS</button>}
+                        }}>{u.pendingActivation?'Gửi lại SMS':'Gửi SMS đăng nhập'}</button>}
                       {!isOwner && !u.pendingActivation && <button
                         type="button"
                         className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
@@ -478,11 +492,23 @@ export default function Users() {
           <button className="btn-primary min-h-12 w-full" disabled={bankBusy}>Lưu tài khoản nhận lương</button>
         </form>
       </Modal>}
+      {draft && <Modal open={true} onClose={()=>setDraft(null)} title="Soạn SMS đăng nhập" width="max-w-md">
+        <div className="space-y-4 text-sm">
+          <p className="rounded-2xl bg-[#831c28] p-4 text-white">Gửi đến <strong className="text-lg">{draft.phone}</strong></p>
+          <p>Kiểm tra số người nhận rồi bấm Gửi trong ứng dụng Tin nhắn. Mã có hiệu lực 10 phút kể từ lúc tạo.</p>
+          <a className="btn-primary flex min-h-12 w-full items-center justify-center" href={'sms:'+draft.phone+(/iPhone|iPad|iPod/.test(navigator.userAgent)?'&':'?')+'body='+encodeURIComponent(draft.body)}>Mở Tin nhắn</a>
+          <details><summary className="cursor-pointer font-semibold">Không mở được hoặc thiếu nội dung?</summary>
+            <p className="my-3 select-text break-words rounded-xl bg-stone-100 p-3">{draft.body}</p>
+            <button type="button" className="btn-outline w-full" onClick={async()=>{try{await navigator.clipboard.writeText(draft.body);toast.success('Đã sao chép. Dán vào Tin nhắn.');}catch{toast.error('Hãy chọn nội dung và sao chép.');}}}>Sao chép nội dung</button>
+          </details>
+          <button type="button" className="btn-outline w-full" onClick={()=>setDraft(null)}>Đóng</button>
+        </div>
+      </Modal>}
       {/* Create / Edit Staff Modal */}
       <Modal
         open={formOpen}
         onClose={() => setFormOpen(false)}
-        title={editing ? `✏️ Sửa nhân viên — ${getDisplayName(editing)}` : '➕ Tạo tài khoản Nhân viên mới'}
+        title={recipient?'Gửi SMS đăng nhập':editing ? `✏️ Sửa nhân viên — ${getDisplayName(editing)}` : '➕ Tạo tài khoản Nhân viên mới'}
         width="max-w-lg"
         footer={
           <>
@@ -495,7 +521,7 @@ export default function Users() {
               disabled={saveMut.isPending}
               onClick={() => saveMut.mutate()}
             >
-              {saveMut.isPending ? 'Đang lưu...' : editing ? 'Lưu thay đổi' : invite ? 'Gửi SMS kích hoạt' : 'Tạo nhân viên'}
+              {saveMut.isPending ? 'Đang lưu...' : editing ? 'Lưu thay đổi' : invite ? device?'Soạn SMS':'Gửi qua eSMS' : 'Tạo nhân viên'}
             </button>
           </>
         }
@@ -509,6 +535,7 @@ export default function Users() {
               className="input"
               required
               placeholder="VD: Nguyễn Minh Anh"
+              disabled={!!recipient}
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               autoFocus
@@ -525,6 +552,7 @@ export default function Users() {
                 required
                 inputMode="tel"
                 placeholder="VD: 0905123456"
+                disabled={!!recipient}
                 value={form.phone}
                 onChange={(e) => setForm({ ...form, phone: e.target.value })}
               />
@@ -536,7 +564,7 @@ export default function Users() {
               </label>
               <select
                 className="input"
-                disabled={editing?.role === 'OWNER'}
+                disabled={!!recipient || editing?.role === 'OWNER'}
                 value={form.role}
                 onChange={(e) => setForm({ ...form, role: e.target.value as 'CASHIER' | 'MANAGER' | 'OWNER' })}
               >
@@ -549,14 +577,16 @@ export default function Users() {
 
           {!editing && (
             <div>
-              {currentUser?.role==='OWNER' && <div className="mb-3 rounded-xl bg-stone-50 p-3 text-sm">
-                {status.data || sms ? <>
-                  <label className="flex items-center gap-2 font-semibold">
-                    <input type="checkbox" disabled={saveMut.isPending} checked={sms} onChange={e=>{setSms(e.target.checked);setOwnerPass('');setShowPw(false);}}/>
-                    Gửi mật khẩu tạm qua SMS
-                  </label>
-                  {invite && <p className="mt-1">Mã dùng trong 10 phút. Để gửi lại, nhập đúng tên, số và vai trò sau ít nhất 60 giây.</p>}
-                </> : status.isError ? 'Không kiểm tra được eSMS. Chỉ cấp thủ công.' : status.isLoading ? 'Đang kiểm tra eSMS…' : 'Chưa cấu hình eSMS. Tài khoản này được cấp thủ công, không gửi SMS.'}
+              {currentUser?.role==='OWNER' && !standaloneMode && <div className="mb-3 rounded-xl bg-stone-50 p-3 text-sm">
+                <label className="flex items-center gap-2 font-semibold">
+                  <input type="checkbox" disabled={!!recipient||saveMut.isPending} checked={sms} onChange={e=>{setSms(e.target.checked);setOwnerPass('');setShowPw(false);}}/>
+                  Gửi mật khẩu tạm qua SMS
+                </label>
+                {invite && <>
+                  {status.data && <label className="my-2 flex gap-2"><input type="checkbox" checked={device} disabled={saveMut.isPending} onChange={e=>setDevice(e.target.checked)}/>Dùng Tin nhắn trên điện thoại</label>}
+                  <p className="mt-1">{device?'Bạn cần bấm Gửi trong Tin nhắn.':'Gửi tự động qua eSMS.'} Mã dùng trong 10 phút. Có thể cấp lại sau 60 giây.</p>
+                  {recipient && <p className="mt-1">Mật khẩu hiện tại vẫn dùng được đến khi nhân viên đặt mật khẩu mới.</p>}
+                </>}
               </div>}
               <label className="label">{invite?'Mật khẩu chủ quán để xác nhận':'Mật khẩu đăng nhập nhân viên'}</label>
               <div className="relative">
@@ -582,7 +612,7 @@ export default function Users() {
             </div>
           )}
 
-          <div>
+          <div hidden={!!recipient}>
             <label className="label">Chi nhánh được phép truy cập</label>
             <div className="grid gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 sm:grid-cols-2">
               {stores.map((s) => {

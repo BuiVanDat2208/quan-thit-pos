@@ -631,7 +631,7 @@ function normalizePhone(value) {
 
 function sanitizeUser(user) {
   if (!user) return null;
-  const { password: _password, credential, invitation, sessions, salaryBank, ...safe } = user;
+  const { password: _password, credential, invitation, resetInvite, sessions, salaryBank, ...safe } = user;
   return {...safe, pendingActivation: !!invitation};
 }
 
@@ -1183,6 +1183,7 @@ function setStaffPassword(user, value) {
   user.credential = digestPassword(value);
   user.sessions = [];
   delete user.invitation;
+  delete user.resetInvite;
 }
 function issueTokens(user) {
   const pair = {accessToken:crypto.randomUUID(),refreshToken:crypto.randomUUID()};
@@ -1197,42 +1198,50 @@ api.post('/staff-invitations', async (req,res)=>{
   const name = String(req.body?.name || req.body?.fullName || '').trim();
   if (actor?.role !== 'OWNER' || !actor.password || confirmPassword !== actor.password)
     return res.status(403).json({message:'Hãy xác nhận mật khẩu chủ quán.'});
-  if (!smsReady) return res.status(503).json({message:'Chưa cấu hình eSMS. Chưa tạo tài khoản.'});
+  const device = req.body.delivery==='device';
+  res.set('Cache-Control','private, no-store');
+  if (!device && !smsReady) return res.status(503).json({message:'Chưa cấu hình eSMS. Chưa tạo tài khoản.'});
   const ids = storeIds?.length ? storeIds : [getStoreId(req)];
   if (!name || !/^0[35789]\d{8}$/.test(phone) || !['CASHIER','MANAGER'].includes(role) ||
       !Array.isArray(ids) || !ids.every(id=>db.stores.some(s=>s.id===id)))
     return res.status(400).json({message:'Kiểm tra tên, số di động Việt Nam, vai trò và cửa hàng.'});
   const email = phone+'@staff.quanthit.vn';
   const existing = db.users.find(u=>normalizePhone(u.phone)===phone || u.email===email);
-  if (existing && (!existing.invitation || existing.active===false || existing.phone!==phone ||
-    existing.role!==role || existing.name!==name))
+  const reset = !!(existing && !existing.invitation && req.body.employeeId===existing.id);
+  if ((req.body.employeeId && existing?.id!==req.body.employeeId) ||
+      (existing && ((!existing.invitation && !reset) || existing.active===false || normalizePhone(existing.phone)!==phone ||
+       existing.role!==role || (existing.name || existing.fullName)!==name)))
     return res.status(409).json({message:'Số đã đăng ký. Chỉ gửi lại cho đúng tên và vai trò đang chờ.'});
   const now = Date.now();
   while (smsAttempts.length && smsAttempts[0].at <= now-3600000) smsAttempts.shift();
   if (sending.has(phone) || smsAttempts.length>=30 || smsAttempts.some(a=>a.phone===phone && now-a.at<60000) ||
-      (existing && now-existing.invitation.sentAt<60000))
+      now-(existing?.invitation?.sentAt || existing?.resetInvite?.sentAt || 0)<60000)
     return res.status(429).json({message:'Đã giới hạn gửi SMS. Vui lòng đợi trước khi gửi lại.'});
   sending.add(phone);
   smsAttempts.push({phone,at:now});
   try {
     const code = String(crypto.randomInt(10000000,100000000));
-    const Content = smsTemplate.replaceAll('{phone}',phone).replaceAll('{code}',code);
-    const response = await fetch('https://rest.esms.vn/MainService.svc/json/SendMultipleMessage_V4_post_json/',{
-      method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({ApiKey:process.env.ESMS_API_KEY,SecretKey:process.env.ESMS_SECRET_KEY,
-        Brandname:process.env.ESMS_BRANDNAME,Phone:phone,Content,SmsType:'2',IsUnicode:/[^\x00-\x7f]/.test(Content)?'1':'0',
-        RequestId:crypto.randomUUID(),Sandbox:'0'})
-    });
-    const result = await response.json();
-    if (!response.ok || String(result.CodeResult)!=='100' || !result.SMSID)
-      return res.status(502).json({message:'eSMS chưa xác nhận tiếp nhận. Chưa cấp mật khẩu mới.'});
-    if (existing && (!db.users.includes(existing) || !existing.invitation))
+    const body = 'Quan Thit POS. SDT: '+phone+'. Mat khau tam: '+code+' (10 phut). Mo app hoac https://quan-thit-pos.onrender.com/login de dat mat khau rieng. Khong chia se ma.';
+    if (!device) {
+      const Content = smsTemplate.replaceAll('{phone}',phone).replaceAll('{code}',code);
+      const response = await fetch('https://rest.esms.vn/MainService.svc/json/SendMultipleMessage_V4_post_json/',{
+        method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ApiKey:process.env.ESMS_API_KEY,SecretKey:process.env.ESMS_SECRET_KEY,
+          Brandname:process.env.ESMS_BRANDNAME,Phone:phone,Content,SmsType:'2',IsUnicode:/[^\x00-\x7f]/.test(Content)?'1':'0',
+          RequestId:crypto.randomUUID(),Sandbox:'0'})
+      });
+      const result = await response.json();
+      if (!response.ok || String(result.CodeResult)!=='100' || !result.SMSID)
+        return res.status(502).json({message:'eSMS chưa xác nhận tiếp nhận. Chưa cấp mật khẩu mới.'});
+    }
+    if (existing && (!db.users.includes(existing) || (!reset && !existing.invitation)))
       return res.status(409).json({message:'Tài khoản đã thay đổi. Mã vừa gửi không có hiệu lực.'});
     const item = existing || {id:uid(),name,fullName:name,phone,email,password:'',role,storeIds:ids,active:true,createdAt:nowIso()};
-    item.invitation = {...digestPassword(code),sentAt:now,until:now+600000,attempts:0};
+    item[reset?'resetInvite':'invitation'] = {...digestPassword(code),sentAt:now,until:now+600000,attempts:0};
     if (!existing) db.users.unshift(item);
     emitDataChanged(getStoreId(req),'users',existing?'updated':'created',actor,{id:item.id});
-    return res.status(201).json({...sanitizeUser(item),smsAccepted:true});
+    return res.status(201).json({...sanitizeUser(item), smsAccepted:!device,
+      ...(device ? {draft:{phone,body,until:now+600000}} : {})});
   } catch {
     return res.status(502).json({message:'Chưa xác nhận được SMS. Kiểm tra danh sách trước khi gửi lại.'});
   } finally { sending.delete(phone); }
@@ -1260,8 +1269,10 @@ api.post('/auth/login', async (req, res) => {
     return emailMatch || phoneMatch;
   });
 
-  if (user?.invitation) {
-    const pending = user.invitation;
+  const validPassword = user && !user.invitation &&
+    (user.credential ? matches(password,user.credential) : user.password===password);
+  if (user?.invitation || (!validPassword && user?.resetInvite && /^\d{8}$/.test(password))) {
+    const pending = user.invitation || user.resetInvite;
     if (pending.until <= Date.now() || pending.attempts >= 5 || !matches(password,pending)) {
       pending.attempts = Math.min(5,pending.attempts+1);
       if (pgPool) await posStorage.save();
@@ -1274,7 +1285,7 @@ api.post('/auth/login', async (req, res) => {
       return res.status(400).json({message:'Đặt mật khẩu khác mã SMS, từ 8 đến 128 ký tự.'});
     setStaffPassword(user,next);
     emitDataChanged(getStoreId(req),'users','activated',user,{id:user.id});
-  } else if (!user || !(user.credential ? matches(password,user.credential) : user.password===password)) {
+  } else if (!validPassword) {
     return res.status(401).json({
       statusCode: 401,
       message: 'Sai số điện thoại/email hoặc mật khẩu',
@@ -1319,6 +1330,7 @@ api.post('/auth/change-password', (req, res) => {
 
   if (user.credential) setStaffPassword(user,newPassword);
   else user.password = newPassword;
+  delete user.resetInvite;
   emitDataChanged(getStoreId(req), 'users', 'password_changed', user, { id: user.id });
   res.json({ ok: true, message: 'Đã đổi mật khẩu thành công' });
 });
@@ -1582,6 +1594,8 @@ function handleUpdateUser(req, res) {
     }
   }
 
+  if (updates.credential || updates.phone!==undefined || updates.role!==undefined || updates.active===false)
+    delete target.resetInvite;
   db.users[idx] = { ...db.users[idx], ...updates };
   const updated = db.users[idx];
   const actorUser = getActorUser(req);
