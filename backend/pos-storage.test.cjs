@@ -68,7 +68,7 @@ test('real POS serializer and hydration preserve custom menu, removed items, ord
  const src=fs.readFileSync(require.resolve('./demo-server.js'),'utf8');
  const start=src.indexOf('const nowIso ='), end=src.indexOf('function loadDbFromDisk()');
  assert(start>=0 && end>start);
- const boot=()=>require('node:vm').runInNewContext(src.slice(start,end)+';({db,serializeDbState,hydrateDbState})',{crypto:require('node:crypto')});
+ const boot=()=>require('node:vm').runInNewContext(src.slice(start,end)+';({db,serializeDbState,hydrateDbState})',{process:{env:{}},crypto:require('node:crypto')});
  const old=boot(),pool=mock();
  old.db.products=[{id:'custom',price:23000}];
  old.db.orders=[{id:'old',total:23000}];
