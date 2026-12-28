@@ -1941,8 +1941,30 @@ api.patch('/tables/:id', (req, res) => {
   const currentOrder=db.orders.find(o=>o.id===table.activeOrderId);
   if(currentOrder && (String(body.status).toUpperCase()==='EMPTY'||body.items?.length===0))
     return res.status(409).json({message:'Hãy thanh toán hoặc hủy đơn trước khi dọn bàn.'});
-  if(currentOrder && body.items && currentOrder.items.some(i=>i.kitchenSentAt || i.kitchenStatus==='SENT') &&
-     getActorUser(req).role!=='OWNER') return res.status(409).json({message:'Đơn đã báo bếp. Hãy dùng Thêm món hoặc nhờ chủ quán.'});
+  if (currentOrder && Array.isArray(body.items) && getActorUser(req).role !== 'OWNER' && getActorUser(req).role !== 'MANAGER') {
+    // Cho phép nhân viên THÊM món mới hoặc TĂNG số lượng món vào bàn đã báo bếp,
+    // chỉ chặn khi cố tình xóa hoặc giảm số lượng món đã gửi bếp trước đó.
+    const sentQtyByKey = new Map();
+    for (const oldIt of currentOrder.items) {
+      if (oldIt.kitchenSentAt || oldIt.kitchenStatus === 'SENT' || oldIt.sentToKitchen) {
+        const k = String(oldIt.productId || oldIt.productName || oldIt.name || '').toLowerCase();
+        sentQtyByKey.set(k, (sentQtyByKey.get(k) || 0) + Number(oldIt.qty || 0));
+      }
+    }
+    if (sentQtyByKey.size > 0) {
+      const nextQtyByKey = new Map();
+      for (const raw of body.items) {
+        const prod = raw.product && typeof raw.product === 'object' ? raw.product : null;
+        const k = String(raw.productId || prod?.id || raw.productName || raw.name || prod?.name || '').toLowerCase();
+        nextQtyByKey.set(k, (nextQtyByKey.get(k) || 0) + Number(raw.qty || 0));
+      }
+      for (const [k, minQty] of sentQtyByKey.entries()) {
+        if ((nextQtyByKey.get(k) || 0) < minQty) {
+          return res.status(409).json({ message: 'Không thể xóa hoặc giảm món đã báo bếp. Hãy nhờ Chủ quán hoặc Quản lý.' });
+        }
+      }
+    }
+  }
   const offer = dailyOffer(storeId);
   if (body.expectedOrderId !== undefined && (table.activeOrderId ?? null) !== body.expectedOrderId) {
     return res.status(409).json({message:'Bàn đã đổi đơn. Hãy tải lại bàn trước khi lưu.'});
