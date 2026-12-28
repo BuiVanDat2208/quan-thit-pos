@@ -11,7 +11,7 @@ import { announcePayment } from '../lib/speech';
 import { useAuth, useSettings } from '../store/auth';
 import Modal from '../components/Modal';
 import PaidBillModal, { PaidBillData } from '../components/PaidBillModal';
-import { printKitchenTicket, printReceipt, ReceiptData } from '../components/Receipt';
+import { printReceipt, ReceiptData } from '../components/Receipt';
 import VietQrPanel, { VietQrInfo } from '../components/VietQrPanel';
 import { toast } from '../components/Toast';
 
@@ -191,23 +191,7 @@ export default function Tables() {
   const kitchenMut = useMutation({
     mutationFn: async (tbl: EnrichedTable) => (await api.post(`/tables/${tbl.id}/kitchen`, {})).data,
     onSuccess: (_data, tbl) => {
-      const ord = tbl.activeOrder;
-      if (ord) {
-        printKitchenTicket({
-          code: ord.code,
-          tableName: tbl.name,
-          createdAt: new Date().toISOString(),
-          cashier: user?.name || user?.email,
-          note: ord.note,
-          items: ord.items.map((it) => ({
-            name: it.productName || it.product?.name || it.name || 'Món ăn',
-            qty: it.qty,
-            modifiers: it.modifiers,
-            note: it.note,
-          })),
-        });
-      }
-      toast.success(`🍳 Đã gửi bếp & in phiếu bếp cho ${tbl.name}`);
+      toast.success(`🍳 Đã gửi bếp cho ${tbl.name}`);
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['orders'] });
     },
@@ -454,26 +438,7 @@ export default function Tables() {
   const takeawayKitchenMut = useMutation({
     mutationFn: async (ord: LocalOrder) => (await api.post(`/orders/${ord.id}/kitchen`, {})).data,
     onSuccess: (_data, ord) => {
-      printKitchenTicket({
-        code: ord.code,
-        tableName: `Mang về #${ord.takeawayCode || ord.code}`,
-        orderType: 'TAKEAWAY',
-        takeawayCode: ord.takeawayCode,
-        recipientName: ord.recipientName,
-        recipientPhone: ord.recipientPhone,
-        pickupNote: ord.pickupNote,
-        packagingNote: ord.packagingNote,
-        createdAt: new Date().toISOString(),
-        cashier: user?.name || user?.email,
-        note: ord.note,
-        items: ord.items.map((it) => ({
-          name: it.productName || it.product?.name || it.name || 'Món ăn',
-          qty: it.qty,
-          modifiers: it.modifiers,
-          note: it.note,
-        })),
-      });
-      toast.success(`🍳 Đã in phiếu bếp đơn Mang về #${ord.takeawayCode || ord.code}`);
+      toast.success(`🍳 Đã gửi bếp đơn Mang về #${ord.takeawayCode || ord.code}`);
       qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
       qc.invalidateQueries({ queryKey: ['orders'] });
     },

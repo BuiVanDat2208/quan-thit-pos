@@ -19,7 +19,7 @@ import { useAuth, useSettings } from '../store/auth';
 import Modal from '../components/Modal';
 import CameraScannerModal from '../components/CameraScannerModal';
 import PaidBillModal, { PaidBillData } from '../components/PaidBillModal';
-import { printKitchenTicket, printReceipt, ReceiptData } from '../components/Receipt';
+import { printReceipt, ReceiptData } from '../components/Receipt';
 import VietQrPanel, { VietQrInfo } from '../components/VietQrPanel';
 import { toast } from '../components/Toast';
 
@@ -890,27 +890,6 @@ export default function Pos() {
           isAddItems: wasExisting,
         });
       } catch { /* notification is optional */ }
-      try {
-        printKitchenTicket({
-          code: orderCode,
-          tableName: orderMode === 'TAKEAWAY' ? `Mang về #${takeawayCode || orderCode}` : tableName,
-          orderType: orderMode,
-          takeawayCode,
-          recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
-          recipientPhone: orderMode === 'TAKEAWAY' ? recipientPhone.trim() || undefined : undefined,
-          pickupNote: orderMode === 'TAKEAWAY' ? pickupNote.trim() || undefined : undefined,
-          packagingNote: orderMode === 'TAKEAWAY' ? packagingNote.trim() || undefined : undefined,
-          createdAt: new Date().toISOString(),
-          cashier: user?.name || user?.email,
-          note: note || undefined,
-          items: cart.map((i) => ({
-            name: i.product.name,
-            qty: i.qty,
-            modifiers: i.modifiers,
-            note: i.note,
-          })),
-        });
-      } catch { toast.error('Đã lưu đơn nhưng chưa in được phiếu bếp.'); }
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
