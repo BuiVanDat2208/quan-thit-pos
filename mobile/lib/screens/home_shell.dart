@@ -427,11 +427,13 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
           bankName != settings.bankName ||
           accountNo != settings.accountNo ||
           accountName != settings.accountName) {
-        await ref.read(settingsProvider.notifier).setBankAccount(
-          bankBin: bin.isNotEmpty ? bin : settings.bankBin,
-          bankName: bankName.isNotEmpty ? bankName : settings.bankName,
-          accountNo: accountNo,
-          accountName: accountName.isNotEmpty ? accountName : settings.accountName,
+        await ref.read(settingsProvider.notifier).update(
+          settings.copyWith(
+            bankBin: bin.isNotEmpty ? bin : settings.bankBin,
+            bankName: bankName.isNotEmpty ? bankName : settings.bankName,
+            accountNo: accountNo,
+            accountName: accountName.isNotEmpty ? accountName : settings.accountName,
+          ),
         );
       }
     } catch (_) {
