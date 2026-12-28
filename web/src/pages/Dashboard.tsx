@@ -50,7 +50,7 @@ function formatElapsed(since?: string | null, nowMs = Date.now()): string {
 
 export default function Dashboard() {
   const nav = useNavigate();
-  const { storeId, stores, user } = useAuth();
+  const { storeId, stores, user, standaloneMode } = useAuth();
   const [nowMs, setNowMs] = useState(Date.now());
   const store = stores.find((s) => s.id === storeId);
   const isOwnerOrManager = user?.role === 'OWNER' || user?.role === 'MANAGER';
@@ -113,15 +113,15 @@ export default function Dashboard() {
         else other += Number(p.amount || 0);
       });
     });
-    const useSynced = moneySync.hydrated && moneySync.todayRevenue > revenue;
+    const useSynced = !standaloneMode && moneySync.hydrated && moneySync.storeId === storeId;
     return {
       revenue: useSynced ? moneySync.todayRevenue : revenue,
-      count: useSynced ? Math.max(list.length, moneySync.todayOrderCount) : list.length,
+      count: useSynced ? moneySync.todayOrderCount : list.length,
       cash: useSynced ? moneySync.todayCash : cash,
       qr: useSynced ? moneySync.todayVietQr : qr,
-      other,
+      other: useSynced ? moneySync.todayCard : other,
     };
-  }, [ordersData, todayStr, moneySync.hydrated, moneySync.todayRevenue, moneySync.todayCash, moneySync.todayVietQr, moneySync.todayOrderCount]);
+  }, [ordersData, todayStr, storeId, standaloneMode, moneySync.storeId, moneySync.todayCard, moneySync.hydrated, moneySync.todayRevenue, moneySync.todayCash, moneySync.todayVietQr, moneySync.todayOrderCount]);
 
   // Fill all 7 days so chart always shows 7 bars
   const chartData = useMemo(() => {
@@ -249,7 +249,7 @@ export default function Dashboard() {
         {/* Revenue Figure + Cash vs VietQR Split Bar */}
         <div className="relative mt-4 rounded-xl bg-black/15 p-3 backdrop-blur-sm sm:p-3.5">
           <div className="flex items-baseline justify-between gap-2">
-            <span className="text-xs font-medium text-red-100">Doanh thu hôm nay</span>
+            <span className="text-xs font-medium text-red-100">Đã thu hôm nay</span>
             <span className="rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-bold text-white tabular-nums">
               {fmt(todayMetrics.count)} đơn
             </span>
@@ -305,7 +305,7 @@ export default function Dashboard() {
           </button>
         </div>
       </section>
-      {user?.role==="OWNER" && !useAuth.getState().standaloneMode && <OwnerPanel branch={storeId}/>}
+      {user?.role==="OWNER" && !standaloneMode && <OwnerPanel branch={storeId}/>}
 
       {/* Compact 2x2 KPI Grid — Warm Blush Cards matching Android Flutter 1-to-1 */}
       <section>
@@ -520,7 +520,7 @@ export default function Dashboard() {
               </span>
               <div className="min-w-0">
                 <h2 className="truncate text-sm font-extrabold text-slate-900 sm:text-base">
-                  Doanh thu 7 ngày gần nhất
+                  Đã thu trong 7 ngày
                 </h2>
                 <p className="truncate text-[11px] text-slate-500">
                   Thực thu theo ngày tại {store?.name || 'Quán Thịt'}
@@ -570,7 +570,7 @@ type Summary = {
   devices:{id:string;name:string;device:string;current:boolean;online:boolean;issuedAt:number}[];
   audit:{at:string;actor:string;action:string;resource:string;ref?:string;items?:string;total?:number;paid?:number;discount?:number}[];
 };
-const actions:Record<string,string>={created:'Tạo',updated:'Cập nhật',paid:'Thu tiền',cancelled:'Hủy',deleted:'Xóa',opened:'Mở',closed:'Đóng',revoked:'Đăng xuất',activated:'Kích hoạt',synced:'Đồng bộ',password_changed:'Đổi mật khẩu',items_added:'Thêm món'};
+const actions:Record<string,string>={created:'Tạo',updated:'Cập nhật',paid:'Thu tiền',cancelled:'Hủy',deleted:'Xóa',opened:'Mở',closed:'Đóng',revoked:'Đăng xuất',activated:'Kích hoạt',synced:'Đồng bộ',password_changed:'Đổi mật khẩu',items_added:'Thêm món', kitchen_sent:'Báo bếp'};
 const areas:Record<string,string>={orders:'đơn hàng',shifts:'ca',sessions:'thiết bị',users:'nhân viên',tables:'bàn',cashbook:'sổ quỹ',payroll:'lương',products:'món',promotions:'khuyến mại'};
 function OwnerPanel({branch}:{branch:string|null}){
   const [open,setOpen]=useState(false);
@@ -588,7 +588,7 @@ function OwnerPanel({branch}:{branch:string|null}){
     finally{setBusy(false);}
   }
   const groups:[string,[string,number][]][] = data ? [
-    ['Doanh thu (đ)',[['Hôm nay',data.sales],['Hôm qua',data.previous],['Giảm giá hôm nay',data.discount]]],
+    ['Đã thu (đ)',[['Hôm nay',data.sales],['Hôm qua',data.previous],['Giảm giá hôm nay',data.discount]]],
     ['Theo người thu (đ)',data.staff],['Món bán chạy (số lượng)',data.items],['Khung giờ thanh toán (đơn)',data.hours]
   ] : [];
   function exportReport(print:boolean){

@@ -134,7 +134,7 @@ let socket: Socket | null = null;
 let currentKey = '';
 
 export function connectSocket(token: string, storeId: string): Socket {
-  const root = getApiRoot();
+  const root = getApiRoot().replace(/\/api\/v1$/, '');
   const key = `${root}|${token}|${storeId}`;
   if (socket && currentKey === key) return socket;
   socket?.disconnect();

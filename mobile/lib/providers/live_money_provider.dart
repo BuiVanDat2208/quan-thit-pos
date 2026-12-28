@@ -116,7 +116,7 @@ class LiveMoneyNotifier extends StateNotifier<LiveMoneyState> {
 
       for (final raw in rawOrders) {
         final o = Order.fromJson(raw, offlinePending: true);
-        if (o.status == 'CANCELLED' || o.status == 'REFUNDED') continue;
+        if (o.status != 'PAID') continue;
         final dt = DateTime.tryParse(o.createdAt ?? '')?.toLocal();
         if (dt != null &&
             (dt.year != now.year ||
@@ -125,19 +125,19 @@ class LiveMoneyNotifier extends StateNotifier<LiveMoneyState> {
           continue;
         }
         ordersCount++;
-        revenue += o.total;
+        revenue += o.paid;
         switch (o.effectivePaymentMethod.toUpperCase()) {
           case 'VIETQR':
-            vietqr += o.total;
+            vietqr += o.paid;
             break;
           case 'CARD':
-            card += o.total;
+            card += o.paid;
             break;
           case 'DEBT':
             debt += o.total;
             break;
           default:
-            cash += o.total;
+            cash += o.paid;
             break;
         }
       }

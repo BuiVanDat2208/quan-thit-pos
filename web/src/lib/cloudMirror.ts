@@ -179,6 +179,7 @@ export async function saveCloudMirror(): Promise<CloudMirrorSnapshot | null> {
   saveInFlight = (async () => {
     try {
       const res = await api.get('/admin/backup');
+      if (res.data?.storageMode === 'postgresql') return null;
       const snap = normalizeBackupSnapshot(res.data);
       if (!snap) return null;
 
@@ -233,7 +234,7 @@ export async function tryAutoRestoreCloudMirror(): Promise<{ restored: boolean; 
       const serverSnap = normalizeBackupSnapshot(res.data);
       const serverScore = serverSnap ? computeDataScore(serverSnap) : 0;
 
-      if (serverScore === 0 && mirrorScore > 0) {
+      if (res.data?.storageMode !== 'postgresql' && serverScore === 0 && mirrorScore > 0) {
         await api.post('/admin/restore', {
           mode: 'merge',
           snapshot: savedMirror,

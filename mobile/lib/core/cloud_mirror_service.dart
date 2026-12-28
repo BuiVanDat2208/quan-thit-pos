@@ -244,7 +244,7 @@ class CloudMirrorNotifier extends StateNotifier<CloudMirrorStatus> {
 
       // 1) Máy chủ trống dữ liệu (score == 0) nhưng máy Chủ sở hữu đang giữ bản sao lưu
       //    -> tự động khôi phục lên máy chủ ở chế độ merge!
-      if (serverScore == 0 && localScore > 0 && localSnapshot != null) {
+      if (!usesPg && serverScore == 0 && localScore > 0 && localSnapshot != null) {
         await api.post('/admin/restore', <String, dynamic>{
           'mode': 'merge',
           'snapshot': localSnapshot,
@@ -272,7 +272,7 @@ class CloudMirrorNotifier extends StateNotifier<CloudMirrorStatus> {
 
       // 2) Chủ sở hữu bấm nút thủ công và bản sao lưu cục bộ có nhiều mục hơn máy chủ
       //    -> merge đẩy bổ sung các mục còn thiếu lên máy chủ rồi lưu lại snapshot mới nhất.
-      if (manual &&
+      if (!usesPg && manual &&
           localScore > serverScore &&
           localScore > 0 &&
           localSnapshot != null) {

@@ -8,6 +8,7 @@ import { toast } from '../components/Toast';
 
 interface StaffRow {
   pendingActivation?: boolean;
+  online?: boolean;
   id: string;
   name?: string;
   fullName?: string;
@@ -91,6 +92,7 @@ export default function Users() {
 
   const { data, isLoading } = useQuery({
     queryKey: ['users', q],
+    refetchInterval: standaloneMode ? false : 20000,
     queryFn: async () => listOf<StaffRow>((await api.get('/users', { params: { page: 1, limit: 200, q: q || undefined } })).data),
   });
 
@@ -374,6 +376,7 @@ export default function Users() {
                 <tr key={u.id} className={!active ? 'bg-slate-50/70 opacity-75' : 'hover:bg-slate-50'}>
                   <td>
                     <div className="font-semibold text-slate-900">
+                      <span aria-hidden className="mr-2 inline-flex h-8 w-8 items-center justify-center rounded-full bg-rose-50 text-sm text-brand-800">{name.slice(0,1).toUpperCase()}</span>
                       {name}
                       {isSelf && (
                         <span className="ml-1.5 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">
@@ -383,6 +386,7 @@ export default function Users() {
                     </div>
                     <div className="text-xs text-slate-400">
                       {!autoEmail && u.email}
+                      {!standaloneMode && active && !u.pendingActivation && u.online!=null && <span className={u.online?'block text-emerald-700':'block text-slate-500'}>{u.online?'Đang kết nối':'Ngoại tuyến'}</span>}
                     </div>
                   </td>
                   <td>

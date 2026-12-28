@@ -148,7 +148,7 @@ test('takeaway orders settle once and leave the pending list', { timeout: 45000 
   }));
   assert.equal((await request(route)).payments.length,1);
   await request(route+'/items',{items},409);
-  t.diagnostic('10/10 devices synced, 10 concurrent additions, 1 payment, 9 duplicate payments rejected');
+  t.diagnostic('10/10 devices synced, 10 concurrent additions, 1 payment, 99 duplicate payments rejected');
 });
 
 test('owner daily promotion uses Vietnam day, locks at creation, rejects stale totals', {timeout:20000}, async t => {
@@ -386,6 +386,7 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   await call('/operations/revoke',{id:remote.id});
   assert.ok(!(await call('/operations')).devices.some(d=>d.id===remote.id));
   await call('/webhooks/sepay',{},401,'');
+  writeFileSync(clock,'2027-01-01T10:02:00.001Z');
   const shift=await call('/shifts/open',{openingCash:500000},201);
   await call('/shifts/open',{openingCash:1},409);
   await call('/cashbook',{amount:30000,type:'EXPENSE'},201);
@@ -398,6 +399,16 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   await call(close,{closingCash:560000,expectedCash:500000},409);
   assert.equal((await call(close,{closingCash:560000})).difference,-10000);
   await call(close,{closingCash:560000},409);
+  const series=await call('/reports/sales-by-day');
+  const total=(await sync()).money.todayRevenue;
+  assert.ok(total>0);
+  assert.equal(series.at(-1).revenue,total);
+  assert.equal((await call('/operations')).sales,total);
+  writeFileSync(clock,'2027-01-01T17:00:00.000Z');
+  assert.equal((await sync()).money.todayRevenue,0);
+  assert.equal((await call('/operations')).previous,total);
+  assert.equal((await call('/reports/sales-by-day')).at(-2).revenue,total);
+  writeFileSync(clock,'2027-01-01T10:02:00.001Z');
   t.diagnostic('Session permissions, shift reconciliation and offline de-duplication passed');
   const privateInvite = {...device,channel:'zalo'};
   await call(invite,{...privateInvite,delivery:'esms'},400,owner);

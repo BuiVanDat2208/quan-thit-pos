@@ -17,6 +17,7 @@ class _StaffItem {
   final String role;
   final bool isActive;
   final bool pending;
+  final bool? online;
   final String? createdAt;
 
   const _StaffItem({
@@ -27,6 +28,7 @@ class _StaffItem {
     required this.role,
     required this.isActive,
     this.pending = false,
+    this.online,
     this.createdAt,
   });
 
@@ -50,6 +52,7 @@ class _StaffItem {
         email: asStr(j['email']) ?? '',
         role: (asStr(j['role']) ?? 'CASHIER').toUpperCase(),
         pending: j['pendingActivation'] == true,
+        online: j['online'] as bool?,
         isActive: j['active'] is bool ? j['active'] == true : j.containsKey('isActive')
             ? j['isActive'] != false
             : asInt(j['active'] ?? 1) != 0,
@@ -843,6 +846,8 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                                         onPressed: () => _showCreateStaffDialog(item),
                                         child: Text(item.pending ? 'Mời lại qua Zalo' : 'Mời qua Zalo'),
                                       ),
+                                    if (!_offlineMode && item.isActive && !item.pending && item.online != null)
+                                      Text(item.online! ? 'Đang kết nối' : 'Ngoại tuyến',style: TextStyle(fontSize:12,color:item.online! ? Colors.green.shade800 : Colors.grey.shade700)),
                                     if (item.pending && item.isActive)
                                       const Text('Chờ kích hoạt', style: TextStyle(color: Colors.orange)),
                                     if (!item.isActive)

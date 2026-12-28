@@ -62,7 +62,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final now = DateTime.now();
     final all = [...localOrders, ...onlineOrders];
     final today = all.where((o) {
-      if (o.status == 'CANCELLED' || o.status == 'REFUNDED') return false;
+      if (o.status != 'PAID') return false;
       final dt = DateTime.tryParse(o.createdAt ?? '')?.toLocal();
       if (dt == null) return true;
       return dt.year == now.year && dt.month == now.month && dt.day == now.day;
@@ -97,6 +97,58 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Không tìm thấy sản phẩm mã: $code')),
       );
+    }
+  }
+
+  bool _shiftBusy = false;
+  Future<void> _shift() async {
+    if (_shiftBusy) return;
+    _shiftBusy = true;
+    try {
+      final api = ref.read(apiClientProvider);
+      final current = asMap((await api.get('/shifts/current')).data);
+      if (!mounted) return;
+      final close = current['id'] != null;
+      final expected = asInt(current['expectedCash']);
+      int? amount;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (d) => StatefulBuilder(builder: (context, update) => AlertDialog(
+          scrollable: true,
+          title: Text(close ? 'Đối chiếu cuối ca' : 'Mở ca'),
+          content: Column(mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (close) ...[
+                Text('Đầu ca  ${fmtMoney(current["openingCash"])}'),
+                Text('Tiền mặt bán hàng  ${fmtMoney(current["cashSales"])}'),
+                Text('Thu khác  ${fmtMoney(current["income"])}'),
+                Text('Chi tiền mặt  ${fmtMoney(current["expenses"])}'),
+                Text('Dự kiến  ${fmtMoney(expected)}',style:const TextStyle(fontWeight:FontWeight.bold)),
+              ],
+              const SizedBox(height:14),
+              TextField(keyboardType:TextInputType.number,
+                decoration:InputDecoration(labelText:close?'Tiền mặt thực đếm':'Tiền mặt đầu ca',suffixText:'đ'),
+                onChanged:(v)=>update(()=>amount=RegExp(r'^[0-9]{1,13}$').hasMatch(v.trim()) ? int.tryParse(v.trim()) : null)),
+              if (amount!=null) Text(close?'Chênh lệch  ${fmtMoney(amount!-expected)}':fmtMoney(amount)),
+            ]),
+          actions: [
+            TextButton(onPressed:()=>Navigator.pop(d),child:const Text('Hủy')),
+            FilledButton(onPressed:amount==null?null:()=>Navigator.pop(d,true),child:Text(close?'Chốt ca':'Mở ca')),
+          ],
+        )),
+      );
+      if (confirmed!=true || !mounted) return;
+      if (close) {
+        await api.post('/shifts/${current["id"]}/close',{'closingCash':amount,'expectedCash':expected});
+      } else {
+        await api.post('/shifts/open',{'openingCash':amount});
+      }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(close?'Đã chốt ca':'Đã mở ca')));
+    } catch(e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(apiErrorMessage(e))));
+    } finally {
+      _shiftBusy=false;
     }
   }
 
@@ -194,23 +246,23 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final isManagerOrOwner = auth.user?.isManagerOrOwner ?? false;
 
     final fallbackRevenue =
-        _todayOrders.fold<int>(0, (sum, o) => sum + o.total);
+        _todayOrders.fold<int>(0, (sum, o) => sum + o.paid);
     final fallbackCash = _todayOrders
         .where((o) => o.effectivePaymentMethod == 'CASH')
-        .fold<int>(0, (sum, o) => sum + o.total);
+        .fold<int>(0, (sum, o) => sum + o.paid);
     final fallbackQr = _todayOrders
         .where((o) => o.effectivePaymentMethod == 'VIETQR')
-        .fold<int>(0, (sum, o) => sum + o.total);
+        .fold<int>(0, (sum, o) => sum + o.paid);
 
     final useLive = liveMoney.isLiveSynced || liveMoney.todayRevenue > 0;
     final todayRevenue = useLive ? liveMoney.todayRevenue : fallbackRevenue;
     final cashRevenue = useLive ? liveMoney.cashTotal : fallbackCash;
     final qrRevenue = useLive ? liveMoney.vietqrTotal : fallbackQr;
     final otherRevenue = useLive
-        ? (liveMoney.cardTotal + liveMoney.debtTotal)
+        ? liveMoney.cardTotal
         : (fallbackRevenue - fallbackCash - fallbackQr);
     final ordersCount =
-        useLive && liveMoney.ordersCount > 0 ? liveMoney.ordersCount : _todayOrders.length;
+        useLive ? liveMoney.ordersCount : _todayOrders.length;
     final activeTakeawayCount = takeaways.orders.isNotEmpty
         ? takeaways.orders.length
         : liveMoney.activeTakeawayCount;
@@ -345,7 +397,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ),
                 const SizedBox(height: 14),
                 const Text(
-                  'Tổng thu hôm nay (Đồng bộ Chủ quán & Nhân viên)',
+                  'Đã thu hôm nay',
                   style: TextStyle(color: Colors.white70, fontSize: 12),
                 ),
                 const SizedBox(height: 2),
@@ -402,6 +454,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           ),
           const SizedBox(height: 14),
 
+          if (isManagerOrOwner && !settings.standaloneMode)
+            OutlinedButton.icon(onPressed: _shift,icon: const Icon(Icons.point_of_sale),label: const Text('Mở ca và đối chiếu tiền mặt')),
           if (auth.user?.isOwner == true && !settings.standaloneMode)
             Padding(
               padding: const EdgeInsets.only(bottom:12),

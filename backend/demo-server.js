@@ -169,7 +169,7 @@ realtime.on('connection', (socket) => {
 });
 
 // ======================== DỮ LIỆU QUAN THIT (AUTO-PERSIST DISK) ========================
-const nowIso = () => new Date().toISOString();
+const nowIso = () => new Date(Date.now()).toISOString();
 const uid = () => crypto.randomUUID();
 
 const VALID_EINVOICE_PROVIDERS = ['MOBIFONE', 'CYBER_LOTUS', 'XCYBER', 'VNPT', 'VIETTEL'];
@@ -787,11 +787,18 @@ function formatOrderPlaceLabel(order) {
   return `🍽️ ${order.tableName || 'Tại bàn'}`;
 }
 
+function businessDay(time=Date.now()){
+  const ms=new Date(time).getTime();
+  return Number.isFinite(ms)?new Date(ms+25200000).toISOString().slice(0,10):'';
+}
+function settledDay(order){return businessDay(order.payments?.at(-1)?.createdAt||order.createdAt||null);}
+function collectedAmount(o){return Number(o.paid??(o.total-Number(o.debt||0)));}
 function computeLiveMoneySummary(storeId = 'store-1') {
+  const today=businessDay();
   const storeOrders = db.orders.filter(
     (o) => (!storeId || o.storeId === storeId) && o.status !== 'CANCELLED' && o.status !== 'REFUNDED',
   );
-  const paidOrders = storeOrders.filter((o) => o.status === 'PAID');
+  const paidOrders = storeOrders.filter((o) => o.status === 'PAID' && settledDay(o)===today);
   const pendingOrders = storeOrders.filter((o) => o.status !== 'PAID');
 
   let cashTotal = 0;
@@ -799,18 +806,18 @@ function computeLiveMoneySummary(storeId = 'store-1') {
   let cardTotal = 0;
   let debtTotal = 0;
 
-  for (const o of storeOrders) {
+  for (const o of paidOrders) {
     for (const pay of o.payments || []) {
       if (pay.status === 'FAILED') continue;
       const amt = Number(pay.amount || 0);
       if (pay.method === 'CASH') cashTotal += amt;
-      else if (pay.method === 'VIETQR') vietqrTotal += amt;
+      else if (['VIETQR','TRANSFER','BANK_TRANSFER'].includes(pay.method)) vietqrTotal += amt;
       else if (pay.method === 'CARD') cardTotal += amt;
       else if (pay.method === 'DEBT') debtTotal += amt;
     }
   }
 
-  const todayRevenue = paidOrders.reduce((s, o) => s + Number(o.total || 0), 0);
+  const todayRevenue = paidOrders.reduce((s, o) => s + collectedAmount(o), 0);
   const totalPaid = cashTotal + vietqrTotal + cardTotal;
   const totalPending = pendingOrders.reduce(
     (s, o) => s + Math.max(0, Number(o.total || 0) - Number(o.paid || 0)),
@@ -819,7 +826,7 @@ function computeLiveMoneySummary(storeId = 'store-1') {
   const storeTables = db.tables.filter((t) => !storeId || t.storeId === storeId);
   const occupiedTables = storeTables.filter((t) => t.status === 'OCCUPIED').length;
   const activeTakeawayCount = pendingOrders.filter((o) => isTakeawayOrder(o)).length;
-  const storeCashbook = (db.cashbook || []).filter((c) => !storeId || !c.storeId || c.storeId === storeId);
+  const storeCashbook = (db.cashbook || []).filter(c=>(!storeId || !c.storeId || c.storeId === storeId) && (c.date || businessDay(c.createdAt))===today);
   const cashbookIncome = storeCashbook
     .filter((c) => c.type === 'INCOME')
     .reduce((s, c) => s + Number(c.amount || 0), 0);
@@ -839,7 +846,8 @@ function computeLiveMoneySummary(storeId = 'store-1') {
     cashbookExpense,
     netCashflow: cashbookIncome - cashbookExpense,
     netProfit: todayRevenue + cashbookIncome - cashbookExpense,
-    ordersCount: storeOrders.length,
+    ordersCount: paidOrders.length,
+    todayOrderCount: paidOrders.length,
     paidOrdersCount: paidOrders.length,
     pendingOrdersCount: pendingOrders.length,
     occupiedTables,
@@ -1201,6 +1209,7 @@ api.use((req,res,next)=>{
   if(!actor) return res.status(401).json({message:'Vui lòng đăng nhập lại.'});
   const denied=()=>res.status(403).json({message:'Bạn không có quyền thực hiện thao tác này.'});
   if(!['OWNER','MANAGER','CASHIER'].includes(actor.role))return denied();
+  if(actor.role==='CASHIER' && ['/reports/top-products','/reports/inventory-value'].includes(route))return denied();
   if(!canAccess(actor,getStoreId(req)) || (req.body?.storeId && !canAccess(actor,req.body.storeId)))return denied();
   if(write && route==='/admin/restore' && req.body?.mode==='replace' && !checkPassword(actor,req.body?.confirmPassword))
     return res.status(403).json({message:'Cần xác nhận mật khẩu chủ quán trước khi thay dữ liệu.'});
@@ -1555,7 +1564,8 @@ mountCrud('stores', 'stores');
 
 // USERS (Nhân viên: hỗ trợ tạo & đăng nhập bằng SĐT, email tùy chọn)
 api.get('/users', (req, res) => {
-  res.json(paged(db.users.map(sanitizeUser), req));
+  const connected=new Set(getOnlineDevices(getStoreId(req)).devices.map(d=>d.userId));
+  res.json(paged(db.users.map(u=>({...sanitizeUser(u),online:connected.has(u.id)})),req));
 });
 
 api.get('/users/:id', (req, res) => {
@@ -2810,6 +2820,8 @@ api.post('/orders/:id/pay', (req, res) => {
       ((order.dailyPercent || isTakeawayOrder(order) || req.body?.settle === true) && amount !== due)) {
     return res.status(409).json({ message: 'Số tiền không khớp. Vui lòng tải lại đơn.' });
   }
+  if(req.body.method==='DEBT' && (amount!==due || !order.customerId || !db.customers.some(c=>c.id===order.customerId)))
+    return res.status(409).json({message:'Cần chọn khách hàng và xác nhận đúng số tiền ghi nợ.'});
   if (changed) Object.assign(order, next);
   order.paid = next.paid;
 
@@ -3054,6 +3066,8 @@ api.post('/orders/:id/vietqr', async (req, res) => {
       ((order.dailyPercent || isTakeawayOrder(order) || req.body?.settle === true) && amount !== due)) {
     return res.status(409).json({ message: 'Số tiền không khớp. Vui lòng tải lại đơn.' });
   }
+  if(req.body.method==='DEBT' && (amount!==due || !order.customerId || !db.customers.some(c=>c.id===order.customerId)))
+    return res.status(409).json({message:'Cần chọn khách hàng và xác nhận đúng số tiền ghi nợ.'});
   if (changed) Object.assign(order, next);
   order.paid = next.paid;
   if (changed) {
@@ -3131,7 +3145,7 @@ api.get('/operations',(req,res)=>{
       current:pair.accessToken===extractToken(req.headers.authorization),
       online:[...realtime.sockets.values()].some(s=>s.data.session===pair.accessToken)});
   }
-  const day=t=>new Date(new Date(t).getTime()+25200000).toISOString().slice(0,10);
+  const day=businessDay;
   const today=day(Date.now()),yesterday=day(Date.now()-86400000);
   const staff=new Map(),hours=new Map(),items=new Map();
   const add=(map,k,n)=>map.set(k,(map.get(k)||0)+n);
@@ -3139,7 +3153,7 @@ api.get('/operations',(req,res)=>{
   for(const o of db.orders.filter(o=>o.storeId===storeId&&o.status==='PAID')){
     const date=o.payments?.at(-1)?.createdAt||o.createdAt;
     if(!Number.isFinite(Date.parse(date)))continue;
-    const collected=Number(o.paid??(o.total-Number(o.debt||0)));
+    const collected=collectedAmount(o);
     if(day(date)===yesterday)previous+=collected;
     if(day(date)!==today)continue;
     sales+=collected;discount+=Number(o.discount||0);
@@ -3348,7 +3362,7 @@ api.post('/cashbook', (req, res) => {
   const personName = String(req.body?.personName || linkedPerson?.name || actorUser.name).trim();
   const category = String(req.body?.category || (type === 'INCOME' ? 'Thu khác' : 'Chi khác')).trim();
   const note = String(req.body?.note || '').trim();
-  const date = String(req.body?.date || nowIso().slice(0, 10)).trim();
+  const date = String(req.body?.date || businessDay()).trim();
   const createdAt = nowIso();
 
   const entry = {
@@ -3915,7 +3929,7 @@ api.get('/notifications', (req,res)=>{
 });
 
 api.get('/sync/online-devices', (req, res) => {
-  const storeId = req.query.all === 'true' ? null : getStoreId(req);
+  const storeId = req.query.all === 'true' && getActorUser(req).role==='OWNER' ? null : getStoreId(req);
   const { count, devices, updatedAt } = getOnlineDevices(storeId);
   res.json({ count, devices, updatedAt });
 });
@@ -3940,7 +3954,17 @@ api.get('/reports/summary', (req, res) => {
   const money = computeLiveMoneySummary(storeId);
   const revenue = money.todayRevenue;
   const ordersCount = money.paidOrdersCount;
-  const profit = Math.round(revenue * 0.36);
+  const costById=new Map(db.products.map(p=>[p.id,p.cost]));
+  let cost=0,complete=true;
+  const today=businessDay();
+  for(const order of db.orders.filter(o=>o.storeId===storeId && o.status==='PAID' && settledDay(o)===today)){
+    for(const item of order.items||[]){
+      const value=item.cost??costById.get(item.productId);
+      if(value==null || !Number.isFinite(Number(value))) complete=false;
+      else cost+=Number(value)*Number(item.qty);
+    }
+  }
+  const profit=complete ? revenue-cost : null;
   const totalDebt = db.customers.reduce((s, c) => s + (c.debt || 0), 0);
   res.json({
     revenue,
@@ -3948,8 +3972,8 @@ api.get('/reports/summary', (req, res) => {
     ordersCount,
     paidOrdersCount: money.paidOrdersCount,
     pendingOrdersCount: money.pendingOrdersCount,
-    totalOrdersCount: money.ordersCount,
-    profit,
+    totalOrdersCount: money.ordersCount+money.pendingOrdersCount,
+    profit, profitEstimated:true, costComplete:complete,
     avgOrderValue: ordersCount ? Math.round(revenue / ordersCount) : 0,
     totalDebt,
     cashTotal: money.cashTotal,
@@ -3974,7 +3998,7 @@ api.get('/reports/sales-by-day', (req, res) => {
   const requestedDays = actor?.role === 'CASHIER' ? 1 : Number(req.query.days || 7);
   const days = Math.max(1, Math.min(90, requestedDays));
   const dayMap = new Map();
-  const now = new Date();
+  const now = new Date(Date.now()+25200000);
 
   for (let i = days - 1; i >= 0; i--) {
     const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -3984,10 +4008,10 @@ api.get('/reports/sales-by-day', (req, res) => {
   for (const o of db.orders) {
     if (o.status !== 'PAID') continue;
     if (storeId && o.storeId && o.storeId !== storeId) continue;
-    const dateKey = String(o.createdAt || nowIso()).slice(0, 10);
+    const dateKey = settledDay(o);
     if (!dayMap.has(dateKey)) continue;
     const cur = dayMap.get(dateKey);
-    cur.revenue += Number(o.total || 0);
+    cur.revenue += collectedAmount(o);
     cur.orders += 1;
     dayMap.set(dateKey, cur);
   }
@@ -4095,6 +4119,8 @@ api.post('/admin/restore', async (req, res) => {
 
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const mode = body.mode === 'replace' ? 'replace' : 'merge';
+  if(pgPool && mode==='merge' && !checkPassword(actorUser,body.confirmPassword))
+    return res.status(403).json({message:'Dữ liệu trực tuyến được bảo vệ. Chủ quán cần xác nhận trước khi khôi phục.'});
 
   let rawSnapshot = body.snapshot && typeof body.snapshot === 'object'
     ? body.snapshot
@@ -4238,9 +4264,9 @@ api.post('/admin/restore', async (req, res) => {
   });
 });
 
-api.get('/reports/top-products', (_req, res) => {
+api.get('/reports/top-products', (req, res) => {
   const map = new Map();
-  for (const o of db.orders.filter((x) => x.status === 'PAID')) {
+  for (const o of db.orders.filter(x=>x.status==='PAID' && x.storeId===getStoreId(req))) {
     for (const it of o.items) {
       const cur = map.get(it.productId) || { productId: it.productId, name: it.productName, qty: 0, revenue: 0 };
       cur.qty += it.qty;

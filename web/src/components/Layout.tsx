@@ -460,7 +460,7 @@ export default function Layout() {
         lastOrderCode: snap.lastOrderCode,
         updatedAt: snap.updatedAt || snap.at || new Date().toISOString(),
       });
-      queueRefresh('orders', 'takeaway-orders', 'tables', 'reports', 'report-summary', 'shift-current');
+      queueRefresh('orders', 'takeaway-orders', 'tables', 'reports', 'report-summary', 'shift-current','operations','report-sales-by-day');
     };
 
     const handleNotificationPush = (p: NotificationPushEvent | RealtimeEventPayload) => {
@@ -769,6 +769,7 @@ export default function Layout() {
   };
 
   const handleRoleSwitchClick = () => {
+    if (!standaloneMode) { void logout(); return; }
     if (user?.role === 'OWNER') {
       if (standaloneMode) {
         setStaffSwitchPhone('');
@@ -899,7 +900,7 @@ export default function Layout() {
 
   const roleMeta = ROLE_META[user?.role || 'CASHIER'] || ROLE_META.CASHIER;
   const switchBtnLabel =
-    user?.role === 'OWNER' ? 'Sang Nhân viên' : 'Sang Chủ sở hữu';
+    !standaloneMode ? 'Đổi tài khoản' : user?.role === 'OWNER' ? 'Sang Nhân viên' : 'Sang Chủ sở hữu';
 
   const switchToOnlineLogin = logout;
 
@@ -945,9 +946,11 @@ export default function Layout() {
         </div>
       ) : (
         <div className="divide-y divide-slate-100">
-          {notifications.map((n) => (
+          {notifications.map((n,index) => (
+            <div key={n.id}>
+            {(!index || new Date(n.createdAt).toLocaleDateString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}) !== new Date(notifications[index-1].createdAt).toLocaleDateString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})) &&
+              <h3 className="bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-600">{new Date(n.createdAt).toLocaleDateString('vi-VN',{weekday:'long',day:'2-digit',month:'2-digit',year:'numeric',timeZone:'Asia/Ho_Chi_Minh'})}</h3>}
             <button
-              key={n.id}
               type="button"
               onClick={() => {
                 if (!n.read) changeInbox('read',n.id);
@@ -977,7 +980,7 @@ export default function Layout() {
                   {dt(n.createdAt)}
                 </div>
               </div>
-            </button>
+            </button></div>
           ))}
         </div>
       )}
@@ -1743,7 +1746,7 @@ export default function Layout() {
                     <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
                       <IconShield size={17} />
                     </span>
-                    <span>Đổi vai trò ({switchBtnLabel})</span>
+                    <span>{switchBtnLabel}</span>
                   </span>
                   <IconChevronRight size={17} className="text-amber-500" />
                 </button>
@@ -1847,7 +1850,7 @@ export default function Layout() {
                   className="flex items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-bold text-amber-800 active:scale-[0.98]"
                 >
                   <IconShield size={16} />
-                  <span className="truncate">Đổi vai trò</span>
+                  <span className="truncate">{switchBtnLabel}</span>
                 </button>
                 <button
                   type="button"
