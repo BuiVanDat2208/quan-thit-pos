@@ -10,8 +10,10 @@ const { once } = require('node:events');
 test('takeaway orders settle once and leave the pending list', { timeout: 45000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'pos-test-'));
   const port = 32000 + (process.pid % 10000);
+  const secret=require('node:crypto').randomUUID();
+  let bearer='';
   const child = spawn(process.execPath, [join(__dirname, 'demo-server.js')], {
-    env: { POS_BANK_BIN:'970422', POS_BANK_ACCOUNT:'0000000000', PORT: String(port), DATA_FILE: join(dir, 'data.json') },
+    env: { POS_OWNER_EMAIL:"test@example.test", POS_OWNER_PASSWORD:secret,POS_WEBHOOK_SECRET:secret, POS_BANK_BIN:'970422', POS_BANK_ACCOUNT:'0000000000', PORT: String(port), DATA_FILE: join(dir, 'data.json') },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   t.after(async () => {
@@ -26,15 +28,17 @@ test('takeaway orders settle once and leave the pending list', { timeout: 45000 
     if (chunk.toString().includes('localhost:')) break;
   }
   async function request(path, body, status = 200) {
-    const response = await fetch(`http://127.0.0.1:${port}/api/v1${path}`, body && {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+    const response = await fetch(`http://127.0.0.1:${port}/api/v1${path}`, {
+      method: body?'POST':'GET',
+      headers: { 'Content-Type': 'application/json', Authorization:path.startsWith('/webhooks/')?'Apikey '+secret:'Bearer '+bearer },
       body: JSON.stringify(body),
     });
     const result = await response.json();
     assert.equal(response.status, status, JSON.stringify(result));
     return result;
   }
+  await request('/orders',undefined,401);
+  bearer=(await request('/auth/login',{identifier:'test@example.test',password:secret})).accessToken;
   assert.equal((await request('/staff-invitations/status')).configured,false);
   const create = () => request('/orders', {
     orderType: 'TAKEAWAY', items: [{ productName: 'A', qty: 2, price: 50000 }],
@@ -65,7 +69,7 @@ test('takeaway orders settle once and leave the pending list', { timeout: 45000 
     });
     assert.equal(qr.content, order.code);
     for (const [amount, expected] of [[80000, false], [90000, true], [90000, false]]) {
-      const result = await request('/webhooks/sepay', { content: prefix + qr.content, amount });
+      const result = await request('/webhooks/sepay', { content: prefix + qr.content, amount,id:qr.content });
       assert.equal(result.matched, expected);
     }
     assert.equal((await request(url)).payments.length, 1);
@@ -106,7 +110,7 @@ test('takeaway orders settle once and leave the pending list', { timeout: 45000 
     const url = endpoint + '&sid=' + sid;
     const send = body => fetch(url, {method:'POST',body}).then(r => r.text());
     const read = async () => (await (await fetch(url, {signal:AbortSignal.timeout(5000)})).text()).split('\x1e');
-    await send('40/realtime,{"storeId":"store-1"}');
+    await send('40/realtime,'+JSON.stringify({storeId:'store-1',token:bearer}));
     assert.ok((await read()).some(packet => packet.startsWith('40/realtime,')));
     return {sid, read, send};
   }
@@ -124,7 +128,7 @@ test('takeaway orders settle once and leave the pending list', { timeout: 45000 
     assert.equal(new Set(current.items.map(i=>i.productName)).size,11);
   }));
   const responses=await Promise.all(devices.map(()=>fetch('http://127.0.0.1:'+port+'/api/v1'+route+'/pay',{
-    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method:'CASH',amount:200000})
+    method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+bearer},body:JSON.stringify({method:'CASH',amount:200000})
   })));
   assert.equal(responses.filter(r=>r.status===200).length,1);
   assert.equal(responses.filter(r=>r.status===409).length,9);
@@ -175,7 +179,8 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   });
   t.after(async()=>{if(child.exitCode===null){const exit=once(child,'exit');child.kill();await exit}rmSync(dir,{recursive:true,force:true})});
   for await (const chunk of child.stdout.iterator({destroyOnReturn:false})) if(chunk.toString().includes('localhost:'))break;
-  async function call(path,body,status=200,token='',store='store-1',verb){
+  let defaultAuth='';
+  async function call(path,body,status=200,token=defaultAuth,store='store-1',verb){
     const response = await fetch('http://127.0.0.1:'+port+'/api/v1'+path,{
       method:verb || (body?'POST':'GET'),headers:{'Content-Type':'application/json','X-Store-Id':store,...(token ? {Authorization:'Bearer '+token} : {})},
       body:JSON.stringify(body)
@@ -183,16 +188,19 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
     assert.equal(response.status,status,path);
     return response.json();
   }
-  const url='/daily-offer', before=await call(url);
+  const url='/daily-offer';
+  const owner=(await call('/auth/login',{identifier:users[0].email,password})).accessToken;
+  defaultAuth=owner;
+  const before=await call(url);
   assert.equal(before.day,'2026-12-31');
   const config={...before,percent:10,password};
-  await call(url,config,403);
+  await call(url,config,401,'');
   const login=async user=>(await call('/auth/login',{identifier:user.email,password})).accessToken;
   for(const staff of users.slice(1))await call(url,config,403,await login(staff));
-  const owner=await login(users[0]);
+
   const invite = '/staff-invitations';
   const payload = {name:'Test',phone:'+84900000001',role:'CASHIER',confirmPassword:password};
-  await call(invite,payload,403);
+  await call(invite,payload,401,'');
   await call(invite,payload,403,await login(users[1]));
   await call(invite,{...payload,confirmPassword:'wrong'},403,owner);
   await call(invite,{...payload,phone:'123'},400,owner);
@@ -235,7 +243,7 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   const active=await call(url,config,200,owner);
   assert.equal(active.percent,10);
   await call(url,config,409,owner);
-  assert.equal((await call(url,undefined,200,'','store-2')).percent,0);
+  assert.equal((await call(url,undefined,200,owner,'store-2')).percent,0);
   const items=[{productName:'A',price:89000,qty:1},{productName:'B',price:178000,qty:1}];
   const create={items,orderType:'TAKEAWAY',expectedDailyPercent:10,discount:99000};
   const bill=await call('/orders',create,201);
@@ -274,7 +282,7 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   for (const line of ['A','B','C','27.701','249.304']) assert.ok(receipt.receipt.includes(line));
   const ids=beforeRead.map(n=>n.id);
   const mutate=(action,token=owner,store='store-1')=>call('/notifications/state',{action,ids},200,token,store);
-  await call('/notifications/state',{action:'clear',ids},401);
+  await call('/notifications/state',{action:'clear',ids},401,'');
   await mutate('clear',owner,'store-2');
   assert.equal((await sync()).notifications.length,ids.length);
   await mutate('read');
@@ -359,6 +367,27 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   await call('/auth/login',replacement,401);
   await call('/auth/login',{...old,password:password+'new'});
   const lastSms = code();
+  const clerk=devices[1].accessToken;
+  await call('/operations',undefined,403,clerk);
+  const sessionList=await call('/operations');
+  assert.ok(sessionList.devices.some(d=>d.current));
+  const remote=sessionList.devices.find(d=>!d.current);
+  await call('/operations/revoke',{id:remote.id});
+  assert.ok(!(await call('/operations')).devices.some(d=>d.id===remote.id));
+  await call('/webhooks/sepay',{},401,'');
+  const shift=await call('/shifts/open',{openingCash:500000},201);
+  await call('/shifts/open',{openingCash:1},409);
+  await call('/cashbook',{amount:30000,type:'EXPENSE'},201);
+  const offline={clientId:'unique',subtotal:100000,total:100000,paid:100000,paymentMethod:'CASH',items:[{qty:1,price:100000}]};
+  for(let i=0;i<2;i++)assert.deepEqual((await call('/sync/push',{orders:[offline]})).syncedOrders,['unique']);
+  assert.deepEqual((await call('/sync/push',{orders:[{...offline,total:5}]})).conflicts,['unique']);
+  const current=await call('/shifts/current');
+  assert.equal(current.expectedCash,570000);
+  const close='/shifts/'+shift.id+'/close';
+  await call(close,{closingCash:560000,expectedCash:500000},409);
+  assert.equal((await call(close,{closingCash:560000})).difference,-10000);
+  await call(close,{closingCash:560000},409);
+  t.diagnostic('Session permissions, shift reconciliation and offline de-duplication passed');
   const privateInvite = {...device,channel:'zalo'};
   await call(invite,{...privateInvite,delivery:'esms'},400,owner);
   await call(invite,privateInvite,403,devices[1].accessToken);

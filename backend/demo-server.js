@@ -49,20 +49,34 @@ if ((process.env.RENDER || process.env.DATABASE_URL || process.env.POS_REQUIRE_P
 const posStorage = pgPool && require('./pos-storage.cjs').storage(pgPool, serializeDbState);
 
 const app = express();
-app.use(express.json({ limit: '25mb' }));
-
-// CORS cho phép gọi từ máy khác trong mạng LAN / điện thoại
-app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', req.headers.origin || '*');
+app.disable('x-powered-by');
+app.set('json replacer',(key,value)=>['webhookSecret','secretKey','apiKey','password'].includes(key)?undefined:value);
+const allowedOrigins = new Set((process.env.POS_ALLOWED_ORIGINS || '').split(',').map(s=>s.trim()).filter(Boolean));
+function allowedOrigin(origin,host) {
+  if (!origin || allowedOrigins.has(origin)) return true;
+  try {
+    const url = new URL(origin);
+    return url.host===host && (url.protocol==='https:' || (!process.env.RENDER && url.protocol==='http:'));
+  } catch { return false; }
+}
+app.use((req,res,next)=>{
+  res.set({'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer',
+    'Content-Security-Policy':"frame-ancestors 'none'; object-src 'none'; base-uri 'self'"});
+  if (process.env.RENDER) res.set('Strict-Transport-Security','max-age=31536000');
+  if (!allowedOrigin(req.headers.origin,req.headers.host)) return res.sendStatus(403);
+  res.vary('Origin');
+  if (req.headers.origin) res.header('Access-Control-Allow-Origin',req.headers.origin);
   res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Store-Id');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
 
+app.use('/api/v1/admin/restore',express.json({limit:'25mb'}));
+app.use(express.json({limit:'2mb'}));
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: '*' },
+  allowRequest:(req,done)=>done(null,allowedOrigin(req.headers.origin,req.headers.host)),
 });
 
 const realtime = io.of('/realtime');
@@ -98,6 +112,10 @@ realtime.on('connection', (socket) => {
     '';
   const user = resolveUserFromToken(rawToken);
 
+  if (!user || !canAccess(user,initialStoreId)) return socket.disconnect(true);
+  socket.data.session = extractToken(rawToken);
+  const expiry = setInterval(()=>{if (!resolveUserFromToken(rawToken)) socket.disconnect(true);},30000);
+  socket.once('disconnect',()=>clearInterval(expiry));
   connectedDevices.set(socket.id, {
     socketId: socket.id,
     storeId: initialStoreId,
@@ -111,11 +129,12 @@ realtime.on('connection', (socket) => {
   socket.emit('sync.money', computeLiveMoneySummary(initialStoreId));
   broadcastOnlineDevices(initialStoreId);
 
-  socket.on('join', (payload) => {
+  const joinStore = (payload) => {
     const current = connectedDevices.get(socket.id);
     const nextStoreId = String(payload?.storeId || current?.storeId || 'store-1');
     const prevStoreId = current?.storeId || initialStoreId;
-    const nextUser = payload?.token ? resolveUserFromToken(payload.token) : null;
+    const nextUser = resolveUserFromToken(rawToken);
+    if (!nextUser || !canAccess(nextUser,nextStoreId)) return socket.disconnect(true);
 
     if (prevStoreId && prevStoreId !== nextStoreId) {
       socket.leave(`store:${prevStoreId}`);
@@ -136,7 +155,9 @@ realtime.on('connection', (socket) => {
     if (prevStoreId && prevStoreId !== nextStoreId) {
       broadcastOnlineDevices(prevStoreId);
     }
-  });
+  };
+  socket.on('join',joinStore);
+  socket.on('join.store',joinStore);
 
   socket.on('disconnect', () => {
     const info = connectedDevices.get(socket.id);
@@ -343,7 +364,7 @@ function createDefaultDb() {
     bankAccounts: process.env.POS_BANK_BIN && process.env.POS_BANK_ACCOUNT ? [{
       id:'bank-1',bankBin:process.env.POS_BANK_BIN,bankName:process.env.POS_BANK_NAME || '',
       accountNo:process.env.POS_BANK_ACCOUNT,accountName:process.env.POS_BANK_HOLDER || '',
-      provider:'SEPAY',webhookSecret:process.env.POS_WEBHOOK_SECRET || crypto.randomUUID(),active:true,
+      provider:'SEPAY',active:true,
     }]:[],
     products: cloneOfficialMenuProducts(),
     inventory: [],
@@ -353,7 +374,7 @@ function createDefaultDb() {
     suppliers: [],
     customers: [],
     promotions: [],
-    dailyOffers: [],
+    audit: [], dailyOffers: [],
     shifts: [],
     debts: [],
     cashbook: [],
@@ -375,7 +396,7 @@ let einvoiceSeq = 1;
 const DB_ARRAY_KEYS = [
   'stores', 'users', 'areas', 'categories', 'bankAccounts', 'products',
   'inventory', 'tables', 'orders', 'purchaseOrders', 'suppliers',
-  'customers', 'promotions', 'dailyOffers', 'shifts', 'debts', 'cashbook', 'payrolls',
+  'customers', 'promotions', 'audit', 'dailyOffers', 'shifts', 'debts', 'cashbook', 'payrolls',
   'einvoices', 'kitchenTickets', 'notifications',
 ];
 
@@ -395,7 +416,7 @@ function serializeDbState() {
     suppliers: db.suppliers,
     customers: db.customers,
     promotions: db.promotions,
-    dailyOffers: db.dailyOffers,
+    audit: db.audit, dailyOffers: db.dailyOffers,
     shifts: db.shifts,
     debts: db.debts,
     cashbook: db.cashbook,
@@ -582,6 +603,14 @@ function emitDataChanged(storeId, resource, action, actorUser, extra = {}) {
   const targetStoreId = storeId || 'store-1';
   const { immediateSave, skipSave, ...restExtra } = extra || {};
   if (!skipSave) {
+    if (!['notifications','sync'].includes(resource)) {
+      const order=resource==='orders' && db.orders.find(o=>o.id===extra.id);
+      db.audit.unshift({at:nowIso(),storeId:targetStoreId,resource,action,
+        actor:actorUser?.name || 'Hệ thống',actorId:actorUser?.id,ref:order?.code||extra.id||extra.orderId,
+        total:order?.total,discount:order?.discount,paid:order?.paid,
+        items:order ? order.items.map(i=>String(i.qty)+' × '+(i.productName||i.name||'Món')).join(', ').slice(0,500):undefined});
+      if(db.audit.length>2000) db.audit.length=2000;
+    }
     saveDbToDisk(Boolean(immediateSave));
   }
   const payload = {
@@ -640,12 +669,17 @@ function extractToken(raw) {
   return String(raw).trim().replace(/^Bearer\s+/i, '').trim();
 }
 
-function resolveUserFromToken(rawToken, { allowInactive = false } = {}) {
+function canAccess(user,storeId) {
+  return db.stores.some(store=>store.id===storeId) &&
+    (user.role==='OWNER' || !user.storeIds?.length || user.storeIds.includes(storeId));
+}
+
+function resolveUserFromToken(rawToken, { allowInactive = false, refresh = false } = {}) {
   const token = extractToken(rawToken);
   if (!token) return null;
 
   const user = db.users.find(u=>!u.invitation && Array.isArray(u.sessions) &&
-    u.sessions.some(pair=>pair.accessToken===token || pair.refreshToken===token));
+    u.sessions.some(pair=>(refresh ? pair.refreshToken : pair.accessToken)===token && pair.expiresAt>Date.now()));
   if (!user) return null;
   if (!allowInactive && user.active === false) return null;
   return user;
@@ -653,8 +687,8 @@ function resolveUserFromToken(rawToken, { allowInactive = false } = {}) {
 
 function getActorUser(req) {
   const resolved = resolveUserFromToken(req.headers.authorization, { allowInactive: true });
-  if (resolved) return resolved;
-  return db.users.find((u) => u.role === 'OWNER') || db.users[0];
+  if (!resolved) throw Error('Phiên không hợp lệ');
+  return resolved;
 }
 
 function requireOwner(req, res) {
@@ -1136,12 +1170,51 @@ else api.use((req, res, next) => {
   next();
 });
 
+const failures=new Map();
+setInterval(()=>{for(const [k,v] of failures) if(v.until<=Date.now()) failures.delete(k);},60000).unref();
 api.use((req,res,next)=>{
-  const token = extractToken(req.headers.authorization);
-  if (token && !req.path.startsWith('/auth/') && !resolveUserFromToken(token))
-    return res.status(401).json({message:'Phiên đã hết hạn. Vui lòng đăng nhập lại.'});
-  if (/^\/users(?:\/|$)/.test(req.path) && !token)
-    return res.status(401).json({message:'Vui lòng đăng nhập.'});
+  res.set('Cache-Control','private, no-store');
+  const route=req.path.toLowerCase().replace(/\/+$/,'');
+  if (['/health','/ping'].includes(route)) return next();
+  if (route.startsWith('/webhooks/')) {
+    const secret=process.env.POS_WEBHOOK_SECRET;
+    if (!secret || secret.length<32 || !validSecret(req.headers.authorization,'Apikey '+secret))
+      return res.status(401).json({message:'Chưa xác thực nguồn thanh toán.'});
+    return next();
+  }
+  const write=!['GET','HEAD'].includes(req.method);
+  if (write && (route.startsWith('/auth/') || req.body?.confirmPassword || req.body?.password || req.body?.ownerPassword)) {
+    const key=route==='/auth/login' ? 'login:'+String(req.body?.identifier||req.body?.phone||req.body?.email||'').trim().toLowerCase().replace(/[ ().-]/g,'').slice(0,120)
+      : route==='/auth/refresh' ? 'refresh:'+String(req.body?.refreshToken||'').slice(-16) : 'confirm:'+String(req.headers.authorization||req.ip).slice(-24);
+    const now=Date.now();
+    let slot=failures.get(key);
+    if (!slot || now>=slot.until) {
+      if(failures.size>=5000) return res.sendStatus(429);
+      slot={count:0,until:now+600000};failures.set(key,slot);
+    }
+    if(slot.count>=15) return res.status(429).json({message:'Thử lại sau 10 phút.'});
+    slot.count++;
+    res.once('finish',()=>{if(res.statusCode<400)slot.count=Math.max(0,slot.count-1);});
+  }
+  if (['/auth/login','/auth/refresh','/auth/register','/auth/logout'].includes(route)) return next();
+  const actor=resolveUserFromToken(req.headers.authorization);
+  if(!actor) return res.status(401).json({message:'Vui lòng đăng nhập lại.'});
+  const denied=()=>res.status(403).json({message:'Bạn không có quyền thực hiện thao tác này.'});
+  if(!canAccess(actor,getStoreId(req)) || (req.body?.storeId && !canAccess(actor,req.body.storeId)))return denied();
+  if(write && route==='/admin/restore' && req.body?.mode==='replace' && !checkPassword(actor,req.body?.confirmPassword))
+    return res.status(403).json({message:'Cần xác nhận mật khẩu chủ quán trước khi thay dữ liệu.'});
+  if(actor.role!=='OWNER' && (/^\/(admin|operations|staff-invitations|auth\/change-owner-password)(\/|$)/.test(route) ||
+    (write && /^\/(stores|bank-accounts|einvoices?\/config)(\/|$)/.test(route)))) return denied();
+  if(actor.role==='CASHIER' && (/^\/(users|inventory|purchase-orders|suppliers|shifts)(\/|$)/.test(route) ||
+    (write && /^\/(products|categories)(\/|$)/.test(route)))) return denied();
+  const [,collection,id]=route.split('/');
+  if(['orders','tables','shifts'].includes(collection) && id){
+    let key;try{key=decodeURIComponent(id);}catch{return denied();}
+    const item=db[collection].find(x=>String(x.id).toLowerCase()===key);
+    if(item?.storeId && !canAccess(actor,item.storeId)) return denied();
+    if(write && item && req.body?.expectedTotal!==undefined && item.total!==req.body.expectedTotal)
+      return res.status(409).json({message:'Máy khác đã sửa đơn. Vui lòng tải lại.'});
+  }
   next();
 });
 
@@ -1175,7 +1248,24 @@ const smsAttempts = [];
 function digestPassword(value, salt = crypto.randomBytes(16).toString('hex')) {
   return {salt, hash:crypto.scryptSync(value, salt, 32).toString('hex')};
 }
+function validSecret(value,expected) {
+  if (typeof value!=='string'||!value||!expected) return false;
+  const a=Buffer.from(value), b=Buffer.from(expected);
+  return a.length===b.length && crypto.timingSafeEqual(a,b);
+}
+function checkPassword(user,value) {
+  return !!user && typeof value==='string' && value.length>0 && value.length<=256 &&
+    (user.credential ? matches(value,user.credential) : validSecret(value,user.password));
+}
+function protectUsers(){
+  for(const user of db.users) {
+    if (user.password && !user.credential) user.credential=digestPassword(String(user.password));
+    user.password='';
+    user.sessions=(user.sessions||[]).filter(pair=>pair.expiresAt>Date.now());
+  }
+}
 function matches(value, digest) {
+  if (typeof digest?.salt!=='string'||typeof digest?.hash!=='string'||!/^[a-f0-9]{64}$/.test(digest.hash)) return false;
   return crypto.timingSafeEqual(Buffer.from(digestPassword(value,digest.salt).hash),Buffer.from(digest.hash));
 }
 function setStaffPassword(user, value) {
@@ -1185,8 +1275,9 @@ function setStaffPassword(user, value) {
   delete user.invitation;
   delete user.resetInvite;
 }
-function issueTokens(user) {
-  const pair = {accessToken:crypto.randomUUID(),refreshToken:crypto.randomUUID()};
+function issueTokens(user,req) {
+  const pair = {accessToken:crypto.randomUUID(),refreshToken:crypto.randomUUID(),
+    id:uid(),device:/iphone|ipad/i.test(req.get('user-agent'))?'iPhone / iPad':/android/i.test(req.get('user-agent'))?'Android':/dart/i.test(req.get('user-agent'))?'Ứng dụng':'Web',issuedAt:Date.now(),expiresAt:Date.now()+7*86400000};
   user.sessions = [...(user.sessions || []).slice(-19),pair];
   return pair;
 }
@@ -1196,7 +1287,7 @@ api.post('/staff-invitations', async (req,res)=>{
   const {confirmPassword,role='CASHIER',storeIds} = req.body || {};
   const phone = normalizePhone(req.body?.phone);
   const name = String(req.body?.name || req.body?.fullName || '').trim();
-  if (actor?.role !== 'OWNER' || !actor.password || confirmPassword !== actor.password)
+  if (actor?.role !== 'OWNER' || !checkPassword(actor,confirmPassword))
     return res.status(403).json({message:'Hãy xác nhận mật khẩu chủ quán.'});
   const zalo = req.body.channel === 'zalo';
   // Zalo drafts are handed to the owner, never to a paid gateway.
@@ -1265,7 +1356,7 @@ api.post('/auth/login', async (req, res) => {
   const normalizedPhone = normalizePhone(rawIdentifier);
   const password = String(req.body?.password ?? '');
 
-  if (!rawIdentifier || !password) {
+  if (!rawIdentifier || !password || password.length>256) {
     return res.status(401).json({
       statusCode: 401,
       message: 'Sai số điện thoại/email hoặc mật khẩu',
@@ -1303,7 +1394,7 @@ api.post('/auth/login', async (req, res) => {
   }
 
   res.json({
-    ...issueTokens(user),
+    ...issueTokens(user,req),
     user: { ...sanitizeUser(user), tenant: db.tenant, stores: db.stores },
   });
 });
@@ -1313,14 +1404,14 @@ api.post('/auth/change-owner-password', (req, res) => {
   const currentPassword = String(req.body?.currentPassword ?? '');
   const newPassword = String(req.body?.newPassword ?? '').trim();
 
-  if (!owner || String(owner.password || '') !== currentPassword) {
+  if (!owner || !checkPassword(owner,currentPassword)) {
     return res.status(401).json({ statusCode: 401, message: 'Mật khẩu hiện tại không đúng' });
   }
-  if (newPassword.length < 4) {
-    return res.status(400).json({ statusCode: 400, message: 'Mật khẩu mới phải có ít nhất 4 ký tự' });
+  if (newPassword.length < 8 || newPassword.length>128) {
+    return res.status(400).json({ statusCode: 400, message: 'Mật khẩu mới phải có ít nhất 8 ký tự' });
   }
 
-  owner.password = newPassword;
+  setStaffPassword(owner,newPassword);
   emitDataChanged(getStoreId(req), 'users', 'password_changed', owner, { id: owner.id });
   res.json({ ok: true, message: 'Đã đổi mật khẩu thành công' });
 });
@@ -1334,12 +1425,11 @@ api.post('/auth/change-password', (req, res) => {
   if (!user || !(user.credential ? matches(currentPassword,user.credential) : user.password===currentPassword)) {
     return res.status(401).json({ statusCode: 401, message: 'Mật khẩu hiện tại không đúng' });
   }
-  if (newPassword.length < 4) {
-    return res.status(400).json({ statusCode: 400, message: 'Mật khẩu mới phải có ít nhất 4 ký tự' });
+  if (newPassword.length < 8 || newPassword.length>128) {
+    return res.status(400).json({ statusCode: 400, message: 'Mật khẩu mới phải có ít nhất 8 ký tự' });
   }
 
-  if (user.credential) setStaffPassword(user,newPassword);
-  else user.password = newPassword;
+  setStaffPassword(user,newPassword);
   delete user.resetInvite;
   emitDataChanged(getStoreId(req), 'users', 'password_changed', user, { id: user.id });
   res.json({ ok: true, message: 'Đã đổi mật khẩu thành công' });
@@ -1349,7 +1439,7 @@ api.post('/auth/verify-owner-password', (req, res) => {
   const owner = db.users.find((u) => u.role === 'OWNER') || db.users[0];
   const password = String(req.body?.password ?? '');
 
-  if (!owner || !password || String(owner.password || '') !== password) {
+  if (!owner || !password || !checkPassword(owner,password)) {
     return res.status(401).json({
       statusCode: 401,
       valid: false,
@@ -1364,22 +1454,22 @@ api.post('/auth/register', (_req,res)=>res.status(403).json({message:'Chủ quá
 
 api.post('/auth/refresh', (req, res) => {
   const token = req.body?.refreshToken || req.headers.authorization;
-  const user = resolveUserFromToken(token, { allowInactive: false });
+  const user = resolveUserFromToken(token, { refresh:true });
   if (!user) {
     return res.status(401).json({
       statusCode: 401,
       message: 'Phiên đăng nhập không hợp lệ hoặc tài khoản đã bị khóa',
     });
   }
-  res.json({
-    ...issueTokens(user),
-  });
+  user.sessions = user.sessions.filter(pair=>pair.refreshToken!==token);
+  res.json(issueTokens(user,req));
 });
 
 api.post('/auth/logout', (req, res) => {
   const token = extractToken(req.headers.authorization);
   const user = resolveUserFromToken(token);
-  if (user) user.sessions = user.sessions.filter(pair=>pair.accessToken!==token && pair.refreshToken!==token);
+  if (user) user.sessions = user.sessions.filter(pair=>pair.accessToken!==token);
+  for(const socket of realtime.sockets.values())if(socket.data.session===token)socket.disconnect(true);
   res.json({ok:true});
 });
 api.get('/auth/me', (req, res) => {
@@ -1492,7 +1582,7 @@ api.post('/users', (req, res) => {
   if (!phone && !rawEmail) {
     return res.status(400).json({ statusCode: 400, message: 'Vui lòng nhập số điện thoại' });
   }
-  if (password.length < 8) {
+  if (password.length < 8 || password.length>128) {
     return res.status(400).json({ statusCode: 400, message: 'Mật khẩu phải có ít nhất 8 ký tự' });
   }
 
@@ -1597,15 +1687,19 @@ function handleUpdateUser(req, res) {
     const pwd = String(updates.password).trim();
     if (!pwd) {
       delete updates.password;
-    } else if (pwd.length < 4) {
-      return res.status(400).json({ statusCode: 400, message: 'Mật khẩu phải có ít nhất 4 ký tự' });
+    } else if (pwd.length < 8 || pwd.length>128) {
+      return res.status(400).json({ statusCode: 400, message: 'Mật khẩu phải có ít nhất 8 ký tự' });
     } else {
       setStaffPassword(updates,pwd);
     }
   }
 
-  if (updates.credential || updates.phone!==undefined || updates.role!==undefined || updates.active===false)
+  if (updates.credential || (updates.phone!==undefined && updates.phone!==target.phone) ||
+      (updates.role!==undefined && updates.role!==target.role) || updates.active===false ||
+      (updates.storeIds && JSON.stringify(updates.storeIds)!==JSON.stringify(target.storeIds))) {
     delete target.resetInvite;
+    updates.sessions=[];
+  }
   db.users[idx] = { ...db.users[idx], ...updates };
   const updated = db.users[idx];
   const actorUser = getActorUser(req);
@@ -1682,7 +1776,7 @@ api.post('/daily-offer', promotionOwner, (req,res) => {
   const actor = req.promotionOwner;
   const storeId = getStoreId(req);
   const {percent, day, revision, password} = req.body || {};
-  if (!db.stores.some(s => s.id === storeId) || !actor.password || password !== actor.password) {
+  if (!db.stores.some(s => s.id === storeId) || !checkPassword(actor,password)) {
     return res.status(403).json({message:'Kiểm tra cửa hàng và mật khẩu chủ quán.'});
   }
   if (!Number.isInteger(percent) || percent < 0 || percent > 99) {
@@ -1819,6 +1913,11 @@ api.patch('/tables/:id', (req, res) => {
   const body = req.body || {};
   const storeId = table.storeId || getStoreId(req);
 
+  const currentOrder=db.orders.find(o=>o.id===table.activeOrderId);
+  if(currentOrder && (String(body.status).toUpperCase()==='EMPTY'||body.items?.length===0))
+    return res.status(409).json({message:'Hãy thanh toán hoặc hủy đơn trước khi dọn bàn.'});
+  if(currentOrder && body.items && currentOrder.items.some(i=>i.kitchenSentAt || i.kitchenStatus==='SENT') &&
+     getActorUser(req).role!=='OWNER') return res.status(409).json({message:'Đơn đã báo bếp. Hãy dùng Thêm món hoặc nhờ chủ quán.'});
   const offer = dailyOffer(storeId);
   if (body.expectedOrderId !== undefined && (table.activeOrderId ?? null) !== body.expectedOrderId) {
     return res.status(409).json({message:'Bàn đã đổi đơn. Hãy tải lại bàn trước khi lưu.'});
@@ -1942,6 +2041,8 @@ api.patch('/tables/:id', (req, res) => {
 });
 
 api.delete('/tables/:id', (req, res) => {
+  if(db.tables.some(t=>t.id===req.params.id && t.activeOrderId))
+    return res.status(409).json({message:'Bàn còn đơn đang phục vụ.'});
   const idx = db.tables.findIndex((t) => t.id === req.params.id);
   if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy bàn' });
   const [removed] = db.tables.splice(idx, 1);
@@ -2436,6 +2537,8 @@ api.get('/orders/:id', (req, res) => {
 
 api.post('/orders', (req, res) => {
   const storeId = req.body.storeId || getStoreId(req);
+  if(req.body.clientId && db.orders.some(o=>o.clientId===req.body.clientId))
+    return res.status(409).json({message:'Đơn đã tồn tại. Kiểm tra lại trước khi thu tiền.'});
   const offer = dailyOffer(storeId);
   if (!checkOffer(req,res,offer)) return;
   const actorUser = getActorUser(req);
@@ -2693,6 +2796,8 @@ api.post('/orders/:id/pay', (req, res) => {
     return res.status(409).json({ message: 'Đơn không còn gắn với bàn. Vui lòng tải lại.' });
   }
   const actorUser = getActorUser(req);
+  if(!['CASH','VIETQR','CARD','DEBT','TRANSFER','BANK_TRANSFER'].includes(req.body?.method||'CASH'))
+    return res.status(400).json({message:'Phương thức thanh toán không hợp lệ.'});
   const next = { ...order, paid: Number(order.paid || 0) };
   const changed = applyDiscountUpdatesToOrder(next, req.body || {});
   const due = next.total - next.paid;
@@ -2707,7 +2812,7 @@ api.post('/orders/:id/pay', (req, res) => {
 
   const method = req.body.method || 'CASH';
   const paidAt = nowIso();
-  const payment = { id: uid(), method, amount, status: 'SUCCESS', createdAt: paidAt };
+  const payment = { id: uid(), actorName:actorUser.name, method, amount, status: 'SUCCESS', createdAt: paidAt };
   order.payments.push(payment);
 
   if (method === 'DEBT') {
@@ -2811,6 +2916,9 @@ api.post('/orders/:id/cancel', (req, res) => {
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
   if (!['DRAFT','PENDING_PAYMENT'].includes(order.status) || Number(order.paid)>0)
     return res.status(409).json({message:'Không thể hủy đơn đã thu tiền hoặc đã đóng.'});
+  if (order.items?.some(i=>i.kitchenSentAt || i.sentToKitchen || i.kitchenStatus==='SENT') &&
+      getActorUser(req).role!=='OWNER' && !checkPassword(db.users.find(u=>u.active!==false && u.role==='OWNER'),req.body?.ownerPassword))
+    return res.status(403).json({message:'Đơn đã báo bếp. Chủ quán cần xác nhận hủy.'});
   order.status = 'CANCELLED';
   freeTableForOrder(order);
   realtime.to(`store:${order.storeId}`).emit('order.updated', order);
@@ -2932,6 +3040,8 @@ api.post('/orders/:id/vietqr', async (req, res) => {
   if (order.tableId && !db.tables.some(t => t.id === order.tableId && t.activeOrderId === order.id)) {
     return res.status(409).json({ message: 'Đơn không còn gắn với bàn. Vui lòng tải lại.' });
   }
+  if(!['CASH','VIETQR','CARD','DEBT','TRANSFER','BANK_TRANSFER'].includes(req.body?.method||'CASH'))
+    return res.status(400).json({message:'Phương thức thanh toán không hợp lệ.'});
   const next = { ...order, paid: Number(order.paid || 0) };
   const changed = applyDiscountUpdatesToOrder(next, req.body || {});
   const due = next.total - next.paid;
@@ -2962,7 +3072,7 @@ api.post('/orders/:id/vietqr', async (req, res) => {
 
   // Mặc định KHÔNG tự giả lập xác nhận — chỉ đóng QR khi nhận webhook ngân hàng thật
   // (SePay/Casso/PayOS) hoặc thu ngân bấm xác nhận. Chỉ tự giả lập nếu bật DEMO_AUTO_CONFIRM_VIETQR=true.
-  if (process.env.DEMO_AUTO_CONFIRM_VIETQR === 'true') {
+  if (!pgPool && !process.env.RENDER && process.env.DEMO_AUTO_CONFIRM_VIETQR === 'true') {
     setTimeout(() => {
       confirmVietQrPayment(order, bankAccount, `DEMO_SEPAY_${Date.now()}`);
     }, 6000);
@@ -2983,8 +3093,11 @@ api.post('/webhooks/:provider', (req, res) => {
         o.code.toUpperCase().replace(/^QT/, '') === code &&
         ['DRAFT', 'PENDING_PAYMENT'].includes(o.status),
     );
-    if (order && amount >= order.total - order.paid) {
-      confirmVietQrPayment(order, getDefaultBankAccount(), `WH_${Date.now()}`);
+    const reference=String(req.body.id || req.body.referenceCode || '');
+    if (req.body.transferType==='out' || !reference || db.orders.some(o=>o.payments?.some(p=>p.providerTxId==='WH_'+reference)))
+      return res.json({matched:false});
+    if (order && Number.isSafeInteger(amount) && amount>0 && amount === order.total - order.paid) {
+      confirmVietQrPayment(order, getDefaultBankAccount(), 'WH_'+reference);
       return res.json({ matched: true, orderId: order.id, orderCode: order.code });
     }
   }
@@ -2992,15 +3105,69 @@ api.post('/webhooks/:provider', (req, res) => {
 });
 
 // ======================== SHIFTS ========================
+function summarizeShift(shift){
+  const eligible=o=>o.storeId===shift.storeId && o.createdAt>=shift.openedAt && (!shift.closedAt||o.createdAt<=shift.closedAt);
+  const orders=db.orders.filter(o=>o.storeId===shift.storeId);
+  const payments=orders.flatMap(o=>(o.payments||[]).filter(p=>eligible({...p,storeId:o.storeId}) && p.status==='SUCCESS' && p.method!=='DEBT').map(p=>({...p,order:o.id})));
+  const sum=list=>list.reduce((total,p)=>total+Number(p.amount),0);
+  const cashSales=sum(payments.filter(p=>p.method==='CASH'));
+  const movements=db.cashbook.filter(c=>eligible(c)&&c.method==='CASH');
+  const income=sum(movements.filter(c=>c.type==='INCOME'));
+  const expenses=sum(movements.filter(c=>c.type==='EXPENSE'));
+  return {...shift,cashSales,income,expenses,totalSales:sum(payments),nonCash:sum(payments)-cashSales,
+    orderCount:new Set(payments.map(p=>p.order)).size,expectedCash:shift.openingCash+cashSales+income-expenses};
+}
+api.get('/operations',(req,res)=>{
+  const storeId=getStoreId(req);
+  const devices=[];
+  for(const u of db.users)for(const pair of u.sessions||[]){
+    if(pair.expiresAt<=Date.now())continue;
+    devices.push({id:pair.id,name:u.name,device:pair.device,issuedAt:pair.issuedAt,
+      current:pair.accessToken===extractToken(req.headers.authorization),
+      online:[...realtime.sockets.values()].some(s=>s.data.session===pair.accessToken)});
+  }
+  const day=t=>new Date(new Date(t).getTime()+25200000).toISOString().slice(0,10);
+  const today=day(Date.now()),yesterday=day(Date.now()-86400000);
+  const staff=new Map(),hours=new Map(),items=new Map();
+  const add=(map,k,n)=>map.set(k,(map.get(k)||0)+n);
+  let sales=0,previous=0,discount=0;
+  for(const o of db.orders.filter(o=>o.storeId===storeId&&o.status==='PAID')){
+    const date=o.payments?.at(-1)?.createdAt||o.createdAt;
+    if(!Number.isFinite(Date.parse(date)))continue;
+    if(day(date)===yesterday)previous+=Number(o.total);
+    if(day(date)!==today)continue;
+    sales+=Number(o.total);discount+=Number(o.discount||0);
+    add(staff,o.payments?.at(-1)?.actorName||o.createdByName||'Khác',Number(o.total));
+    add(hours,((new Date(date).getUTCHours()+7)%24)+'h',1);
+    for(const it of o.items||[])add(items,it.productName||it.name||'Khác',Number(it.qty));
+  }
+  const sort=m=>[...m].sort((a,b)=>b[1]-a[1]);
+  res.json({today,sales,previous,discount,staff:sort(staff),hours:sort(hours),items:sort(items),devices,
+    audit:db.audit.filter(a=>a.storeId===storeId).slice(0,100)});
+});
+api.post('/operations/revoke',(req,res)=>{
+  const user=db.users.find(u=>u.sessions?.some(p=>p.id===req.body?.id));
+  const pair=user?.sessions.find(p=>p.id===req.body.id);
+  if(!pair || !pair.id || pair.accessToken===extractToken(req.headers.authorization))
+    return res.status(409).json({message:'Phiên không còn tồn tại hoặc đang sử dụng.'});
+  user.sessions=user.sessions.filter(p=>p!==pair);
+  for(const socket of realtime.sockets.values()) if(socket.data.session===pair.accessToken){
+    socket.emit('session.revoked');socket.disconnect(true);
+  }
+  emitDataChanged(getStoreId(req),'sessions','revoked',getActorUser(req),{id:user.id});
+  res.json({ok:true});
+});
 api.get('/shifts/current', (req, res) => {
   const storeId = getStoreId(req);
   const open = db.shifts.find((s) => s.storeId === storeId && s.status === 'OPEN') || null;
-  res.json(open);
+  res.json(open ? summarizeShift(open) : null);
 });
-api.get('/shifts', (req, res) => res.json(paged(db.shifts, req)));
+api.get('/shifts', (req, res) => res.json(paged(db.shifts.filter(x=>x.storeId===getStoreId(req)), req)));
 api.post('/shifts/open', (req, res) => {
   const storeId = req.body.storeId || getStoreId(req);
   const actorUser = getActorUser(req);
+  if (db.shifts.some(x=>x.storeId===storeId && x.status==='OPEN'))return res.status(409).json({message:'Đang có ca mở.'});
+  if (!Number.isSafeInteger(req.body.openingCash) || req.body.openingCash<0) return res.status(400).json({message:'Kiểm tra tiền đầu ca.'});
   const shift = {
     id: uid(),
     storeId,
@@ -3030,8 +3197,15 @@ api.post('/shifts/:id/close', (req, res) => {
   const s = db.shifts.find((x) => x.id === req.params.id);
   if (!s) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy ca' });
   const actorUser = getActorUser(req);
+  if(s.status!=='OPEN')return res.status(409).json({message:'Ca đã đóng.'});
+  if(!Number.isSafeInteger(req.body.closingCash)||req.body.closingCash<0)return res.status(400).json({message:'Kiểm tra tiền thực đếm.'});
+  const live=summarizeShift(s);
+  if(req.body.expectedCash!=null && req.body.expectedCash!==live.expectedCash)
+    return res.status(409).json({message:'Số tiền đã thay đổi, tải lại trước khi chốt.'});
+  Object.assign(s,live,{difference:req.body.closingCash-live.expectedCash,closedBy:actorUser.name});
   s.status = 'CLOSED';
   s.closingCash = Number(req.body.closingCash ?? s.expectedCash);
+  s.note=String(req.body.note||'').slice(0,300);
   s.closedAt = nowIso();
   const shiftStoreId = s.storeId || getStoreId(req);
   pushAndBroadcastNotification(shiftStoreId, {
@@ -3396,7 +3570,7 @@ api.put('/salary-account/:id',salaryOwner,(req,res)=>{
   const employee=db.users.find(u=>u.id===req.params.id);
   if (!employee) return res.status(404).json({message:'Không tìm thấy nhân viên.'});
   const {bankBin,accountNo,accountName,revision,confirmPassword}=req.body || {};
-  if (!req.salaryOwner.password || req.salaryOwner.password!==confirmPassword)
+  if (!checkPassword(req.salaryOwner,confirmPassword))
     return res.status(403).json({message:'Sai mật khẩu chủ quán.'});
   if ((employee.salaryBank?.revision || '')!==revision)
     return res.status(409).json({message:'Tài khoản đã thay đổi. Đóng và mở lại để kiểm tra.'});
@@ -3821,7 +3995,7 @@ api.post('/admin/reset-data', (req, res) => {
   const owner = db.users.find((u) => u.id === 'user-1') || db.users.find((u) => u.role === 'OWNER');
   const password = String(req.body?.password ?? '');
 
-  if (!owner || !password || String(owner.password || '') !== password) {
+  if (!owner || !password || !checkPassword(owner,password)) {
     return res.status(401).json({
       statusCode: 401,
       message: 'Mật khẩu chủ sở hữu không đúng',
@@ -3833,7 +4007,7 @@ api.post('/admin/reset-data', (req, res) => {
     email: owner.email || process.env.POS_OWNER_EMAIL || '',
     name: owner.name || 'Chủ quán',
     phone: owner.phone || process.env.POS_OWNER_PHONE || '',
-    password: owner.password,
+    password: '', credential:owner.credential, sessions:owner.sessions,
     role: 'OWNER',
     storeIds: ['store-1'],
     active: true,
@@ -3940,16 +4114,26 @@ api.post('/admin/restore', async (req, res) => {
   }
 
   if (mode === 'replace') {
+    if (!Array.isArray(rawSnapshot.users) || !Array.isArray(rawSnapshot.stores) || !rawSnapshot.stores.length ||
+        !Array.isArray(rawSnapshot.orders) || !Array.isArray(rawSnapshot.products) ||
+        !rawSnapshot.users.some(u=>u?.id===actorUser.id && u.role==='OWNER'))
+      return res.status(400).json({message:'Bản sao thiếu dữ liệu hoặc khác chủ quán.'});
+    rawSnapshot.users=rawSnapshot.users.map(u=>u.id===actorUser.id?actorUser:{...u,sessions:[]});
     hydrateDbState(rawSnapshot);
+    protectUsers();
   } else {
     // A merge must not replace the active owner password.
     mergeArrayByKeys(db.stores, rawSnapshot.stores, [
       (s) => s?.code,
     ]);
-    mergeArrayByKeys(db.users, rawSnapshot.users, [
+    const staff=(rawSnapshot.users||[]).filter(u=>['CASHIER','MANAGER'].includes(u.role) &&
+      !db.users.some(x=>x.id===u.id || (u.phone && normalizePhone(x.phone)===normalizePhone(u.phone)) ||
+      (u.email && x.email?.toLowerCase()===u.email.toLowerCase()))).map(u=>({...u,sessions:[]}));
+    mergeArrayByKeys(db.users, staff, [
       (u) => normalizePhone(u?.phone),
       (u) => (u?.email ? String(u.email).trim().toLowerCase() : ''),
     ]);
+    protectUsers();
     mergeArrayByKeys(db.areas, rawSnapshot.areas, [
       (a) => a?.name,
     ]);
@@ -4085,19 +4269,40 @@ api.get('/reports/inventory-value', (req, res) => {
 
 // ======================== SYNC & DEVICES ========================
 api.post('/sync/push', (req, res) => {
-  const synced = [];
-  let added = 0;
-  for (const o of req.body?.orders || []) {
-    if (!db.orders.find((x) => x.clientId === o.clientId)) {
-      db.orders.unshift({ ...o, id: uid(), code: `QT${orderSeq++}`, status: 'PAID', createdAt: nowIso() });
-      added += 1;
+  const actor=getActorUser(req),storeId=getStoreId(req),syncedOrders=[],syncedCustomers=[],conflicts=[];
+  if(!Array.isArray(req.body?.orders||[])||!Array.isArray(req.body?.customers||[]))return res.sendStatus(400);
+  for(const o of req.body?.orders||[]){
+    if(!o || typeof o.clientId!=='string'||!o.clientId)continue;
+    const hash=crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex');
+    const existing=db.orders.find(x=>x.clientId===o.clientId);
+    if(existing){
+      if(existing.offlineDigest===hash && existing.storeId===storeId)syncedOrders.push(o.clientId);
+      else conflicts.push(o.clientId);
+      continue;
     }
-    synced.push(o.clientId);
+    const method=o.paymentMethod||o.payments?.[0]?.method;
+    const valid=Array.isArray(o.items)&&o.items.length&&o.items.every(i=>i&&Number.isSafeInteger(i.price)&&i.price>=0&&Number.isFinite(i.qty)&&i.qty>0);
+    const subtotal=valid?o.items.reduce((s,i)=>s+i.qty*i.price,0):0;
+    if(!valid || (o.storeId && o.storeId!==storeId) || o.tableId || !Number.isSafeInteger(o.total) || o.total<=0 ||
+      o.total!==o.paid || subtotal!==o.subtotal || subtotal-Number(o.discount||0)!==o.total ||
+      !['CASH','CARD'].includes(method) || o.status==='CANCELLED'){
+      conflicts.push(o.clientId);continue;
+    }
+    const createdAt=nowIso();
+    const saved={id:uid(),code:'QT'+orderSeq++,storeId,clientId:o.clientId,offlineDigest:hash,
+      orderType:o.orderType==='TAKEAWAY'?'TAKEAWAY':'DINE_IN',createdById:actor.id,createdByName:actor.name,
+      items:o.items,subtotal,total:o.total,paid:o.total,discount:subtotal-o.total,debt:0,status:'PAID',note:o.note,
+      createdAt,offlineAt:o.createdAt,payments:[{id:uid(),amount:o.total,method,status:'SUCCESS',actorName:actor.name,createdAt}]};
+    db.orders.unshift(saved);syncedOrders.push(o.clientId);
+    emitDataChanged(storeId,'orders','synced',actor,{id:saved.id});
   }
-  if (added > 0) {
-    emitDataChanged(getStoreId(req), 'orders', 'synced', getActorUser(req), { count: added });
+  for(const c of req.body?.customers||[]){
+    if(!c?.clientId || !c.name || !c.phone)continue;
+    const old=db.customers.find(x=>x.clientId===c.clientId || normalizePhone(x.phone)===normalizePhone(c.phone));
+    if(!old)db.customers.unshift({id:uid(),clientId:c.clientId,storeId,name:String(c.name),phone:normalizePhone(c.phone),debt:0,points:0});
+    if(!old || (old.storeId===storeId && old.clientId===c.clientId && old.name===c.name && old.phone===normalizePhone(c.phone)))syncedCustomers.push(c.clientId);
   }
-  res.json({ syncedOrders: synced, syncedCustomers: [] });
+  res.json({syncedOrders,syncedCustomers,conflicts});
 });
 
 api.get('/sync/pull', (_req, res) => {
@@ -4107,7 +4312,7 @@ api.get('/sync/pull', (_req, res) => {
     categories: db.categories,
     areas: db.areas,
     tables: db.tables.map(enrichTable),
-    einvoiceConfig: db.einvoiceConfig,
+    einvoiceConfig: {...db.einvoiceConfig,password:'',digitalSignature:undefined},
     serverTime: nowIso(),
   });
 });
@@ -4456,8 +4661,20 @@ app.get('*', (_req, res) => {
   res.sendFile(path.join(WEB_DIST, 'index.html'));
 });
 
+async function dailySnapshot(){
+  const key = 'daily:'+new Date(Date.now()+7*3600000).toISOString().slice(0,10);
+  await pgPool.query(`INSERT INTO quanthit_state (id,payload,revision)
+    SELECT $1,payload,revision FROM quanthit_state WHERE id='main' ON CONFLICT(id) DO NOTHING`,[key]);
+  await pgPool.query("DELETE FROM quanthit_state WHERE id LIKE 'daily:%' AND updated_at < now()-interval '31 days'");
+}
 async function boot() {
   await initPgStorage();
+  protectUsers();
+  if (pgPool) {
+    if(!await posStorage.save()) throw Error('Không lưu được tài khoản');
+    await dailySnapshot();
+    setInterval(()=>dailySnapshot().catch(()=>console.error('Lỗi sao lưu ngày')),3600000).unref();
+  } else saveDbToDisk(true);
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`\n=============================================================`);
     console.log(`  Quan Thit POS Server đang chạy!`);

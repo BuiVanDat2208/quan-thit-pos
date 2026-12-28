@@ -89,16 +89,21 @@ class SyncService {
       final pendingOrders = await localDb.getPendingOrders();
       final pendingCustomers = await localDb.getPendingCustomers();
       if (pendingOrders.isNotEmpty || pendingCustomers.isNotEmpty) {
-        await api.post('/sync/push', {
+        final pushed = await api.post('/sync/push', {
           'orders': pendingOrders,
           'customers': pendingCustomers,
         });
-        await localDb.markOrdersSynced(
-          pendingOrders.map((e) => e['clientId'].toString()).toList(),
-        );
-        await localDb.markCustomersSynced(
-          pendingCustomers.map((e) => e['clientId'].toString()).toList(),
-        );
+        final ack = asMap(pushed.data);
+        final orders = pendingOrders.map((e)=>e['clientId'].toString())
+            .where((id)=>unwrapList(ack['syncedOrders']).contains(id)).toList();
+        final customers = pendingCustomers.map((e)=>e['clientId'].toString())
+            .where((id)=>unwrapList(ack['syncedCustomers']).contains(id)).toList();
+        await localDb.markOrdersSynced(orders);
+        await localDb.markCustomersSynced(customers);
+        if (orders.length != pendingOrders.length || customers.length != pendingCustomers.length) {
+          await refreshPendingCount();
+          throw Exception('Còn dữ liệu cần đối chiếu. Không thu lại tiền.');
+        }
       }
 
       // 2. Pull updates since last sync

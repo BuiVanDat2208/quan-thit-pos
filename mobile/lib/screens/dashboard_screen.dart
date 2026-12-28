@@ -100,6 +100,87 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
   }
 
+  Future<void> _operations() async {
+    final api = ref.read(apiClientProvider);
+    try {
+      final data = asMap((await api.get('/operations')).data);
+      if (!mounted) return;
+      final sessions = unwrapList(data['devices']).map(asMap).toList();
+      final audit = unwrapList(data['audit']).map(asMap);
+      final id = await showDialog<String>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('Quản lý quán'),
+          scrollable: true,
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Đã thu hôm nay  ${fmtMoney(data["sales"])}',
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              Text('Hôm qua  ${fmtMoney(data["previous"])}'),
+              Text('Giảm giá  ${fmtMoney(data["discount"])}'),
+              for (final section in const {'staff':'Theo người thu', 'items':'Món bán chạy', 'hours':'Số đơn theo giờ'}.entries)
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text(section.value),
+                  children: [
+                    for (final row in unwrapList(data[section.key]))
+                      ListTile(contentPadding: EdgeInsets.zero,
+                        title: Text('${row[0]}'),
+                        subtitle: Text(section.key == 'staff' ? fmtMoney(row[1]) : fmtNum(row[1]))),
+                  ],
+                ),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text('Thiết bị (${sessions.length})'),
+                children: [
+                  for (final s in sessions)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text('${s["name"]} · ${s["device"]}'),
+                      subtitle: Text('${s["online"] == true ? "Đang kết nối" : "Ngoại tuyến"}\n${dateTimeFmt.format(DateTime.fromMillisecondsSinceEpoch(s["issuedAt"]))}'),
+                      trailing: s['current'] == true ? const Icon(Icons.check_circle_outline)
+                        : IconButton(icon: const Icon(Icons.logout), tooltip: 'Đăng xuất máy này',
+                            onPressed: () => Navigator.pop(dialog, s['id'])),
+                    ),
+                ],
+              ),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: const Text('Nhật ký gần đây'),
+                children: [
+                  for (final a in audit.take(30))
+                    ListTile(contentPadding: EdgeInsets.zero,
+                      title: Text('${a["actor"]} · ${a["ref"] ?? a["resource"]}'),
+                      subtitle: Text('${a["action"]} · ${dateTimeFmt.format(DateTime.parse(a["at"]).toLocal())}\n${a["items"] ?? ""} ${a["total"] == null ? "" : fmtMoney(a["total"])}')),
+                ],
+              ),
+            ],
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Đóng'))],
+        ),
+      );
+      if (id == null || !mounted) return;
+      final selected = sessions.firstWhere((s) => s['id'] == id);
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (d) => AlertDialog(
+          title: const Text('Đăng xuất từ xa?'),
+          content: Text('${selected["name"]} · ${selected["device"]} sẽ cần đăng nhập lại.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(d), child: const Text('Hủy')),
+            FilledButton(onPressed: () => Navigator.pop(d,true), child: const Text('Đăng xuất')),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      await api.post('/operations/revoke', {'id':id});
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã thu hồi phiên đăng nhập.')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(apiErrorMessage(e))));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -321,6 +402,15 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           ),
           const SizedBox(height: 14),
 
+          if (auth.user?.isOwner == true && !settings.standaloneMode)
+            Padding(
+              padding: const EdgeInsets.only(bottom:12),
+              child: OutlinedButton.icon(
+                icon: const Icon(Icons.admin_panel_settings_outlined),
+                onPressed: _operations,
+                label: const Text('Báo cáo, thiết bị và nhật ký'),
+              ),
+            ),
           // 4 chỉ số dòng tiền trực tiếp đồng bộ (hiển thị cho cả Chủ quán, Quản lý & Nhân viên)
           Row(
             children: [

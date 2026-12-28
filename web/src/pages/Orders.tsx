@@ -88,7 +88,7 @@ export default function Orders() {
   };
 
   const payMut = useMutation({
-    mutationFn: () => api.post(`/orders/${payModal?.id}/pay`, { method: payMethod, amount: Math.round(Number(payAmount)) }),
+    mutationFn: () => api.post(`/orders/${payModal?.id}/pay`, { expectedTotal:payModal?.total, method: payMethod, amount: Math.round(Number(payAmount)) }),
     onSuccess: () => {
       if (payModal) {
         alertPaymentReceived({
@@ -108,8 +108,12 @@ export default function Orders() {
     onError: (e) => toast.error(errMsg(e)),
   });
 
+  const [approval,setApproval]=useState('');
+  const [ask,setAsk]=useState(false);
+  const owner=useAuth(s=>s.user?.role==='OWNER');
   const cancelMut = useMutation({
-    mutationFn: (id: string) => api.post(`/orders/${id}/cancel`, {}),
+    mutationFn: (id: string) => api.post(`/orders/${id}/cancel`, {ownerPassword:approval,expectedTotal:detail?.total}),
+    onSettled:()=>{setAsk(false);setApproval('');},
     onSuccess: () => {
       toast.success('Đã huỷ đơn hàng');
       setDetail(null);
@@ -215,11 +219,11 @@ export default function Orders() {
           detail && (
             <div className="flex w-full flex-wrap justify-between gap-2">
               <div className="flex gap-2">
-                {detail.status === 'PENDING_PAYMENT' && !Number(detail.paid) && (
+                {['DRAFT','PENDING_PAYMENT'].includes(detail.status) && !Number(detail.paid) && (
                   <button
                     className="btn-danger"
                     disabled={cancelMut.isPending}
-                    onClick={() => confirm('Huỷ đơn hàng này?') && cancelMut.mutate(detail.id)}
+                    onClick={()=>setAsk(true)}
                   >
                     Huỷ đơn
                   </button>
@@ -335,6 +339,12 @@ export default function Orders() {
             </select>
           </div>
         </div>
+      </Modal>
+      <Modal open={ask} onClose={()=>{setAsk(false);setApproval('');}} title="Xác nhận hủy đơn">
+        <p className="mb-3">{detail?.code} · {money(detail?.total||0)}</p>
+        {!owner && <label>Chủ quán nhập mật khẩu nếu đơn đã báo bếp
+          <input type="password" autoComplete="off" className="input my-3" value={approval} onChange={e=>setApproval(e.target.value)}/></label>}
+        <button className="btn-primary w-full" disabled={!detail||cancelMut.isPending} onClick={()=>detail&&cancelMut.mutate(detail.id)}>Xác nhận hủy</button>
       </Modal>
     </div>
   );

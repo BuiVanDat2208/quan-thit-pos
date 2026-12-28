@@ -122,6 +122,10 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
 
     _userPermissionsSub =
         socket.userPermissionsUpdatedStream.listen((payload) async {
+      if (payload['revoked']==true) {
+        await ref.read(authProvider.notifier).forceLogout();
+        return;
+      }
       final currentUser = ref.read(authProvider).user;
       if (currentUser == null) return;
 

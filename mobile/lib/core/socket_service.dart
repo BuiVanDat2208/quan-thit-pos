@@ -158,6 +158,7 @@ class SocketService {
       }
     });
 
+    _socket!.on('session.revoked', (_) => _userPermissionsUpdatedCtrl.add({'revoked':true}));
     _socket!.on('user.permissions.updated', (data) {
       final map = asMap(data);
       if (map.isNotEmpty) _userPermissionsUpdatedCtrl.add(map);

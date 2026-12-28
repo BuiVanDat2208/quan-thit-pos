@@ -250,11 +250,19 @@ class _OrderDetailSheetState extends ConsumerState<_OrderDetailSheet> {
   }
 
   Future<void> _actionOrder(String endpoint, String label) async {
+    String approval = '';
+    final staff = ref.read(authProvider).user?.role != 'OWNER';
     final confirm = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: Text('$label đơn hàng'),
-        content: Text('Xác nhận $label đơn ${widget.order.code}?'),
+        scrollable:true,
+        content: Column(mainAxisSize: MainAxisSize.min,children:[
+          Text('Xác nhận $label đơn ${widget.order.code}?'),
+          if(staff && endpoint=='cancel') TextField(obscureText:true,enableSuggestions:false,
+            onChanged:(v)=>approval=v,decoration:const InputDecoration(
+              labelText:'Mật khẩu chủ quán',helperText:'Cần khi đơn đã báo bếp')),
+        ]),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -281,7 +289,7 @@ class _OrderDetailSheetState extends ConsumerState<_OrderDetailSheet> {
       } else {
         await ref
             .read(apiClientProvider)
-            .post('/orders/${widget.order.id}/$endpoint');
+            .post('/orders/${widget.order.id}/$endpoint',{'ownerPassword':approval,'expectedTotal':widget.order.total});
       }
       widget.onChanged();
       if (mounted) {

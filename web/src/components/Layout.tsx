@@ -707,6 +707,10 @@ export default function Layout() {
     const onDisconnect = () => {
       setSocketConnected(false);
     };
+    const revoked=()=>{if(useAuth.getState().accessToken===accessToken){
+      logoutLocal();qc.clear();nav('/login',{replace:true});
+    }};
+    s.on('session.revoked',revoked);
     s.on('connect', onConnect);
     s.on('disconnect', onDisconnect);
     s.on('sync.money', handleSyncMoney);
@@ -729,6 +733,7 @@ export default function Layout() {
         window.clearTimeout(mirrorSaveTimerRef.current);
         mirrorSaveTimerRef.current = null;
       }
+      s.off('session.revoked',revoked);
       s.off('connect', onConnect);
       s.off('disconnect', onDisconnect);
       s.off('sync.money', handleSyncMoney);

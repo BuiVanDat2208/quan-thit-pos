@@ -67,13 +67,15 @@ export async function syncNow(): Promise<number> {
   try {
     const orders = await pendingOrders();
     if (!orders.length) return 0;
-    await api.post('/sync/push', { orders, customers: [] });
+    const {data}=await api.post('/sync/push', { orders, customers: [] });
+    const accepted=orders.filter(o=>Array.isArray(data.syncedOrders)&&data.syncedOrders.includes(o.clientId));
     const d = await db();
     const tx = d.transaction('orders', 'readwrite');
-    await Promise.all(orders.map((o) => tx.store.delete(o.clientId)));
+    await Promise.all(accepted.map((o) => tx.store.delete(o.clientId)));
     await tx.done;
     await notify();
-    return orders.length;
+    if(accepted.length!==orders.length) throw new Error('Còn đơn chờ đối chiếu. Không thu lại tiền.');
+    return accepted.length;
   } finally {
     syncing = false;
   }

@@ -10,6 +10,7 @@ interface Shift {
   id: string;
   openedAt?: string;
   closedAt?: string;
+  income?:number;expenses?:number;nonCash?:number;userName?:string;
   openingCash: number;
   closingCash?: number | null;
   expectedCash?: number | null;
@@ -32,7 +33,7 @@ export default function Shifts() {
   const [note, setNote] = useState('');
 
   const { data: current, isLoading } = useQuery({
-    queryKey: ['shift-current', storeId],
+    queryKey: ['shift-current', storeId],refetchInterval:15000,
     queryFn: async () => {
       try {
         const res = (await api.get('/shifts/current')).data;
@@ -67,6 +68,7 @@ export default function Shifts() {
   const closeMut = useMutation({
     mutationFn: () =>
       api.post(`/shifts/${current?.id}/close`, {
+        expectedCash:current?.expectedCash,
         closingCash: Math.round(Number(closingCash)),
         note: note || undefined,
       }),
@@ -97,7 +99,7 @@ export default function Shifts() {
                 Đang trong ca
               </span>
               <div className="mt-1 text-sm text-slate-600">
-                Mở ca lúc: <b>{dt(current.openedAt)}</b> • Nhân viên: <b>{current.user?.name || current.user?.email || 'Hiện tại'}</b>
+                Mở ca lúc: <b>{dt(current.openedAt)}</b> • Nhân viên: <b>{current.userName || current.user?.name || current.user?.email || 'Hiện tại'}</b>
               </div>
             </div>
             <button
@@ -112,6 +114,12 @@ export default function Shifts() {
             </button>
           </div>
 
+          <div className="flex flex-wrap gap-3 rounded-xl bg-stone-50 p-3 text-sm">
+            <span>Bán tiền mặt <b>{money(current.cashSales??0)}</b></span>
+            <span>Thẻ và chuyển khoản <b>{money(current.nonCash??0)}</b></span>
+            <span>Thu khác <b>{money(current.income??0)}</b></span>
+            <span>Chi tiền mặt <b>{money(current.expenses??0)}</b></span>
+          </div>
           <div className="grid gap-3 sm:grid-cols-4">
             <div className="rounded-lg bg-slate-50 p-3">
               <div className="text-xs text-slate-500">Tiền đầu ca</div>

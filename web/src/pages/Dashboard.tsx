@@ -305,6 +305,7 @@ export default function Dashboard() {
           </button>
         </div>
       </section>
+      {user?.role==="OWNER" && !useAuth.getState().standaloneMode && <OwnerPanel branch={storeId}/>}
 
       {/* Compact 2x2 KPI Grid — Warm Blush Cards matching Android Flutter 1-to-1 */}
       <section>
@@ -561,4 +562,71 @@ export default function Dashboard() {
       </div>
     </div>
   );
+}
+
+type Summary = {
+  today:string; sales:number; previous:number; discount:number;
+  items:[string,number][]; staff:[string,number][]; hours:[string,number][];
+  devices:{id:string;name:string;device:string;current:boolean;online:boolean;issuedAt:number}[];
+  audit:{at:string;actor:string;action:string;resource:string;ref?:string;items?:string;total?:number;paid?:number;discount?:number}[];
+};
+const actions:Record<string,string>={created:'Tạo',updated:'Cập nhật',paid:'Thu tiền',cancelled:'Hủy',deleted:'Xóa',opened:'Mở',closed:'Đóng',revoked:'Đăng xuất',activated:'Kích hoạt',synced:'Đồng bộ',password_changed:'Đổi mật khẩu',items_added:'Thêm món'};
+const areas:Record<string,string>={orders:'đơn hàng',shifts:'ca',sessions:'thiết bị',users:'nhân viên',tables:'bàn',cashbook:'sổ quỹ',payroll:'lương',products:'món',promotions:'khuyến mại'};
+function OwnerPanel({branch}:{branch:string|null}){
+  const [open,setOpen]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const {data,refetch,isError}=useQuery<Summary>({
+    queryKey:['operations',branch],enabled:open,refetchInterval:open?15000:false,
+    queryFn:async()=>(await api.get('/operations')).data
+  });
+  async function revoke(id:string){
+    if(busy||!window.confirm('Đăng xuất thiết bị này? Người dùng cần đăng nhập lại.'))return;
+    setBusy(true);setError('');
+    try{await api.post('/operations/revoke',{id});await refetch();}
+    catch{setError('Không đăng xuất được. Hãy tải lại danh sách.');}
+    finally{setBusy(false);}
+  }
+  const groups:[string,[string,number][]][] = data ? [
+    ['Doanh thu (đ)',[['Hôm nay',data.sales],['Hôm qua',data.previous],['Giảm giá hôm nay',data.discount]]],
+    ['Theo người thu (đ)',data.staff],['Món bán chạy (số lượng)',data.items],['Khung giờ thanh toán (đơn)',data.hours]
+  ] : [];
+  function exportReport(print:boolean){
+    if(!data)return;
+    const rows=groups.flatMap(([title,list])=>[[title,''],...list]);
+    const esc=(v:string|number)=>String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    if(print){
+      const w=window.open('','_blank');
+      if(!w){setError('Hãy cho phép mở cửa sổ in.');return;}
+      w.opener=null;
+      w.document.write('<!doctype html><meta charset="utf-8"><title>Quán Thịt POS</title><style>body{font:15px sans-serif}table{width:100%;border-collapse:collapse}td{padding:9px;border-bottom:1px solid #ddd}td+td{text-align:right}</style><h2>Quán Thịt · '+esc(data.today)+'</h2><table>'+rows.map(([a,b])=>'<tr><td>'+esc(a)+'</td><td>'+esc(b)+'</td></tr>').join('')+'</table>');
+      w.document.close();w.focus();w.print();return;
+    }
+    const xml='<?xml version="1.0" encoding="UTF-8"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Doanh thu"><Table><Column ss:Width="220"/><Column ss:Width="120"/>'+rows.map(row=>'<Row>'+row.map(v=>'<Cell><Data ss:Type="'+(typeof v==='number'?'Number':'String')+'">'+esc(v)+'</Data></Cell>').join('')+'</Row>').join('')+'</Table></Worksheet></Workbook>';
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([xml],{type:'application/vnd.ms-excel'}));a.download='Bao-cao-'+data.today+'.xml';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+  }
+  return <section className="card space-y-3">
+    <button className="flex min-h-11 w-full items-center justify-between gap-2 text-left font-bold text-brand-800" aria-expanded={open} onClick={()=>setOpen(!open)}>Báo cáo, thiết bị và nhật ký <span>{open?'−':'+'}</span></button>
+    {open && <>
+      {isError || error ? <p role="alert">{error||'Không thể tải dữ liệu mới.'}</p>:null}
+      {!data&&!isError&&<p>Đang tải…</p>}
+      {data&&<>
+        <div className="flex flex-wrap gap-2"><button className="btn-outline" onClick={()=>exportReport(false)}>Excel XML</button><button className="btn-outline" onClick={()=>exportReport(true)}>In / Lưu PDF</button></div>
+        <div className="grid gap-3 md:grid-cols-2">{groups.map(([title,list])=><article key={title} className="rounded-2xl bg-stone-50 p-3">
+          <h3 className="font-semibold">{title}</h3>
+          {list.length===0&&<p className="text-sm">Chưa có đơn đã thanh toán</p>}
+          {list.map(([label,value])=><div className="flex justify-between gap-3 py-1 text-sm" key={label}><span>{label}</span><b>{Number(value).toLocaleString('vi-VN')}</b></div>)}
+        </article>)}</div>
+        <details><summary className="cursor-pointer py-3 font-bold">Thiết bị đăng nhập ({data.devices.length})</summary>
+        {data.devices.map(d=><div key={d.id} className="flex flex-wrap items-center justify-between gap-2 border-t py-3 text-sm">
+          <div><b>{d.name} · {d.device}</b><br/>{d.online?'Đang kết nối':'Ngoại tuyến'} · {new Date(d.issuedAt).toLocaleString('vi-VN')}</div>
+          {d.current?'Máy này':<button className="btn-outline" disabled={busy} onClick={()=>revoke(d.id)}>Đăng xuất</button>}</div>)}</details>
+        <details><summary className="cursor-pointer py-3 font-bold">Nhật ký gần đây</summary>
+        {data.audit.map((r,i)=><div className="border-t py-2 text-sm" key={i}><b>{r.actor} · {actions[r.action]||r.action} {areas[r.resource]||r.resource}</b>
+          <div>{new Date(r.at).toLocaleString('vi-VN')} · {r.ref}</div>
+          {r.items&&<p>{r.items}</p>}{r.total!=null&&<p>Tổng {money(r.total)} · Giảm {money(r.discount||0)} · Đã thu {money(r.paid||0)}</p>}
+        </div>)}</details>
+      </>}
+    </>}
+  </section>;
 }
