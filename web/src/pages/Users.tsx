@@ -102,31 +102,29 @@ export default function Users() {
 
   const stats = useMemo(() => {
     const all = data || [];
-    const activeCount = all.filter((u) => getIsActive(u)).length;
-    const lockedCount = all.length - activeCount;
+    const activeCount = all.filter((u) => getIsActive(u) && !u.pendingActivation).length;
+    const lockedCount = all.filter((u) => !getIsActive(u)).length;
     return { total: all.length, activeCount, lockedCount };
   }, [data]);
 
-  const [draft,setDraft] = useState<{phone:string;body:string;until:number}|null>(null);
+  const [draft,setDraft] = useState<{phone:string;body:string;until:number;name:string}|null>(null);
   const [recipient,setRecipient] = useState('');
-  const [device,setDevice] = useState(true);
+  const [copied,setCopied] = useState(false);
+  const [fallback,setFallback] = useState(false);
   useEffect(()=>{
     if (!draft) return;
+    const expire = () => { if (Date.now() >= draft.until) setDraft(null); };
     const timer=window.setTimeout(()=>setDraft(null),Math.max(0,Math.min(600000,draft.until-Date.now())));
-    return ()=>window.clearTimeout(timer);
+    document.addEventListener('visibilitychange',expire);
+    return ()=>{window.clearTimeout(timer);document.removeEventListener('visibilitychange',expire);};
   },[draft]);
-  const [sms, setSms] = useState(false);
+  const [useInvite, setUseInvite] = useState(false);
   const [ownerPass, setOwnerPass] = useState('');
-  const status = useQuery({
-    queryKey:['staff-invitations',currentUser?.id],
-    enabled:currentUser?.role==='OWNER',
-    queryFn:async()=> (await api.get('/staff-invitations/status')).data.configured === true,
-  });
-  const invite = !editing && sms;
+  const invite = !editing && useInvite;
   const openCreateModal = () => {
     setRecipient('');
-    setDevice(!status.data);
-    setSms(currentUser?.role==='OWNER' && !standaloneMode);
+    setCopied(false); setFallback(false);
+    setUseInvite(currentUser?.role==='OWNER' && !standaloneMode);
     setOwnerPass('');
     setEditing(null);
     setShowPw(false);
@@ -159,7 +157,7 @@ export default function Users() {
   const saveMut = useMutation({
     mutationFn: async () => {
       const cleanName = form.name.trim();
-      const cleanPhone = form.phone.trim().replace(/[\s.-]+/g, '');
+      const cleanPhone = form.phone.trim().replace(/[\s().-]+/g, '');
       const cleanEmail = form.email.trim();
       if (!cleanName) throw new Error('Vui lòng nhập họ tên nhân viên');
       if (!cleanPhone) throw new Error('Vui lòng nhập số điện thoại đăng nhập');
@@ -183,10 +181,12 @@ export default function Users() {
 
       if (invite) {
         const result = await api.post('/staff-invitations',{...payload,confirmPassword:ownerPass,
-          delivery:device?'device':'esms',employeeId:recipient||undefined});
+          delivery:'device',channel:'zalo',employeeId:recipient||undefined});
         const {draft:message,...saved}=result.data;
-        if (device && message?.phone && message?.body) setDraft(message);
-        else if (!saved.smsAccepted) throw new Error('Chưa tạo được SMS');
+        if (!message?.body || message.channel!=='zalo' || !/^0[35789]\d{8}$/.test(message.phone) ||
+            message.phone !== cleanPhone.replace(/^\+84/,'0').replace(/[()]/g,'') ||
+            !Number.isFinite(message.until) || message.until <= Date.now()) throw new Error('Kiểm tra lại số điện thoại và thời hạn lời mời.');
+        setDraft(message);
         return saved as StaffRow;
       }
       if (form.password.trim().length < 4) {
@@ -202,7 +202,7 @@ export default function Users() {
 
       setOwnerPass('');
       if (invite) {
-        if (!device) toast.success('eSMS đã tiếp nhận. Mật khẩu tạm có hiệu lực 10 phút.');
+        setShowPw(false);
       } else if (editing) {
         toast.success(`Đã cập nhật thông tin nhân viên ${displayName}`);
       } else {
@@ -288,9 +288,9 @@ export default function Users() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">👥 Quản lý Nhân viên</h1>
+          <h1 className="text-xl font-bold text-slate-900">Nhân viên</h1>
           <p className="text-xs text-slate-500">
-            Tạo tài khoản nhân viên bằng <b>Số điện thoại (SĐT) + Mật khẩu</b> — Email hoàn toàn tùy chọn
+            Quản lý tài khoản, quyền truy cập và lời mời đăng nhập.
           </p>
         </div>
         <button type="button" className="btn-primary shadow-sm" onClick={openCreateModal}>
@@ -299,17 +299,17 @@ export default function Users() {
       </div>
 
       {/* Quick Stats */}
-      <div className="grid grid-cols-3 gap-3">
-        <div className="card py-3">
-          <div className="text-xs text-slate-500">Tổng tài khoản</div>
+      <div className="grid grid-cols-3 gap-2">
+        <div className="rounded-2xl border border-stone-200 bg-white px-3 py-3">
+          <div className="text-xs text-slate-500">Tài khoản</div>
           <div className="mt-0.5 text-2xl font-extrabold text-slate-900">{stats.total}</div>
         </div>
-        <div className="card py-3">
-          <div className="text-xs text-slate-500">Đang hoạt động</div>
+        <div className="rounded-2xl border border-stone-200 bg-white px-3 py-3">
+          <div className="text-xs text-slate-500">Hoạt động</div>
           <div className="mt-0.5 text-2xl font-extrabold text-emerald-600">{stats.activeCount}</div>
         </div>
-        <div className="card py-3">
-          <div className="text-xs text-slate-500">Đang tạm khóa</div>
+        <div className="rounded-2xl border border-stone-200 bg-white px-3 py-3">
+          <div className="text-xs text-slate-500">Đã khóa</div>
           <div className="mt-0.5 text-2xl font-extrabold text-rose-600">{stats.lockedCount}</div>
         </div>
       </div>
@@ -336,13 +336,13 @@ export default function Users() {
 
       {/* Staff List Table */}
       <div className="card overflow-x-auto p-0">
-        <table className="table">
+        <table className="table staff-directory">
           <thead>
             <tr>
               <th>Nhân viên</th>
-              <th>Số điện thoại (Đăng nhập)</th>
+              <th>Điện thoại</th>
               <th>Vai trò</th>
-              <th>Chi nhánh phụ trách</th>
+              <th>Chi nhánh</th>
               <th>Trạng thái</th>
               <th className="text-right">Thao tác</th>
             </tr>
@@ -382,7 +382,7 @@ export default function Users() {
                       )}
                     </div>
                     <div className="text-xs text-slate-400">
-                      {autoEmail ? 'Email tự động' : u.email || '—'}
+                      {!autoEmail && u.email}
                     </div>
                   </td>
                   <td>
@@ -411,17 +411,17 @@ export default function Users() {
                       }`}
                     >
                       <span className={`h-1.5 w-1.5 rounded-full ${active ? 'bg-emerald-500' : 'bg-rose-500'}`} />
-                      {active ? u.pendingActivation ? 'Chờ kích hoạt SMS' : 'Hoạt động' : 'Đã khóa'}
+                      {active ? u.pendingActivation ? 'Chờ kích hoạt' : 'Hoạt động' : 'Đã khóa'}
                     </span>
                   </td>
                   <td className="whitespace-nowrap text-right">
-                    <div className="inline-flex flex-wrap justify-end gap-1.5">
+                    <div className="inline-flex flex-wrap justify-end gap-1.5 whitespace-normal">
                       {currentUser?.role==='OWNER' && !isOwner && <button type="button" className="rounded-lg border bg-rose-50 px-3 py-2 text-xs font-semibold text-brand-800" disabled={bankBusy} onClick={()=>editBank(u)}>Tài khoản lương</button>}
                       {active && !isOwner && u.phone && !standaloneMode && currentUser?.role==='OWNER' && <button type="button"
-                        className="rounded-lg bg-amber-50 px-3 py-2 font-semibold text-amber-900" onClick={()=>{
+                        className="order-first rounded-xl bg-[#075bce] px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800" onClick={()=>{
                           openCreateModal(); setRecipient(u.id);
                           setForm({name,phone:u.phone || '',role:u.role,storeIds:u.storeIds||[],email:'',password:''});
-                        }}>{u.pendingActivation?'Gửi lại SMS':'Gửi SMS đăng nhập'}</button>}
+                        }}>{u.pendingActivation?'Mời lại qua Zalo':'Mời qua Zalo'}</button>}
                       {!isOwner && !u.pendingActivation && <button
                         type="button"
                         className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
@@ -492,27 +492,41 @@ export default function Users() {
           <button className="btn-primary min-h-12 w-full" disabled={bankBusy}>Lưu tài khoản nhận lương</button>
         </form>
       </Modal>}
-      {draft && <Modal open={true} onClose={()=>setDraft(null)} title="Soạn SMS đăng nhập" width="max-w-md">
-        <div className="space-y-4 text-sm">
-          <p className="rounded-2xl bg-[#831c28] p-4 text-white">Gửi đến <strong className="text-lg">{draft.phone}</strong></p>
-          <p>Kiểm tra số người nhận rồi bấm Gửi trong ứng dụng Tin nhắn. Mã có hiệu lực 10 phút kể từ lúc tạo.</p>
-          <a className="btn-primary flex min-h-12 w-full items-center justify-center" href={'sms:'+draft.phone+(/iPhone|iPad|iPod/.test(navigator.userAgent)?'&':'?')+'body='+encodeURIComponent(draft.body)}>Mở Tin nhắn</a>
-          <details><summary className="cursor-pointer font-semibold">Không mở được hoặc thiếu nội dung?</summary>
-            <p className="my-3 select-text break-words rounded-xl bg-stone-100 p-3">{draft.body}</p>
-            <button type="button" className="btn-outline w-full" onClick={async()=>{try{await navigator.clipboard.writeText(draft.body);toast.success('Đã sao chép. Dán vào Tin nhắn.');}catch{toast.error('Hãy chọn nội dung và sao chép.');}}}>Sao chép nội dung</button>
-          </details>
-          <button type="button" className="btn-outline w-full" onClick={()=>setDraft(null)}>Đóng</button>
+      {draft && <Modal open onClose={()=>setDraft(null)} title="Mời riêng qua Zalo" width="max-w-md">
+        <div className="space-y-4 text-sm leading-6 text-slate-700">
+          <div className="flex items-center gap-3 rounded-2xl bg-blue-50 p-4">
+            <img src={import.meta.env.BASE_URL+'logo.jpg'} alt="" className="h-12 w-12 shrink-0 rounded-xl bg-white object-contain" />
+            <div className="min-w-0">
+              <p className="break-words text-lg font-bold text-slate-900">{draft.name}</p>
+              <p className="text-base font-semibold tabular-nums text-blue-800">{draft.phone}</p>
+            </div>
+          </div>
+          <p>Mã dùng một lần, có hiệu lực 10 phút. Chỉ dán vào cuộc trò chuyện riêng sau khi kiểm tra đúng người.</p>
+          <div className="space-y-2">
+            <button type="button" className="btn min-h-12 w-full bg-[#075bce] text-white" onClick={async()=>{
+              if(Date.now()>=draft.until) return setDraft(null);
+              try {await navigator.clipboard.writeText(draft.body);setCopied(true);}
+              catch {setFallback(true);}
+            }}>{copied?'Đã sao chép · Sao chép lại':'1. Sao chép lời mời'}</button>
+            <a className="btn-outline flex min-h-12 w-full items-center justify-center" target="_blank" rel="noopener noreferrer"
+              href={'https://zalo.me/'+draft.phone} onClick={e=>{if(Date.now()>=draft.until){e.preventDefault();setDraft(null);}}}>2. Mở Zalo</a>
+          </div>
+          <p role="status" className="text-sm font-medium text-blue-800">{copied?'Đã sao chép. Dán và nhấn Gửi trong Zalo.':'Chưa gửi tin nhắn.'}</p>
+          <button type="button" className="font-semibold underline" onClick={()=>setFallback(!fallback)}>{fallback?'Ẩn nội dung':'Không mở được Zalo?'}</button>
+          {fallback && <div><p>Tìm đúng người trong Zalo. Nếu cần, chọn và sao chép nội dung dưới đây.</p>
+            <p className="mt-2 select-text whitespace-pre-line break-words rounded-xl bg-stone-100 p-3">{draft.body}</p></div>}
+          <button type="button" className="btn-outline min-h-11 w-full" onClick={()=>setDraft(null)}>Đóng</button>
         </div>
       </Modal>}
       {/* Create / Edit Staff Modal */}
       <Modal
         open={formOpen}
-        onClose={() => setFormOpen(false)}
-        title={recipient?'Gửi SMS đăng nhập':editing ? `✏️ Sửa nhân viên — ${getDisplayName(editing)}` : '➕ Tạo tài khoản Nhân viên mới'}
+        preventBackdropClose={saveMut.isPending} onClose={() => {setOwnerPass('');setFormOpen(false);}}
+        title={recipient?'Mời riêng qua Zalo':editing ? `✏️ Sửa nhân viên — ${getDisplayName(editing)}` : '➕ Tạo tài khoản Nhân viên mới'}
         width="max-w-lg"
         footer={
           <>
-            <button type="button" className="btn-outline" onClick={() => setFormOpen(false)}>
+            <button type="button" className="btn-outline" disabled={saveMut.isPending} onClick={() => {setOwnerPass('');setFormOpen(false);}}>
               Huỷ
             </button>
             <button
@@ -521,7 +535,7 @@ export default function Users() {
               disabled={saveMut.isPending}
               onClick={() => saveMut.mutate()}
             >
-              {saveMut.isPending ? 'Đang lưu...' : editing ? 'Lưu thay đổi' : invite ? device?'Soạn SMS':'Gửi qua eSMS' : 'Tạo nhân viên'}
+              {saveMut.isPending ? 'Đang lưu...' : editing ? 'Lưu thay đổi' : invite ? 'Tạo lời mời' : 'Tạo nhân viên'}
             </button>
           </>
         }
@@ -579,12 +593,11 @@ export default function Users() {
             <div>
               {currentUser?.role==='OWNER' && !standaloneMode && <div className="mb-3 rounded-xl bg-stone-50 p-3 text-sm">
                 <label className="flex items-center gap-2 font-semibold">
-                  <input type="checkbox" disabled={!!recipient||saveMut.isPending} checked={sms} onChange={e=>{setSms(e.target.checked);setOwnerPass('');setShowPw(false);}}/>
-                  Gửi mật khẩu tạm qua SMS
+                  <input type="checkbox" disabled={!!recipient||saveMut.isPending} checked={useInvite} onChange={e=>{setUseInvite(e.target.checked);setOwnerPass('');setShowPw(false);}}/>
+                  Mời riêng qua Zalo
                 </label>
                 {invite && <>
-                  {status.data && <label className="my-2 flex gap-2"><input type="checkbox" checked={device} disabled={saveMut.isPending} onChange={e=>setDevice(e.target.checked)}/>Dùng Tin nhắn trên điện thoại</label>}
-                  <p className="mt-1">{device?'Bạn cần bấm Gửi trong Tin nhắn.':'Gửi tự động qua eSMS.'} Mã dùng trong 10 phút. Có thể cấp lại sau 60 giây.</p>
+                  <p className="mt-1">Tạo mã dùng một lần trong 10 phút. Bạn tự gửi cho nhân viên qua Zalo.</p>
                   {recipient && <p className="mt-1">Mật khẩu hiện tại vẫn dùng được đến khi nhân viên đặt mật khẩu mới.</p>}
                 </>}
               </div>}
@@ -597,7 +610,7 @@ export default function Users() {
                   minLength={invite?1:8}
                   key={invite?'owner':'staff'}
                   autoComplete={invite?'current-password':'new-password'}
-                  placeholder={invite?'Xác nhận gửi SMS':'Tối thiểu 8 ký tự'}
+                  placeholder={invite?'Xác nhận tạo lời mời':'Tối thiểu 8 ký tự'}
                   value={invite?ownerPass:form.password}
                   onChange={(e) => invite?setOwnerPass(e.target.value):setForm({ ...form, password: e.target.value })}
                 />
@@ -647,7 +660,7 @@ export default function Users() {
               type="email"
               placeholder={
                 form.phone.trim()
-                  ? `Mặc định: ${form.phone.trim().replace(/[\s.-]+/g, '')}@staff.quanthit.vn`
+                  ? `Mặc định: ${form.phone.trim().replace(/[\s().-]+/g, '')}@staff.quanthit.vn`
                   : 'Không bắt buộc'
               }
               value={form.email}

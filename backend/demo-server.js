@@ -1198,6 +1198,9 @@ api.post('/staff-invitations', async (req,res)=>{
   const name = String(req.body?.name || req.body?.fullName || '').trim();
   if (actor?.role !== 'OWNER' || !actor.password || confirmPassword !== actor.password)
     return res.status(403).json({message:'Hãy xác nhận mật khẩu chủ quán.'});
+  const zalo = req.body.channel === 'zalo';
+  // Zalo drafts are handed to the owner, never to a paid gateway.
+  if (zalo && req.body.delivery !== 'device') return res.status(400).json({message:'Hãy tạo lời mời trên thiết bị.'});
   const device = req.body.delivery==='device';
   res.set('Cache-Control','private, no-store');
   if (!device && !smsReady) return res.status(503).json({message:'Chưa cấu hình eSMS. Chưa tạo tài khoản.'});
@@ -1216,12 +1219,19 @@ api.post('/staff-invitations', async (req,res)=>{
   while (smsAttempts.length && smsAttempts[0].at <= now-3600000) smsAttempts.shift();
   if (sending.has(phone) || smsAttempts.length>=30 || smsAttempts.some(a=>a.phone===phone && now-a.at<60000) ||
       now-(existing?.invitation?.sentAt || existing?.resetInvite?.sentAt || 0)<60000)
-    return res.status(429).json({message:'Đã giới hạn gửi SMS. Vui lòng đợi trước khi gửi lại.'});
+    return res.status(429).json({message:'Vui lòng chờ trước khi cấp lại mã. Mỗi số cách nhau ít nhất 60 giây.'});
   sending.add(phone);
   smsAttempts.push({phone,at:now});
   try {
     const code = String(crypto.randomInt(10000000,100000000));
-    const body = 'Quan Thit POS. SDT: '+phone+'. Mat khau tam: '+code+' (10 phut). Mo app hoac https://quan-thit-pos.onrender.com/login de dat mat khau rieng. Khong chia se ma.';
+    const body = zalo ? [
+      'QUÁN THỊT POS · Lời mời đăng nhập',
+      'Tài khoản: ' + phone,
+      'Mã tạm: ' + code,
+      '',
+      'Mở ứng dụng hoặc https://quan-thit-pos.onrender.com/login',
+      'Nhập mã vào ô mật khẩu rồi đặt mật khẩu riêng trong vòng 10 phút. Không chia sẻ mã này.',
+    ].join('\n') : 'Quan Thit POS. SDT: '+phone+'. Mat khau tam: '+code+' (10 phut). Mo app hoac https://quan-thit-pos.onrender.com/login de dat mat khau rieng. Khong chia se ma.';
     if (!device) {
       const Content = smsTemplate.replaceAll('{phone}',phone).replaceAll('{code}',code);
       const response = await fetch('https://rest.esms.vn/MainService.svc/json/SendMultipleMessage_V4_post_json/',{
@@ -1241,9 +1251,9 @@ api.post('/staff-invitations', async (req,res)=>{
     if (!existing) db.users.unshift(item);
     emitDataChanged(getStoreId(req),'users',existing?'updated':'created',actor,{id:item.id});
     return res.status(201).json({...sanitizeUser(item), smsAccepted:!device,
-      ...(device ? {draft:{phone,body,until:now+600000}} : {})});
+      ...(device ? {draft:{phone,body,until:now+600000,...(zalo ? {channel: 'zalo', name:item.fullName || item.name} : {})}} : {})});
   } catch {
-    return res.status(502).json({message:'Chưa xác nhận được SMS. Kiểm tra danh sách trước khi gửi lại.'});
+    return res.status(502).json({message:'Chưa xác nhận được lời mời. Kiểm tra danh sách trước khi thử lại.'});
   } finally { sending.delete(phone); }
 });
 
@@ -1282,7 +1292,7 @@ api.post('/auth/login', async (req, res) => {
     const next = req.body.newPassword;
     if (next === undefined) return res.json({requiresNewPassword:true});
     if (typeof next !== 'string' || next.trim().length<8 || next.length>128 || next===password)
-      return res.status(400).json({message:'Đặt mật khẩu khác mã SMS, từ 8 đến 128 ký tự.'});
+      return res.status(400).json({message:'Đặt mật khẩu khác mã tạm, từ 8 đến 128 ký tự.'});
     setStaffPassword(user,next);
     emitDataChanged(getStoreId(req),'users','activated',user,{id:user.id});
   } else if (!validPassword) {
@@ -1570,7 +1580,7 @@ function handleUpdateUser(req, res) {
   if (!canManageStaff(req,target)) return res.status(403).json({message:'Không thể sửa nhân viên.'});
   const updates = Object.fromEntries(Object.entries(req.body).filter(([k])=>['phone','name','fullName','email','password','active','role','storeIds'].includes(k)));
   if (target.invitation && (updates.password || (updates.phone !== undefined && normalizePhone(updates.phone)!==target.phone)))
-    return res.status(409).json({message:'Tài khoản chờ kích hoạt. Gửi lại SMS bằng đúng số đã đăng ký.'});
+    return res.status(409).json({message:'Tài khoản chờ kích hoạt. Cấp lại mã bằng đúng số đã đăng ký.'});
   if (updates.phone !== undefined) {
     const phone = normalizePhone(updates.phone);
     if (phone) {

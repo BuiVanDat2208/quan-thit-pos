@@ -34,7 +34,7 @@ export default function Login() {
     e.preventDefault();
     if (busy) return;
     if (activate && (next !== confirm || next === password || next.trim().length < 8))
-      return setError('Mật khẩu cần ít nhất 8 ký tự, khác mã SMS và trùng với xác nhận.');
+      return setError('Mật khẩu cần ít nhất 8 ký tự, khác mã tạm và trùng với xác nhận.');
     setBusy(true);
     setError('');
     try {
@@ -82,7 +82,7 @@ export default function Login() {
           <button className="min-h-12 w-full rounded-xl bg-brand-700 p-3 font-semibold text-white disabled:opacity-60">{busy?'Đang xác nhận…':activate?'Lưu và đăng nhập':'Đăng nhập'}</button>
         </fieldset>
       </form>
-      <p className="my-4 text-center text-sm leading-5 text-slate-600">Lần đầu đăng nhập? Dùng số điện thoại và mật khẩu tạm trong SMS do chủ quán cấp.</p>
+      <p className="my-4 text-center text-sm leading-5 text-slate-600">Có lời mời qua Zalo? Nhập số điện thoại và dùng mã tạm làm mật khẩu.</p>
       <details className="border-t pt-3 text-sm text-slate-600">
         <summary className="cursor-pointer break-all">Máy chủ · {getApiRoot() || location.host}</summary>
         <input aria-label="Địa chỉ máy chủ" className="input my-2 text-base" value={server} onChange={e=>setServer(e.target.value)} placeholder="Để trống để dùng mặc định"/>

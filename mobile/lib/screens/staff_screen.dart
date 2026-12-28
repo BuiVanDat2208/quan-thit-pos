@@ -108,7 +108,9 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
     return msg.replaceFirst(RegExp(r'^Exception:\s*'), '');
   }
 
+  int _staffRequest = 0;
   Future<void> _loadStaff() async {
+    final request = ++_staffRequest;
     setState(() {
       _loading = true;
       _errorText = null;
@@ -124,7 +126,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
         final list = unwrapList(res.data)
             .map((e) => _StaffItem.fromApi(asMap(e)))
             .toList();
-        if (mounted) {
+        if (mounted && request == _staffRequest) {
           setState(() {
             _staff = list;
             _offlineMode = false;
@@ -134,7 +136,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
         }
         return;
       } catch (e) {
-        if (mounted) {
+        if (mounted && request == _staffRequest) {
           setState(() {
             _offlineMode = false;
             _errorText = _cleanError(e);
@@ -147,7 +149,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
 
     final rows = await ref.read(localDbProvider).getLocalUsers();
     final list = rows.map(_StaffItem.fromLocal).toList();
-    if (mounted) {
+    if (mounted && request == _staffRequest) {
       setState(() {
         _staff = list;
         _offlineMode = true;
@@ -160,17 +162,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
   Future<void> _showCreateStaffDialog([_StaffItem? resend]) async {
     final online = !ref.read(settingsProvider).standaloneMode;
     final owner = ref.read(authProvider).user?.role == 'OWNER';
-    bool configured = false;
-
-    if (online && owner) {
-      try {
-        final result = await ref.read(apiClientProvider).get('/staff-invitations/status');
-        configured = asMap(result.data)['configured'] == true;
-      } catch (_) { configured = false; }
-    }
-    if (!mounted) return;
-    final device = !configured;
-    bool sms = owner && online;
+    bool invite = owner && online;
     Map<String,dynamic>? draft;
     final formKey = GlobalKey<FormState>();
     final nameCtrl = TextEditingController();
@@ -188,13 +180,14 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
-          title: resend!=null ? const Text('Gửi SMS đăng nhập') : const Row(
+          insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
+          title: resend!=null ? const Text('Mời riêng qua Zalo') : const Row(
             children: [
               Icon(Icons.person_add_alt_1_rounded),
               SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Tạo nhân viên bằng SĐT',
+                  'Thêm nhân viên',
                   style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
                 ),
               ),
@@ -244,10 +237,10 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                   if (owner && online) ...[
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('Gửi mật khẩu tạm qua SMS'),
-                      subtitle: sms ? Text(device ? 'Bấm Gửi trong Tin nhắn. Mã có hiệu lực 10 phút.' : 'Gửi tự động qua eSMS. Mã có hiệu lực 10 phút.') : null,
-                      value: sms, onChanged: saving || resend != null ? null : (v) => setDlg(() {
-                        sms = v;
+                      title: const Text('Mời riêng qua Zalo'),
+                      subtitle: invite ? const Text('Mã dùng một lần trong 10 phút. Bạn tự gửi cho nhân viên qua Zalo.') : null,
+                      value: invite, onChanged: saving || resend != null ? null : (v) => setDlg(() {
+                        invite = v;
                         passCtrl.clear();
                         obscure = true;
                       }),
@@ -260,8 +253,8 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                     controller: passCtrl,
                     obscureText: obscure,
                     decoration: InputDecoration(
-                      labelText: sms ? 'Mật khẩu chủ quán' : 'Mật khẩu nhân viên',
-                      hintText: sms ? 'Xác nhận gửi SMS' : 'Tối thiểu 8 ký tự',
+                      labelText: invite ? 'Mật khẩu chủ quán' : 'Mật khẩu nhân viên',
+                      hintText: invite ? 'Xác nhận tạo lời mời' : 'Tối thiểu 8 ký tự',
                       prefixIcon: const Icon(Icons.lock_outline),
                       border: const OutlineInputBorder(),
                       suffixIcon: IconButton(
@@ -271,8 +264,8 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                         onPressed: () => setDlg(() => obscure = !obscure),
                       ),
                     ),
-                    validator: (v) => (v == null || v.length < (sms ? 1 : 8))
-                        ? (sms ? 'Nhập mật khẩu chủ quán' : 'Mật khẩu tối thiểu 8 ký tự')
+                    validator: (v) => (v == null || v.length < (invite ? 1 : 8))
+                        ? (invite ? 'Nhập mật khẩu chủ quán' : 'Mật khẩu tối thiểu 8 ký tự')
                         : null,
                   ),
                   const SizedBox(height: 12),
@@ -334,21 +327,25 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                       final storeId = ref.read(selectedStoreIdProvider);
 
                       try {
-                        if (sms || !settings.standaloneMode) {
-                          final result = await ref.read(apiClientProvider).post(sms ? '/staff-invitations' : '/users', {
+                        if (invite || !settings.standaloneMode) {
+                          final result = await ref.read(apiClientProvider).post(invite ? '/staff-invitations' : '/users', {
                             'fullName': cleanName,
                             'phone': cleanPhone,
-                            if (sms) 'confirmPassword': pwd else 'password': pwd,
-                            if (sms) 'delivery':device?'device':'esms',
+                            if (invite) 'confirmPassword': pwd else 'password': pwd,
+                            if (invite) ...{'delivery':'device', 'channel':'zalo'},
                             if (resend!=null) 'employeeId':resend.id,
                             'role': role,
                             if (storeId != null) 'storeIds': [storeId],
                           });
-                          if (sms && device) {
-                            draft=asMap(asMap(result.data)['draft']);
-                            if(draft?['body']==null || draft?['phone']==null) throw Exception('Chưa tạo được SMS.');
-                          } else if (sms && asMap(result.data)['smsAccepted'] != true) {
-                            throw Exception('Chưa xác nhận được SMS');
+                          if (invite) {
+                            final message = asMap(asMap(result.data)['draft']);
+                            final expected = cleanPhone.replaceFirst(RegExp(r'^\+84'), '0');
+                            if (message['channel'] != 'zalo' || message['phone'] != expected ||
+                                !RegExp(r'^0[35789]\d{8}$').hasMatch(expected) ||
+                                message['body'] is! String || message['until'] is! int) {
+                              throw Exception('Kiểm tra lại số điện thoại và lời mời.');
+                            }
+                            draft = message;
                           }
                         } else {
                           await ref.read(localDbProvider).createLocalStaff(
@@ -359,7 +356,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                               );
                         }
 
-                        if (sms) {
+                        if (invite) {
                           if (ctx.mounted) Navigator.of(ctx).pop(true);
                           return;
                         }
@@ -393,7 +390,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                         color: Colors.white,
                       ),
                     )
-                  : Text(sms ? (device ? 'Soạn SMS' : 'Gửi qua eSMS') : 'Tạo nhân viên'),
+                  : Text(invite ? 'Tạo lời mời' : 'Tạo nhân viên'),
             ),
           ],
         ),
@@ -406,7 +403,9 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
 
     if (created == true) {
       if (draft!=null && mounted) {
-        await _showSmsDraft(draft!);
+        await showDialog<void>(context: context, builder: (_) => ZaloInvitationDialog(
+          phone: draft!['phone'], name: draft!['name'], body: draft!['body'], until: draft!['until'],
+        ));
         if (mounted) await _loadStaff();
         return;
       }
@@ -416,53 +415,11 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: Colors.green,
-            content: Text(sms ? 'eSMS đã tiếp nhận. Mật khẩu tạm có hiệu lực 10 phút.' : 'Đã tạo tài khoản nhân viên.'),
+            content: const Text('Đã tạo tài khoản nhân viên.'),
           ),
         );
       }
     }
-  }
-
-  Future<void> _showSmsDraft(Map<String,dynamic> draft) async {
-    final phone=draft['phone'].toString();
-    final body=draft['body'].toString();
-    if (!RegExp(r'^0[35789]\d{8}$').hasMatch(phone)) return;
-    final separator=Theme.of(context).platform==TargetPlatform.iOS?'&':'?';
-    final uri=Uri.parse('sms:$phone${separator}body=${Uri.encodeComponent(body)}');
-    bool fallback=false;
-    Timer? expire;
-    try {
-      await showDialog<void>(context:context,builder:(ctx){
-        expire ??= Timer(const Duration(minutes:10),(){
-          if(ctx.mounted && ModalRoute.of(ctx)?.isCurrent==true) Navigator.of(ctx).pop();
-        });
-        return StatefulBuilder(builder:(ctx,update)=>AlertDialog(
-          scrollable:true,title:const Text('Soạn SMS đăng nhập'),
-          content:Column(crossAxisAlignment:CrossAxisAlignment.stretch,mainAxisSize:MainAxisSize.min,children:[
-            Container(padding:const EdgeInsets.all(14),decoration:BoxDecoration(color:const Color(0xff831c28),borderRadius:BorderRadius.circular(16)),
-              child:Text('Gửi đến $phone',style:const TextStyle(color:Colors.white,fontWeight:FontWeight.bold))),
-            const SizedBox(height:12),
-            const Text('Kiểm tra số người nhận rồi bấm Gửi trong Tin nhắn. Mã dùng trong 10 phút kể từ lúc tạo.'),
-            const SizedBox(height:12),
-            FilledButton(onPressed:() async {
-              try {
-                if(await launchUrl(uri,mode:LaunchMode.externalApplication)) return;
-              } catch (_) {}
-              if(ctx.mounted) update(()=>fallback=true);
-            },child:const Text('Mở Tin nhắn')),
-            TextButton(onPressed:()=>update(()=>fallback=!fallback),child:const Text('Không mở được hoặc thiếu nội dung?')),
-            if(fallback)...[
-              SelectableText(body),
-              OutlinedButton(onPressed:() async {
-                await Clipboard.setData(ClipboardData(text:body));
-                if(ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content:Text('Đã sao chép. Dán vào Tin nhắn.')));
-              },child:const Text('Sao chép nội dung')),
-            ],
-          ]),
-          actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Đóng'))],
-        ));
-      });
-    } finally {expire?.cancel();}
   }
 
   Future<void> _salaryBank(_StaffItem item) async {
@@ -718,7 +675,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
 
     if (!canManage) {
       return Scaffold(
-        appBar: AppBar(title: const Text('Quản lý nhân viên')),
+        appBar: AppBar(title: const Text('Nhân viên')),
         body: const Center(
           child: Padding(
             padding: EdgeInsets.all(24),
@@ -739,11 +696,11 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
             return key.contains(q);
           }).toList();
 
-    final activeCount = _staff.where((s) => s.isActive).length;
+    final activeCount = _staff.where((s) => s.isActive && !s.pending).length;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Quản lý nhân viên'),
+        title: const Text('Nhân viên'),
         actions: [
           IconButton(
             tooltip: 'Tải lại danh sách',
@@ -755,7 +712,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _showCreateStaffDialog(),
         icon: const Icon(Icons.person_add_alt_1_rounded),
-        label: const Text('Tạo nhân viên bằng SĐT'),
+        label: const Text('Thêm nhân viên'),
       ),
       body: Column(
         children: [
@@ -816,7 +773,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-            child: Row(
+            child: Wrap(
               children: [
                 Text(
                   'Tổng: ${_staff.length} tài khoản • Hoạt động: $activeCount',
@@ -864,57 +821,30 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                                         : Colors.grey,
                                   ),
                                 ),
-                                title: Row(
-                                  children: [
-                                    Flexible(
-                                      child: Text(
-                                        item.name,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          decoration: item.isActive
-                                              ? null
-                                              : TextDecoration.lineThrough,
-                                          color: item.isActive
-                                              ? null
-                                              : Colors.grey,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 7,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: badgeColor.withOpacity(0.12),
-                                        borderRadius:
-                                            BorderRadius.circular(999),
-                                      ),
-                                      child: Text(
-                                        item.roleLabel,
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w700,
-                                          color: badgeColor,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                                title: Text(item.name, style: TextStyle(
+                                  fontSize: 16, fontWeight: FontWeight.w700,
+                                  decoration: item.isActive ? null : TextDecoration.lineThrough,
+                                )),
                                 subtitle: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      item.phone.isNotEmpty
-                                          ? 'SĐT: ${item.phone}${item.email.isNotEmpty ? ' • ${item.email}' : ''}'
-                                          : item.email,
-                                      style: const TextStyle(fontSize: 12.5),
-                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(item.phone.isEmpty ? item.email : item.phone,
+                                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                                    Text(item.roleLabel, style: TextStyle(fontSize: 13, color: badgeColor)),
+                                    if (!item.isOwner && item.isActive && !_offlineMode &&
+                                        item.phone.isNotEmpty && user?.role == 'OWNER')
+                                      TextButton(
+                                        style: TextButton.styleFrom(
+                                          foregroundColor: const Color(0xff075bce),
+                                          padding: const EdgeInsets.symmetric(vertical: 8),
+                                          alignment: Alignment.centerLeft,
+                                        ),
+                                        onPressed: () => _showCreateStaffDialog(item),
+                                        child: Text(item.pending ? 'Mời lại qua Zalo' : 'Mời qua Zalo'),
+                                      ),
                                     if (item.pending && item.isActive)
-                                      const Text('Chờ kích hoạt qua SMS', style: TextStyle(color: Colors.orange)),
+                                      const Text('Chờ kích hoạt', style: TextStyle(color: Colors.orange)),
                                     if (!item.isActive)
                                       const Text(
                                         'Đang bị khóa',
@@ -944,7 +874,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
                                     if (user?.role=='OWNER' && !_offlineMode)
                                       const PopupMenuItem(value:'bank',child:Text('Tài khoản lương')),
                                     if (!_offlineMode && item.phone.isNotEmpty && item.isActive && user?.role == 'OWNER')
-                                      PopupMenuItem(value:'resend', child:Text(item.pending?'Gửi lại SMS':'Gửi SMS đăng nhập')),
+                                      PopupMenuItem(value:'resend', child:Text(item.pending?'Mời lại qua Zalo':'Mời riêng qua Zalo')),
                                     if (!item.pending && !item.isOwner)
                                     const PopupMenuItem(
                                       value: 'password',
@@ -1001,4 +931,102 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
       ),
     );
   }
+}
+
+class ZaloInvitationDialog extends StatefulWidget {
+  const ZaloInvitationDialog({super.key, required this.name, required this.phone,
+    required this.body, required this.until, this.openProfile, this.copyText});
+  final String name, phone, body;
+  final int until;
+  final Future<bool> Function(Uri)? openProfile;
+  final Future<void> Function(String)? copyText;
+
+  @override
+  State<ZaloInvitationDialog> createState() => _ZaloInvitationDialogState();
+}
+
+class _ZaloInvitationDialogState extends State<ZaloInvitationDialog> {
+  late final Timer _timer;
+  bool _copied = false;
+  bool _fallback = false;
+  bool get _expired => DateTime.now().millisecondsSinceEpoch >= widget.until;
+
+  @override
+  void initState() {
+    super.initState();
+    final ms = (widget.until - DateTime.now().millisecondsSinceEpoch).clamp(0,600000).toInt();
+    _timer = Timer(Duration(milliseconds: ms), () {
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copy() async {
+    if (_expired) return;
+    try {
+      await (widget.copyText?.call(widget.body) ?? Clipboard.setData(ClipboardData(text:widget.body)));
+      if (mounted) setState(() => _copied = true);
+    } catch (_) {
+      if (mounted) setState(() => _fallback = true);
+    }
+  }
+
+  Future<void> _open() async {
+    if (_expired || !RegExp(r'^0[35789]\d{8}$').hasMatch(widget.phone)) return;
+    final profile = Uri.https('zalo.me', '/${widget.phone}');
+    try {
+      if (await (widget.openProfile?.call(profile) ??
+          launchUrl(profile, mode: LaunchMode.externalApplication))) return;
+    } catch (_) {
+      // The user can also find the contact in Zalo manually.
+    }
+    if (mounted) setState(() => _fallback = true);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
+    scrollable: true,
+    title: const Text('Mời riêng qua Zalo',style: TextStyle(fontSize: 19,fontWeight: FontWeight.bold)),
+    content: SizedBox(width: 400,child: Column(
+      mainAxisSize: MainAxisSize.min,crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(color:const Color(0xffeff6ff),borderRadius:BorderRadius.circular(16)),
+          child: Row(children: [
+            ClipRRect(borderRadius: BorderRadius.circular(12),
+              child: Image.asset('assets/images/logo.jpg',width:44,height:44,fit:BoxFit.contain)),
+            const SizedBox(width: 10),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start,children: [
+              Text(widget.name,style: const TextStyle(fontSize: 17,fontWeight: FontWeight.bold,color:Color(0xff0f172a))),
+              SelectableText(widget.phone,style: const TextStyle(fontSize: 16,fontWeight: FontWeight.w600,color:Color(0xff174493))),
+            ])),
+          ]),
+        ),
+        const SizedBox(height: 16),
+        const Text('Mã dùng một lần, có hiệu lực 10 phút. Chỉ dán vào cuộc trò chuyện riêng sau khi kiểm tra đúng người.'),
+        const SizedBox(height: 16),
+        FilledButton(style: FilledButton.styleFrom(backgroundColor:const Color(0xff075bce),minimumSize:const Size(0,48)),
+          onPressed:_copy,child:Text(_copied?'Đã sao chép · Sao chép lại':'1. Sao chép lời mời',textAlign:TextAlign.center)),
+        const SizedBox(height: 8),
+        OutlinedButton(style:OutlinedButton.styleFrom(minimumSize:const Size(0,48)),
+          onPressed:_open, child:const Text('2. Mở Zalo')),
+        const SizedBox(height: 8),
+        Semantics(liveRegion:true,child:Text(_copied?'Đã sao chép. Dán và nhấn Gửi trong Zalo.':'Chưa gửi tin nhắn.')),
+        TextButton(onPressed:()=>setState(()=>_fallback=!_fallback),
+          child:Text(_fallback?'Ẩn nội dung':'Không mở được Zalo?')),
+        if (_fallback) ...[
+          const Text('Tìm đúng người trong Zalo. Nếu cần, chọn và sao chép nội dung dưới đây.'),
+          SelectableText(widget.body),
+        ],
+      ],
+    )),
+    actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Đóng'))],
+  );
 }

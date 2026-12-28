@@ -358,6 +358,32 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   await call('/auth/login',old,401);
   await call('/auth/login',replacement,401);
   await call('/auth/login',{...old,password:password+'new'});
+  const lastSms = code();
+  const privateInvite = {...device,channel:'zalo'};
+  await call(invite,{...privateInvite,delivery:'esms'},400,owner);
+  await call(invite,privateInvite,403,devices[1].accessToken);
+  const batch = await Promise.all(Array.from({length:10},(_,i)=>call(invite,
+    {...privateInvite,phone:'090123456'+i,name:'Test '+i},201,owner)));
+  for (const [i,row] of batch.entries()) {
+    const {body,phone,until,name,channel} = row.draft;
+    assert.equal(row.smsAccepted,false);
+    assert.equal(channel,'zalo');
+    assert.equal(name,'Test '+i);
+    assert.equal(phone,'090123456'+i);
+    assert.ok(body.includes(phone));
+    assert.equal(until,Date.parse('2027-01-01T10:12:00.000Z'));
+    const pass = body.match(/Mã tạm: (\d{8})/)[1];
+    assert.ok(!body.split('https://')[1].includes(pass));
+    if (i===9) writeFileSync(clock,'2027-01-01T10:12:01.000Z');
+    const credentials = {identifier:phone,password:pass};
+    if (i<9) {
+      assert.deepEqual(await call('/auth/login',credentials),{requiresNewPassword:true});
+      await call('/auth/login',{...credentials,newPassword:password});
+    }
+    await call('/auth/login',credentials,401);
+  }
+  assert.equal(code(),lastSms);
+  t.diagnostic('Zalo: 10 individual drafts, no SMS, one-time activation and expiry passed');
   t.diagnostic('Device SMS: existing and new staff, old password retained until activation, single use and invalidation passed');
   t.diagnostic('Offer deletion, locked bills, payroll account access, leading zeros, stale QR rejection, single expense passed');
   t.diagnostic('Daily offer: permissions, stale prices, rounding, midnight, reopened tickets and store isolation passed');

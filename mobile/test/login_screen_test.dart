@@ -1,3 +1,4 @@
+import '../lib/screens/staff_screen.dart';
 import 'dart:async';
 import '../lib/core/api_client.dart';
 import '../lib/providers/app_providers.dart';
@@ -9,6 +10,44 @@ import '../lib/core/settings.dart';
 import '../lib/screens/login_screen.dart';
 
 void main() {
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+    for (final size in const [Size(320,568),Size(390,844),Size(430,932),Size(844,390)]) {
+      testWidgets('Zalo private invitation $platform $size', (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = size;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        String? copied;
+        Uri? opened;
+        const message = 'Mã tạm: 12345678';
+        await tester.pumpWidget(MaterialApp(
+          theme: ThemeData(platform:platform,useMaterial3:true),
+          home: MediaQuery(data:MediaQueryData(size:size,
+            padding:const EdgeInsets.only(top:44,bottom:34),
+            textScaler:TextScaler.linear(1.4)), child: Scaffold(body: ZaloInvitationDialog(
+              name:'Nguyễn Thị Minh Anh',phone:'0900000000',body:message,
+              until:DateTime.now().millisecondsSinceEpoch + 600000,
+              copyText:(text) async { copied=text; },
+              openProfile:(uri) async { opened=uri; return false; },
+            ))),
+        ));
+        await tester.pumpAndSettle();
+        expect(find.text(message), findsNothing);
+        for (final label in ['1. Sao chép lời mời','2. Mở Zalo']) {
+          final button = find.text(label);
+          await tester.ensureVisible(button);
+          await tester.pumpAndSettle();
+          await tester.tap(button);
+          await tester.pumpAndSettle();
+        }
+        expect(copied,message);
+        expect(opened.toString(),'https://zalo.me/0900000000');
+        expect(find.text(message),findsOneWidget);
+        expect(tester.takeException(),isNull);
+        await tester.pumpWidget(const SizedBox());
+      });
+    }
+  }
   test('Slow logout cannot block or clear the next session', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();

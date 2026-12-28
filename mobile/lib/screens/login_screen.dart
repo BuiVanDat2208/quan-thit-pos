@@ -242,7 +242,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         enabled: !auth.loading,
                         decoration: const InputDecoration(labelText: 'Mật khẩu mới', border: OutlineInputBorder()),
                         validator: (v) => (v ?? '').trim().length < 8 || v == _passCtrl.text
-                            ? 'Ít nhất 8 ký tự, khác mã SMS' : null,
+                            ? 'Ít nhất 8 ký tự, khác mã tạm' : null,
                       ),
                       const SizedBox(height: 14),
                       TextFormField(
@@ -349,7 +349,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     ],
                     const SizedBox(height: 18),
                     const Text(
-                      'Lần đầu đăng nhập? Dùng số điện thoại và mật khẩu tạm trong SMS do chủ quán cấp.',
+                      'Có lời mời qua Zalo? Nhập số điện thoại và dùng mã tạm làm mật khẩu.',
                       textAlign: TextAlign.center,
                     ),
                     OutlinedButton.icon(

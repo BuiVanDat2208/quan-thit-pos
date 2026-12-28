@@ -135,3 +135,25 @@
     to { opacity: 1; transform: translateY(0); }
   }
 }
+
+.staff-directory td { overflow-wrap: anywhere; }
+.staff-directory td:last-child { width: 32%; }
+@media (max-width: 1100px) {
+  .staff-directory, .staff-directory tbody { display: block; }
+  .staff-directory thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .staff-directory tbody { padding: 10px; background: #faf8f6; }
+  .staff-directory tbody tr {
+    display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: center;
+    gap: 6px 10px; padding: 14px; background: white; border: 1px solid #e7e5e4; border-radius: 18px;
+  }
+  .staff-directory tr + tr { margin-top: 10px; }
+  .staff-directory tbody td { padding: 0; border: 0; width: auto; max-width: none; white-space: normal; }
+  .staff-directory td:is(:first-child,:nth-child(4),:last-child) { grid-column: 1/-1; }
+  .staff-directory td:nth-child(4) { color: #475569; }
+  .staff-directory td:nth-child(5) { grid-column: 2; grid-row: 1; justify-self: end; }
+  .staff-directory td:first-child:not([colspan]) { grid-column: 1; }
+  .staff-directory td:nth-child(3) { justify-self: end; }
+  .staff-directory td span { white-space: normal; }
+  .staff-directory td:last-child > div { display: flex; justify-content: flex-start; margin-top: 6px; }
+  .staff-directory button { min-height: 44px; flex: 1 1 auto; }
+}
