@@ -2258,6 +2258,144 @@ class _TakeawayOrderCard extends StatelessWidget {
   final VoidCallback onPrintKitchen;
   final VoidCallback onCheckout;
 
+  void _openTakeawayDetailSheet(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '🛍️ Chi tiết Mang về #${order.takeawayCode ?? order.code}',
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: () => Navigator.of(ctx).pop(),
+                ),
+              ],
+            ),
+            if ((order.recipientName ?? '').isNotEmpty ||
+                (order.recipientPhone ?? '').isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text(
+                  '👤 ${order.recipientName ?? 'Khách lẻ'}'
+                  '${(order.recipientPhone ?? '').isNotEmpty ? ' • ${order.recipientPhone}' : ''}',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+            if ((order.packagingNote ?? '').isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  '📦 Đóng gói: ${order.packagingNote}',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.amber.shade900,
+                  ),
+                ),
+              ),
+            const Divider(height: 12),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 280),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: order.items.length,
+                separatorBuilder: (_, __) => const Divider(height: 10),
+                itemBuilder: (_, idx) {
+                  final it = order.items[idx];
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${it.qty}x ${it.productName}',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        fmtMoney(it.total),
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+            const Divider(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Tổng cộng (${order.totalItemCount} phần):',
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  fmtMoney(order.total),
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: cs.primary,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      onAddMore();
+                    },
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('Thêm món'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      onCheckout();
+                    },
+                    child: const Text('Giao & thu'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -2271,8 +2409,11 @@ class _TakeawayOrderCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(color: cs.primary.withOpacity(0.35), width: 1.4),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => _openTakeawayDetailSheet(context),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -2503,6 +2644,7 @@ class _TakeawayOrderCard extends StatelessWidget {
             }),
           ],
         ),
+      ),
       ),
     );
   }

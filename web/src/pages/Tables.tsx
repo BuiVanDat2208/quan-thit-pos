@@ -53,6 +53,9 @@ export default function Tables() {
   const [takeawayQrInfo, setTakeawayQrInfo] = useState<VietQrInfo | null>(null);
   const [takeawayPaying, setTakeawayPaying] = useState(false);
 
+  // View Takeaway Order Detail modal (tap card to see all items + add items)
+  const [detailTakeawayOrder, setDetailTakeawayOrder] = useState<LocalOrder | null>(null);
+
   // Edit Takeaway Recipient Info modal
   const [editRecipientOrder, setEditRecipientOrder] = useState<LocalOrder | null>(null);
   const [recipientForm, setRecipientForm] = useState({
@@ -837,7 +840,8 @@ export default function Tables() {
                 return (
                   <div
                     key={ord.id}
-                    className="flex flex-col justify-between rounded-2xl border-2 border-amber-300 bg-white p-4 shadow-sm transition hover:shadow-md"
+                    onClick={() => setDetailTakeawayOrder(ord)}
+                    className="flex cursor-pointer flex-col justify-between rounded-2xl border-2 border-amber-300 bg-white p-4 shadow-sm transition hover:border-brand-400 hover:shadow-md"
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
@@ -913,7 +917,10 @@ export default function Tables() {
                         <span className="text-xs text-slate-500">{fmt(itemCount)} món</span>
                         <span className="text-lg font-extrabold text-brand-600">{money(ord.total)}</span>
                       </div>
-                      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 [&>button]:min-h-11">
+                      <div
+                        className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 [&>button]:min-h-11"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
                           className="btn-outline px-2 py-2 text-xs font-bold"
@@ -1768,6 +1775,117 @@ export default function Tables() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Takeaway Order Detail Modal (Tap card to view all items + Add items) */}
+      <Modal
+        open={!!detailTakeawayOrder}
+        onClose={() => setDetailTakeawayOrder(null)}
+        title={
+          detailTakeawayOrder
+            ? `🛍️ Chi tiết Mang về #${detailTakeawayOrder.takeawayCode || detailTakeawayOrder.code}`
+            : ''
+        }
+        width="max-w-lg"
+      >
+        {detailTakeawayOrder && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs">
+              <div className="space-y-0.5">
+                <div className="text-sm font-bold text-slate-900">
+                  👤 {detailTakeawayOrder.recipientName || detailTakeawayOrder.customer?.name || 'Chưa có thông tin người nhận'}
+                  {(detailTakeawayOrder.recipientPhone || detailTakeawayOrder.customer?.phone) && (
+                    <span className="ml-1.5 font-mono text-xs text-brand-700">
+                      • {detailTakeawayOrder.recipientPhone || detailTakeawayOrder.customer?.phone}
+                    </span>
+                  )}
+                </div>
+                {detailTakeawayOrder.pickupNote && (
+                  <div className="text-slate-600">🕒 {detailTakeawayOrder.pickupNote}</div>
+                )}
+                {detailTakeawayOrder.packagingNote && (
+                  <div className="font-semibold text-amber-900">📦 {detailTakeawayOrder.packagingNote}</div>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn-outline px-2.5 py-1.5 text-xs font-bold"
+                onClick={() => {
+                  const target = detailTakeawayOrder;
+                  setDetailTakeawayOrder(null);
+                  openEditRecipientModal(target);
+                }}
+              >
+                ✏️ Sửa người nhận
+              </button>
+            </div>
+
+            <div className="overflow-hidden rounded-xl border border-slate-200">
+              <div className="flex items-center justify-between bg-slate-50 px-3 py-2 text-xs font-bold uppercase text-slate-600">
+                <span>Danh sách món ({detailTakeawayOrder.items.reduce((s, i) => s + Number(i.qty || 1), 0)} phần)</span>
+                <span className="text-brand-600">{money(detailTakeawayOrder.total)}</span>
+              </div>
+              <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
+                {detailTakeawayOrder.items.map((it) => {
+                  const modExtra = (it.modifiers || []).reduce((s, m) => s + Number(m.price || 0), 0);
+                  const lineTotal = it.total ?? Math.round(it.qty * (it.price + modExtra) - (it.discount || 0));
+                  return (
+                    <div key={it.id} className="flex items-start justify-between gap-2 px-3 py-2.5 text-sm">
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-800">
+                          {it.qty}x {it.productName || it.product?.name || it.name || 'Món ăn'}
+                        </div>
+                        {!!it.modifiers?.length && (
+                          <div className="text-xs text-slate-500">
+                            + {it.modifiers.map((m) => m.name).join(', ')}
+                          </div>
+                        )}
+                        {it.note && <div className="text-xs italic text-brand-700">★ {it.note}</div>}
+                      </div>
+                      <div className="whitespace-nowrap font-bold text-slate-900">{money(lineTotal)}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                className="btn-primary py-2.5 text-xs font-bold"
+                onClick={() => {
+                  const id = detailTakeawayOrder.id;
+                  setDetailTakeawayOrder(null);
+                  nav(`/pos?mode=takeaway&orderId=${id}`);
+                }}
+              >
+                ➕ Thêm món
+              </button>
+              <button
+                type="button"
+                className="btn bg-amber-100 py-2.5 text-xs font-bold text-amber-950 hover:bg-amber-200"
+                disabled={takeawayKitchenMut.isPending}
+                onClick={() => {
+                  takeawayKitchenMut.mutate(detailTakeawayOrder);
+                  setDetailTakeawayOrder(null);
+                }}
+              >
+                🍳 Gửi bếp
+              </button>
+              <button
+                type="button"
+                className="btn bg-emerald-600 py-2.5 text-xs font-bold text-white hover:bg-emerald-700"
+                onClick={() => {
+                  const target = detailTakeawayOrder;
+                  setDetailTakeawayOrder(null);
+                  openTakeawayPayModal(target);
+                }}
+              >
+                💳 Giao &amp; thu
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* Edit Takeaway Recipient Modal */}
