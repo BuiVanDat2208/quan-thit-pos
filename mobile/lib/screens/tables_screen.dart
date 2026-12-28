@@ -2314,26 +2314,122 @@ class _TakeawayOrderCard extends StatelessWidget {
                 ),
               ],
             ),
-            if ((order.recipientName ?? '').isNotEmpty ||
-                (order.recipientPhone ?? '').isNotEmpty) ...[
-              const SizedBox(height: 8),
               Row(
                 children: [
                   const Icon(Icons.person_outline, size: 15),
                   const SizedBox(width: 5),
                   Expanded(
                     child: Text(
-                      '${order.recipientName ?? 'Khách lẻ'}'
-                      '${(order.recipientPhone ?? '').isNotEmpty ? ' • ${order.recipientPhone}' : ''}',
-                      style: const TextStyle(
+                      (order.recipientName ?? '').isNotEmpty ||
+                              (order.recipientPhone ?? '').isNotEmpty
+                          ? '${order.recipientName ?? 'Khách lẻ'}'
+                              '${(order.recipientPhone ?? '').isNotEmpty ? ' • ${order.recipientPhone}' : ''}'
+                          : 'Chưa có thông tin người nhận',
+                      style: TextStyle(
                         fontWeight: FontWeight.w600,
                         fontSize: 13,
+                        color: (order.recipientName ?? '').isNotEmpty ||
+                                (order.recipientPhone ?? '').isNotEmpty
+                            ? null
+                            : cs.onSurfaceVariant,
                       ),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () async {
+                      final nameCtrl = TextEditingController(
+                        text: order.recipientName ?? '',
+                      );
+                      final phoneCtrl = TextEditingController(
+                        text: order.recipientPhone ?? '',
+                      );
+                      final packCtrl = TextEditingController(
+                        text: order.packagingNote ?? '',
+                      );
+                      final saved = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: Text(
+                            'Người nhận • #${order.takeawayCode ?? order.code}',
+                          ),
+                          content: SingleChildScrollView(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                TextField(
+                                  controller: nameCtrl,
+                                  autofocus: true,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Tên người nhận',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: phoneCtrl,
+                                  keyboardType: TextInputType.phone,
+                                  decoration: const InputDecoration(
+                                    labelText: 'SĐT người nhận',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: packCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Ghi chú đóng gói',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.of(ctx).pop(false),
+                              child: const Text('Hủy'),
+                            ),
+                            FilledButton(
+                              onPressed: () => Navigator.of(ctx).pop(true),
+                              child: const Text('Lưu'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (saved == true) {
+                        final container = ProviderScope.containerOf(context);
+                        final settings = container.read(settingsProvider);
+                        if (!settings.standaloneMode) {
+                          try {
+                            await container
+                                .read(apiClientProvider)
+                                .patch('/orders/${order.id}', {
+                              'recipientName': nameCtrl.text.trim(),
+                              'recipientPhone': phoneCtrl.text.trim(),
+                              'packagingNote': packCtrl.text.trim(),
+                            });
+                          } catch (_) {}
+                        }
+                        await container
+                            .read(takeawayOrdersProvider.notifier)
+                            .load();
+                      }
+                      nameCtrl.dispose();
+                      phoneCtrl.dispose();
+                      packCtrl.dispose();
+                    },
+                    icon: const Icon(Icons.edit_outlined, size: 15),
+                    label: const Text('Sửa', style: TextStyle(fontSize: 12)),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
                     ),
                   ),
                 ],
               ),
-            ],
             if ((order.packagingNote ?? '').isNotEmpty) ...[
               const SizedBox(height: 6),
               Container(

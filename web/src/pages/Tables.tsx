@@ -53,6 +53,16 @@ export default function Tables() {
   const [takeawayQrInfo, setTakeawayQrInfo] = useState<VietQrInfo | null>(null);
   const [takeawayPaying, setTakeawayPaying] = useState(false);
 
+  // Edit Takeaway Recipient Info modal
+  const [editRecipientOrder, setEditRecipientOrder] = useState<LocalOrder | null>(null);
+  const [recipientForm, setRecipientForm] = useState({
+    recipientName: '',
+    recipientPhone: '',
+    pickupNote: '',
+    packagingNote: '',
+  });
+  const [savingRecipient, setSavingRecipient] = useState(false);
+
   // Add Outdoor Table modal
   const [addOpen, setAddOpen] = useState(false);
   const [newTable, setNewTable] = useState({
@@ -444,6 +454,38 @@ export default function Tables() {
     },
     onError: (e) => toast.error(errMsg(e)),
   });
+
+  const openEditRecipientModal = (ord: LocalOrder) => {
+    setEditRecipientOrder(ord);
+    setRecipientForm({
+      recipientName: ord.recipientName || '',
+      recipientPhone: ord.recipientPhone || '',
+      pickupNote: ord.pickupNote || '',
+      packagingNote: ord.packagingNote || '',
+    });
+  };
+
+  const handleSaveRecipient = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editRecipientOrder) return;
+    setSavingRecipient(true);
+    try {
+      await api.patch(`/orders/${editRecipientOrder.id}`, {
+        recipientName: recipientForm.recipientName.trim(),
+        recipientPhone: recipientForm.recipientPhone.trim(),
+        pickupNote: recipientForm.pickupNote.trim(),
+        packagingNote: recipientForm.packagingNote.trim(),
+      });
+      toast.success('✅ Đã cập nhật thông tin người nhận');
+      setEditRecipientOrder(null);
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
+      qc.invalidateQueries({ queryKey: ['orders'] });
+    } catch (err) {
+      toast.error(errMsg(err));
+    } finally {
+      setSavingRecipient(false);
+    }
+  };
 
   const openTakeawayPayModal = (ord: LocalOrder) => {
     setTakeawayPayOrder(ord);
@@ -871,7 +913,14 @@ export default function Tables() {
                         <span className="text-xs text-slate-500">{fmt(itemCount)} món</span>
                         <span className="text-lg font-extrabold text-brand-600">{money(ord.total)}</span>
                       </div>
-                      <div className="grid grid-cols-3 gap-1.5 [&>button]:min-h-11">
+                      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 [&>button]:min-h-11">
+                        <button
+                          type="button"
+                          className="btn-outline px-2 py-2 text-xs font-bold"
+                          onClick={() => openEditRecipientModal(ord)}
+                        >
+                          ✏️ Người nhận
+                        </button>
                         <button
                           type="button"
                           className="btn-outline px-2 py-2 text-xs font-bold"
@@ -885,7 +934,7 @@ export default function Tables() {
                           disabled={takeawayKitchenMut.isPending}
                           onClick={() => takeawayKitchenMut.mutate(ord)}
                         >
-                          In bếp
+                          Gửi bếp
                         </button>
                         <button
                           type="button"
@@ -1716,6 +1765,72 @@ export default function Tables() {
             <button type="button" className="btn-outline" onClick={() => setAddOpen(false)}>Huỷ</button>
             <button type="submit" className="btn-primary" disabled={createTableMut.isPending}>
               Lưu bàn ngoài sân
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Edit Takeaway Recipient Modal */}
+      <Modal
+        open={!!editRecipientOrder}
+        onClose={() => !savingRecipient && setEditRecipientOrder(null)}
+        title={
+          editRecipientOrder
+            ? `✏️ Thông tin người nhận — Mang về #${editRecipientOrder.takeawayCode || editRecipientOrder.code}`
+            : ''
+        }
+        width="max-w-md"
+      >
+        <form onSubmit={handleSaveRecipient} className="space-y-3">
+          <div>
+            <label className="label">Tên người nhận</label>
+            <input
+              className="input"
+              autoFocus
+              placeholder="VD: Anh Minh, Chị Lan..."
+              value={recipientForm.recipientName}
+              onChange={(e) => setRecipientForm((f) => ({ ...f, recipientName: e.target.value }))}
+            />
+          </div>
+          <div>
+            <label className="label">Số điện thoại người nhận</label>
+            <input
+              className="input"
+              inputMode="tel"
+              placeholder="VD: 0912345678"
+              value={recipientForm.recipientPhone}
+              onChange={(e) => setRecipientForm((f) => ({ ...f, recipientPhone: e.target.value }))}
+            />
+          </div>
+          <div>
+            <label className="label">Giờ lấy / Địa chỉ giao (tùy chọn)</label>
+            <input
+              className="input"
+              placeholder="VD: 18h30 qua lấy hoặc giao tòa HH02..."
+              value={recipientForm.pickupNote}
+              onChange={(e) => setRecipientForm((f) => ({ ...f, pickupNote: e.target.value }))}
+            />
+          </div>
+          <div>
+            <label className="label">Ghi chú đóng gói (tùy chọn)</label>
+            <input
+              className="input"
+              placeholder="VD: Đóng hộp riêng, nhiều rau, ít cay..."
+              value={recipientForm.packagingNote}
+              onChange={(e) => setRecipientForm((f) => ({ ...f, packagingNote: e.target.value }))}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              className="btn-outline"
+              disabled={savingRecipient}
+              onClick={() => setEditRecipientOrder(null)}
+            >
+              Huỷ
+            </button>
+            <button type="submit" className="btn-primary" disabled={savingRecipient}>
+              {savingRecipient ? 'Đang lưu...' : '💾 Lưu thông tin'}
             </button>
           </div>
         </form>

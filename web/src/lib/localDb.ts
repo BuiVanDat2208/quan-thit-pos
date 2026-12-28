@@ -2949,6 +2949,10 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
     if (!order) return makeResponse({ message: 'Không tìm thấy đơn hàng' }, config, 404);
     applyDiscountUpdateLocal(order, body);
     if (body.note !== undefined) order.note = String(body.note);
+    if (body.recipientName !== undefined) order.recipientName = String(body.recipientName || '').trim() || undefined;
+    if (body.recipientPhone !== undefined) order.recipientPhone = String(body.recipientPhone || '').trim() || undefined;
+    if (body.pickupNote !== undefined) order.pickupNote = String(body.pickupNote || '').trim() || undefined;
+    if (body.packagingNote !== undefined) order.packagingNote = String(body.packagingNote || '').trim() || undefined;
     recalcOrder(order);
     saveDb(db);
     return makeResponse(order, config);

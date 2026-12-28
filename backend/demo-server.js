@@ -2824,6 +2824,12 @@ api.patch('/orders/:id', (req, res) => {
   const actorUser = getActorUser(req);
   applyDiscountUpdatesToOrder(order, req.body || {});
   if (req.body?.note !== undefined) order.note = String(req.body.note);
+  if (req.body?.recipientName !== undefined) order.recipientName = String(req.body.recipientName || '').trim();
+  if (req.body?.recipientPhone !== undefined) order.recipientPhone = normalizePhone(req.body.recipientPhone);
+  if (req.body?.pickupNote !== undefined) order.pickupNote = String(req.body.pickupNote || '').trim();
+  if (req.body?.pickupTime !== undefined) order.pickupTime = String(req.body.pickupTime || '').trim();
+  if (req.body?.deliveryAddress !== undefined) order.deliveryAddress = String(req.body.deliveryAddress || '').trim();
+  if (req.body?.packagingNote !== undefined) order.packagingNote = String(req.body.packagingNote || '').trim();
   recalculateOrderTotals(order);
   const tbl = order.tableId ? db.tables.find((t) => t.id === order.tableId) : null;
   if (tbl) emitTableUpdated(tbl);
