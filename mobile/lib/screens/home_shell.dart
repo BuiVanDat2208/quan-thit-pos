@@ -80,6 +80,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     Future.microtask(() {
       ref.read(liveMoneyProvider.notifier).refresh();
       ref.read(takeawayOrdersProvider.notifier).load();
+      unawaited(_syncDefaultBankAccountFromServer());
     });
     final socket = ref.read(socketServiceProvider);
     _socketConnected = socket.isConnected;
@@ -95,6 +96,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       if (connected) {
         ref.invalidate(dailyOfferProvider);
         _reloadAllSyncedProviders();
+        unawaited(_syncDefaultBankAccountFromServer());
         _scheduleCloudMirrorSync(const Duration(seconds: 2));
       }
     });
@@ -115,6 +117,9 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       if (payload['resource']=='notifications') {
         unawaited(ref.read(liveMoneyProvider.notifier).refresh());
         return;
+      }
+      if (payload['resource']=='bank-accounts' || payload['resource']=='all') {
+        unawaited(_syncDefaultBankAccountFromServer());
       }
       _scheduleRefresh(full: true);
       _scheduleCloudMirrorSync(const Duration(seconds: 3));
@@ -392,6 +397,45 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       await showUpdateDialog(context, result);
     } catch (_) {
       // Kiểm tra cập nhật âm thầm: bỏ qua nếu đang offline hoặc chưa có bản phát hành
+    }
+  }
+
+  Future<void> _syncDefaultBankAccountFromServer() async {
+    if (!mounted) return;
+    final settings = ref.read(settingsProvider);
+    if (settings.standaloneMode) return;
+    try {
+      final res = await ref.read(apiClientProvider).get(
+        '/bank-accounts',
+        query: {'limit': 20},
+      );
+      final list = unwrapList(res.data)
+          .map((e) => asMap(e))
+          .where((m) => m['active'] != false)
+          .toList();
+      if (list.isEmpty) return;
+      final picked = list.firstWhere(
+        (m) => m['isDefault'] == true,
+        orElse: () => list.first,
+      );
+      final bin = (asStr(picked['bankBin']) ?? '').trim();
+      final bankName = (asStr(picked['bankName']) ?? '').trim();
+      final accountNo = (asStr(picked['accountNo']) ?? '').trim();
+      final accountName = (asStr(picked['accountName']) ?? '').trim();
+      if (accountNo.isEmpty) return;
+      if (bin != settings.bankBin ||
+          bankName != settings.bankName ||
+          accountNo != settings.accountNo ||
+          accountName != settings.accountName) {
+        await ref.read(settingsProvider.notifier).setBankAccount(
+          bankBin: bin.isNotEmpty ? bin : settings.bankBin,
+          bankName: bankName.isNotEmpty ? bankName : settings.bankName,
+          accountNo: accountNo,
+          accountName: accountName.isNotEmpty ? accountName : settings.accountName,
+        );
+      }
+    } catch (_) {
+      // Giữ cấu hình hiện tại nếu tạm mất mạng
     }
   }
 
