@@ -833,6 +833,7 @@ export default function Pos() {
       if (existingActiveOrder) {
         const updated = (
           await api.post(`/orders/${existingActiveOrder.id}/items`, {
+              expectedTotal: existingActiveOrder.total,
             items: mapCartItemsPayload(),
             note: note || undefined,
             recipientName: orderMode === 'TAKEAWAY' ? recipientName.trim() || undefined : undefined,
@@ -930,6 +931,7 @@ export default function Pos() {
     const clientId = uuid();
     const code = `OFF-${clientId.slice(0, 6).toUpperCase()}`;
     await queueOrder({
+      orderType: orderMode,
       clientId,
       storeId: storeId || '',
       customerId: customerId || null,
@@ -1000,6 +1002,7 @@ export default function Pos() {
         if (cart.length > 0) {
           const updated = (
             await api.post(`/orders/${existingActiveOrder.id}/items`, {
+              expectedTotal: existingActiveOrder.total,
               items: mapCartItemsPayload(),
               discountType,
               discountPercent: discountType === 'PERCENT' ? Math.min(100, Math.max(0, Number(manualDiscount || 0))) : undefined,
@@ -1056,7 +1059,7 @@ export default function Pos() {
         return;
       }
 
-      const result = await api.post<LocalOrder>(`/orders/${targetOrderId}/pay`, { ...settlement, method });
+      const result = await api.post<LocalOrder>(`/orders/${targetOrderId}/pay`, { ...settlement, settle:true, method });
       if (result.data.status !== 'PAID') throw new Error('Đơn chưa được thanh toán hết.');
 
       const rec = buildReceipt(targetOrderCode, paidAmt, method, false, takeawayCode);
@@ -1431,10 +1434,10 @@ export default function Pos() {
 
                 <div>
                   {p.imageUrl ? (
-                    <img src={p.imageUrl} alt={p.name} className="mb-2 h-20 w-full rounded-lg object-cover" />
+                    <img src={p.imageUrl} alt={p.name} loading="lazy" decoding="async" referrerPolicy="no-referrer" className="mb-2 h-20 w-full rounded-lg object-cover" />
                   ) : (
-                    <div className="mb-1.5 flex h-12 w-full items-center justify-center rounded-lg bg-gradient-to-br from-brand-50 to-amber-50 text-2xl">
-                      {p.categoryId === 'cat-drink' ? '🍺' : '🥩'}
+                    <div className="mb-2 flex h-20 w-full items-center justify-center rounded-lg bg-gradient-to-br from-brand-50 to-amber-50 text-2xl">
+                      <span aria-hidden className="font-bold text-brand-700">{p.name.trim().slice(0,1).toUpperCase()}</span>
                     </div>
                   )}
                   <div className="line-clamp-2 text-xs font-bold leading-snug text-slate-800 group-hover:text-brand-700 sm:text-sm">
@@ -1465,7 +1468,7 @@ export default function Pos() {
                       <button
                         type="button"
                         onClick={() => decrementProductInCart(p.id)}
-                        className="flex h-6 w-6 items-center justify-center rounded-md bg-brand-50 text-sm font-extrabold text-brand-700 hover:bg-brand-100"
+                        className="flex h-10 w-10 items-center justify-center rounded-md bg-brand-50 text-sm font-extrabold text-brand-700 hover:bg-brand-100"
                       >
                         −
                       </button>
@@ -1475,7 +1478,7 @@ export default function Pos() {
                       <button
                         type="button"
                         onClick={() => handleCardQuickAdd(p)}
-                        className="flex h-6 w-6 items-center justify-center rounded-md bg-brand-600 text-sm font-extrabold text-white hover:bg-brand-700"
+                        className="flex h-10 w-10 items-center justify-center rounded-md bg-brand-600 text-sm font-extrabold text-white hover:bg-brand-700"
                       >
                         +
                       </button>
@@ -1722,10 +1725,10 @@ export default function Pos() {
               </div>
 
               <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1">
                   <button
                     type="button"
-                    className="h-6 w-6 rounded border bg-white text-center font-bold hover:bg-slate-100"
+                    className="h-11 w-11 rounded-xl border bg-white text-center text-lg font-bold hover:bg-slate-100"
                     onClick={() =>
                       setCart((c) =>
                         c
@@ -1740,7 +1743,7 @@ export default function Pos() {
                     type="text"
                     inputMode="numeric"
                     onFocus={(e) => e.target.select()}
-                    className="w-11 rounded border border-brand-200 bg-white py-0.5 text-center text-xs font-extrabold text-brand-700"
+                    aria-label="Số lượng món" className="h-11 w-12 rounded-xl border border-brand-200 bg-white text-center text-base font-extrabold text-brand-700"
                     placeholder="1"
                     value={numInputDisplay(item.qty)}
                     onChange={(e) =>
@@ -1751,7 +1754,7 @@ export default function Pos() {
                   />
                   <button
                     type="button"
-                    className="h-6 w-6 rounded border bg-white text-center font-bold hover:bg-slate-100"
+                    className="h-11 w-11 rounded-xl border bg-white text-center text-lg font-bold hover:bg-slate-100"
                     onClick={() => setCart((c) => c.map((x, i) => (i === idx ? { ...x, qty: x.qty + 1 } : x)))}
                   >
                     +
@@ -1764,7 +1767,7 @@ export default function Pos() {
                       onClick={() =>
                         setCart((c) => c.map((x, i) => (i === idx ? { ...x, qty: x.qty + step } : x)))
                       }
-                      className="rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-brand-700 ring-1 ring-slate-200 hover:bg-brand-50 hover:ring-brand-300"
+                      className="hidden min-h-9 rounded bg-white px-1.5 py-0.5 text-xs sm:block font-bold text-brand-700 ring-1 ring-slate-200 hover:bg-brand-50 hover:ring-brand-300"
                     >
                       +{step}
                     </button>

@@ -671,7 +671,7 @@ function extractToken(raw) {
 
 function canAccess(user,storeId) {
   return db.stores.some(store=>store.id===storeId) &&
-    (user.role==='OWNER' || !user.storeIds?.length || user.storeIds.includes(storeId));
+    (user.role==='OWNER' || (Array.isArray(user.storeIds)&&user.storeIds.length ? user.storeIds.includes(storeId) : storeId==='store-1'));
 }
 
 function resolveUserFromToken(rawToken, { allowInactive = false, refresh = false } = {}) {
@@ -1184,7 +1184,7 @@ api.use((req,res,next)=>{
   }
   const write=!['GET','HEAD'].includes(req.method);
   if (write && (route.startsWith('/auth/') || req.body?.confirmPassword || req.body?.password || req.body?.ownerPassword)) {
-    const key=route==='/auth/login' ? 'login:'+String(req.body?.identifier||req.body?.phone||req.body?.email||'').trim().toLowerCase().replace(/[ ().-]/g,'').slice(0,120)
+    const key=route==='/auth/login' ? 'login:'+normalizePhone(req.body?.identifier||req.body?.phone||req.body?.email||'').trim().toLowerCase().replace(/[ ().-]/g,'').slice(0,120)
       : route==='/auth/refresh' ? 'refresh:'+String(req.body?.refreshToken||'').slice(-16) : 'confirm:'+String(req.headers.authorization||req.ip).slice(-24);
     const now=Date.now();
     let slot=failures.get(key);
@@ -1200,18 +1200,19 @@ api.use((req,res,next)=>{
   const actor=resolveUserFromToken(req.headers.authorization);
   if(!actor) return res.status(401).json({message:'Vui lòng đăng nhập lại.'});
   const denied=()=>res.status(403).json({message:'Bạn không có quyền thực hiện thao tác này.'});
+  if(!['OWNER','MANAGER','CASHIER'].includes(actor.role))return denied();
   if(!canAccess(actor,getStoreId(req)) || (req.body?.storeId && !canAccess(actor,req.body.storeId)))return denied();
   if(write && route==='/admin/restore' && req.body?.mode==='replace' && !checkPassword(actor,req.body?.confirmPassword))
     return res.status(403).json({message:'Cần xác nhận mật khẩu chủ quán trước khi thay dữ liệu.'});
   if(actor.role!=='OWNER' && (/^\/(admin|operations|staff-invitations|auth\/change-owner-password)(\/|$)/.test(route) ||
     (write && /^\/(stores|bank-accounts|einvoices?\/config)(\/|$)/.test(route)))) return denied();
-  if(actor.role==='CASHIER' && (/^\/(users|inventory|purchase-orders|suppliers|shifts)(\/|$)/.test(route) ||
+  if(actor.role==='CASHIER' && (/^\/(users|inventory|purchase-orders|suppliers|shifts|cashbook|payroll)(\/|$)/.test(route) ||
     (write && /^\/(products|categories)(\/|$)/.test(route)))) return denied();
   const [,collection,id]=route.split('/');
-  if(['orders','tables','shifts'].includes(collection) && id){
+  if(['orders','tables','shifts','cashbook'].includes(collection) && id){
     let key;try{key=decodeURIComponent(id);}catch{return denied();}
     const item=db[collection].find(x=>String(x.id).toLowerCase()===key);
-    if(item?.storeId && !canAccess(actor,item.storeId)) return denied();
+    if(item?.storeId && (!canAccess(actor,item.storeId) || item.storeId!==getStoreId(req))) return denied();
     if(write && item && req.body?.expectedTotal!==undefined && item.total!==req.body.expectedTotal)
       return res.status(409).json({message:'Máy khác đã sửa đơn. Vui lòng tải lại.'});
   }
@@ -1422,7 +1423,7 @@ api.post('/auth/change-password', (req, res) => {
   const currentPassword = String(req.body?.currentPassword ?? '');
   const newPassword = String(req.body?.newPassword ?? '').trim();
 
-  if (!user || !(user.credential ? matches(currentPassword,user.credential) : user.password===currentPassword)) {
+  if (!checkPassword(user,currentPassword)) {
     return res.status(401).json({ statusCode: 401, message: 'Mật khẩu hiện tại không đúng' });
   }
   if (newPassword.length < 8 || newPassword.length>128) {
@@ -1453,7 +1454,7 @@ api.post('/auth/verify-owner-password', (req, res) => {
 api.post('/auth/register', (_req,res)=>res.status(403).json({message:'Chủ quán cấp tài khoản trong Nhân viên.'}));
 
 api.post('/auth/refresh', (req, res) => {
-  const token = req.body?.refreshToken || req.headers.authorization;
+  const token = extractToken(req.body?.refreshToken || req.headers.authorization);
   const user = resolveUserFromToken(token, { refresh:true });
   if (!user) {
     return res.status(401).json({
@@ -1565,7 +1566,9 @@ api.get('/users/:id', (req, res) => {
 
 function canManageStaff(req, target) {
   const actor = resolveUserFromToken(req.headers.authorization);
-  return actor && ['OWNER','MANAGER'].includes(actor.role) && target?.role!=='OWNER' &&
+  return actor && (actor.role==='OWNER' || (actor.role==='MANAGER' && (!target || target.role==='CASHIER') &&
+    (!req.body?.role || req.body.role==='CASHIER') && (target?.storeIds||['store-1']).every(id=>canAccess(actor,id)))) && target?.role!=='OWNER' &&
+    (req.body?.storeIds===undefined || (Array.isArray(req.body.storeIds) && req.body.storeIds.length>0 && req.body.storeIds.every(id=>canAccess(actor,id)))) &&
     (!req.body?.role || ['CASHIER','MANAGER'].includes(req.body.role)) &&
     !sending.has(normalizePhone(req.body?.phone)) && !sending.has(target?.phone);
 }
@@ -1840,7 +1843,7 @@ api.post('/areas', (req, res) => {
 });
 
 api.get('/tables', (req, res) => {
-  let list = db.tables;
+  let list = db.tables.filter(t=>!t.storeId||t.storeId===getStoreId(req));
   if (req.query.areaId) {
     list = list.filter((t) => t.areaId === req.query.areaId);
   }
@@ -2973,7 +2976,7 @@ async function confirmVietQrPayment(order, bankAccount, providerTxId) {
   const remaining = Math.max(0, order.total - order.paid);
   if (remaining <= 0) return;
 
-  order.payments.push({ id: uid(), method: 'VIETQR', amount: remaining, status: 'SUCCESS', providerTxId, createdAt: nowIso() });
+  order.payments.push({ id: uid(), actorName:'Ngân hàng', method: 'VIETQR', amount: remaining, status: 'SUCCESS', providerTxId, createdAt: nowIso() });
   order.paid += remaining;
   order.debt = 0;
   order.status = 'PAID';
@@ -3096,8 +3099,10 @@ api.post('/webhooks/:provider', (req, res) => {
     const reference=String(req.body.id || req.body.referenceCode || '');
     if (req.body.transferType==='out' || !reference || db.orders.some(o=>o.payments?.some(p=>p.providerTxId==='WH_'+reference)))
       return res.json({matched:false});
+    const bank=getDefaultBankAccount();
+    if (!bank || (req.body.accountNumber && String(req.body.accountNumber)!==String(bank.accountNo)))return res.json({matched:false});
     if (order && Number.isSafeInteger(amount) && amount>0 && amount === order.total - order.paid) {
-      confirmVietQrPayment(order, getDefaultBankAccount(), 'WH_'+reference);
+      confirmVietQrPayment(order, bank, 'WH_'+reference);
       return res.json({ matched: true, orderId: order.id, orderCode: order.code });
     }
   }
@@ -3134,10 +3139,11 @@ api.get('/operations',(req,res)=>{
   for(const o of db.orders.filter(o=>o.storeId===storeId&&o.status==='PAID')){
     const date=o.payments?.at(-1)?.createdAt||o.createdAt;
     if(!Number.isFinite(Date.parse(date)))continue;
-    if(day(date)===yesterday)previous+=Number(o.total);
+    const collected=Number(o.paid??(o.total-Number(o.debt||0)));
+    if(day(date)===yesterday)previous+=collected;
     if(day(date)!==today)continue;
-    sales+=Number(o.total);discount+=Number(o.discount||0);
-    add(staff,o.payments?.at(-1)?.actorName||o.createdByName||'Khác',Number(o.total));
+    sales+=collected;discount+=Number(o.discount||0);
+    add(staff,o.payments?.at(-1)?.actorName||o.createdByName||'Khác',collected);
     add(hours,((new Date(date).getUTCHours()+7)%24)+'h',1);
     for(const it of o.items||[])add(items,it.productName||it.name||'Khác',Number(it.qty));
   }
@@ -3992,7 +3998,7 @@ api.get('/reports/sales-by-day', (req, res) => {
 
 // ======================== ADMIN RESET DATA ========================
 api.post('/admin/reset-data', (req, res) => {
-  const owner = db.users.find((u) => u.id === 'user-1') || db.users.find((u) => u.role === 'OWNER');
+  const owner = getActorUser(req);
   const password = String(req.body?.password ?? '');
 
   if (!owner || !password || !checkPassword(owner,password)) {
@@ -4078,7 +4084,7 @@ api.get('/admin/backup', (req, res) => {
     version: 1,
     exportedAt: nowIso(),
     storageMode: pgReady ? 'postgresql' : 'local-file',
-    snapshot: {...serializeDbState(), users: db.users.map(({sessions,...user})=>user)},
+    snapshot: {...serializeDbState(), users: db.users.map(({sessions,credential,password,invitation,resetInvite,...user})=>user)},
   });
 });
 
@@ -4118,7 +4124,9 @@ api.post('/admin/restore', async (req, res) => {
         !Array.isArray(rawSnapshot.orders) || !Array.isArray(rawSnapshot.products) ||
         !rawSnapshot.users.some(u=>u?.id===actorUser.id && u.role==='OWNER'))
       return res.status(400).json({message:'Bản sao thiếu dữ liệu hoặc khác chủ quán.'});
-    rawSnapshot.users=rawSnapshot.users.map(u=>u.id===actorUser.id?actorUser:{...u,sessions:[]});
+    // Restore business data only. Logins, roles and live permissions are managed separately.
+    rawSnapshot.users=db.users;
+    rawSnapshot.audit=db.audit;
     hydrateDbState(rawSnapshot);
     protectUsers();
   } else {
@@ -4126,14 +4134,6 @@ api.post('/admin/restore', async (req, res) => {
     mergeArrayByKeys(db.stores, rawSnapshot.stores, [
       (s) => s?.code,
     ]);
-    const staff=(rawSnapshot.users||[]).filter(u=>['CASHIER','MANAGER'].includes(u.role) &&
-      !db.users.some(x=>x.id===u.id || (u.phone && normalizePhone(x.phone)===normalizePhone(u.phone)) ||
-      (u.email && x.email?.toLowerCase()===u.email.toLowerCase()))).map(u=>({...u,sessions:[]}));
-    mergeArrayByKeys(db.users, staff, [
-      (u) => normalizePhone(u?.phone),
-      (u) => (u?.email ? String(u.email).trim().toLowerCase() : ''),
-    ]);
-    protectUsers();
     mergeArrayByKeys(db.areas, rawSnapshot.areas, [
       (a) => a?.name,
     ]);
@@ -4282,16 +4282,16 @@ api.post('/sync/push', (req, res) => {
     }
     const method=o.paymentMethod||o.payments?.[0]?.method;
     const valid=Array.isArray(o.items)&&o.items.length&&o.items.every(i=>i&&Number.isSafeInteger(i.price)&&i.price>=0&&Number.isFinite(i.qty)&&i.qty>0);
-    const subtotal=valid?o.items.reduce((s,i)=>s+i.qty*i.price,0):0;
+    const subtotal=valid?o.items.reduce((s,i)=>s+i.qty*i.price-Number(i.discount||0),0):0;
     if(!valid || (o.storeId && o.storeId!==storeId) || o.tableId || !Number.isSafeInteger(o.total) || o.total<=0 ||
-      o.total!==o.paid || subtotal!==o.subtotal || subtotal-Number(o.discount||0)!==o.total ||
+      o.total>subtotal || o.total!==o.paid || subtotal!==o.subtotal || subtotal-Number(o.discount||0)!==o.total ||
       !['CASH','CARD'].includes(method) || o.status==='CANCELLED'){
       conflicts.push(o.clientId);continue;
     }
     const createdAt=nowIso();
     const saved={id:uid(),code:'QT'+orderSeq++,storeId,clientId:o.clientId,offlineDigest:hash,
       orderType:o.orderType==='TAKEAWAY'?'TAKEAWAY':'DINE_IN',createdById:actor.id,createdByName:actor.name,
-      items:o.items,subtotal,total:o.total,paid:o.total,discount:subtotal-o.total,debt:0,status:'PAID',note:o.note,
+      items:o.items.map(i=>({...i,productName:i.productName||i.name||'Món',total:i.qty*i.price-Number(i.discount||0)})),subtotal,total:o.total,paid:o.total,discount:subtotal-o.total,debt:0,status:'PAID',note:o.note,
       createdAt,offlineAt:o.createdAt,payments:[{id:uid(),amount:o.total,method,status:'SUCCESS',actorName:actor.name,createdAt}]};
     db.orders.unshift(saved);syncedOrders.push(o.clientId);
     emitDataChanged(storeId,'orders','synced',actor,{id:saved.id});
@@ -4305,13 +4305,13 @@ api.post('/sync/push', (req, res) => {
   res.json({syncedOrders,syncedCustomers,conflicts});
 });
 
-api.get('/sync/pull', (_req, res) => {
+api.get('/sync/pull', (req, res) => {
   res.json({
     products: db.products,
     customers: db.customers,
     categories: db.categories,
     areas: db.areas,
-    tables: db.tables.map(enrichTable),
+    tables: db.tables.filter(t=>!t.storeId||t.storeId===getStoreId(req)).map(enrichTable),
     einvoiceConfig: {...db.einvoiceConfig,password:'',digitalSignature:undefined},
     serverTime: nowIso(),
   });
@@ -4665,6 +4665,8 @@ async function dailySnapshot(){
   const key = 'daily:'+new Date(Date.now()+7*3600000).toISOString().slice(0,10);
   await pgPool.query(`INSERT INTO quanthit_state (id,payload,revision)
     SELECT $1,payload,revision FROM quanthit_state WHERE id='main' ON CONFLICT(id) DO NOTHING`,[key]);
+  const {rows:[copy]}=await pgPool.query("SELECT jsonb_typeof(payload->'orders')='array' AND jsonb_typeof(payload->'users')='array' AND jsonb_typeof(payload->'products')='array' AS valid FROM quanthit_state WHERE id=$1",[key]);
+  if (!copy?.valid) throw Error('Không xác minh được bản sao ngày');
   await pgPool.query("DELETE FROM quanthit_state WHERE id LIKE 'daily:%' AND updated_at < now()-interval '31 days'");
 }
 async function boot() {

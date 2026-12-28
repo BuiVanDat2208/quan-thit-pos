@@ -1180,10 +1180,10 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                         padding: const EdgeInsets.all(10),
                         gridDelegate:
                             SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: width >= 900 ? 5 : width >= 660 ? 4 : width >= 510 ? 3 : 2,
+                          crossAxisCount: width >= 900 ? 5 : width >= 660 ? 4 : width >= 510 ? 3 : width < 320 ? 1 : 2,
                           mainAxisSpacing: 8,
                           crossAxisSpacing: 8,
-                          mainAxisExtent: 146 + MediaQuery.textScalerOf(context).scale(48),
+                          mainAxisExtent: 162 + MediaQuery.textScalerOf(context).scale(68),
                         ),
                         itemCount: visibleProducts.length,
                         itemBuilder: (_, i) {
@@ -1212,6 +1212,20 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(9),
+                                      child: SizedBox(
+                                        width: double.infinity, height: 58,
+                                        child: ColoredBox(
+                                          color: cs.primaryContainer.withOpacity(.42),
+                                          child: (p.imageUrl ?? '').startsWith('https://')
+                                            ? Image.network(p.imageUrl!, fit: BoxFit.cover, cacheHeight: 180,
+                                                errorBuilder: (_, __, ___) => Icon(Icons.restaurant, color: cs.primary))
+                                            : Icon(Icons.restaurant, color: cs.primary),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
                                     Row(
                                       crossAxisAlignment:
                                           CrossAxisAlignment.start,
@@ -1272,7 +1286,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                                           borderRadius:
                                               BorderRadius.circular(8),
                                           child: Container(
-                                            padding: const EdgeInsets.all(4),
+                                            padding: const EdgeInsets.all(7),
                                             decoration: BoxDecoration(
                                               color: cs.primaryContainer
                                                   .withOpacity(0.55),
@@ -1312,7 +1326,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                                                   BorderRadius.circular(6),
                                               child: Container(
                                                 padding:
-                                                    const EdgeInsets.all(4),
+                                                    const EdgeInsets.all(11),
                                                 decoration: BoxDecoration(
                                                   color: Colors.white,
                                                   borderRadius:
@@ -1325,14 +1339,14 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                                                 ),
                                               ),
                                             ),
-                                            Text(
+                                            Flexible(child: FittedBox(child: Text(
                                               'x$inCart',
                                               style: TextStyle(
                                                 fontWeight: FontWeight.w800,
                                                 fontSize: 13.5,
                                                 color: cs.primary,
                                               ),
-                                            ),
+                                            ))),
                                             InkWell(
                                               onTap: () => ref
                                                   .read(posCartProvider.notifier)
@@ -1341,7 +1355,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                                                   BorderRadius.circular(6),
                                               child: Container(
                                                 padding:
-                                                    const EdgeInsets.all(4),
+                                                    const EdgeInsets.all(11),
                                                 decoration: BoxDecoration(
                                                   color: cs.primary,
                                                   borderRadius:
@@ -2049,6 +2063,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       }
 
       final result = await api.post('/orders/${order.id}/pay', {
+        'expectedTotal': order.total,
         'settle': true, 'discount': cart.effectiveDiscount, 'discountType': 'AMOUNT',
         'method': _method,
         'amount': _method == 'DEBT' ? _amountDue(cart) : payAmount,

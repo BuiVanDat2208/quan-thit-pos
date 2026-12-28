@@ -130,3 +130,31 @@ test('JSON startup preserves data, refuses corruption or missing main file',t=>{
   fs.unlinkSync(DATA_FILE);
   assert.throws(boot);
 });
+
+test('20 cold loads and 10 independent restores keep orders, audit and totals intact', async()=>{
+  const src=require('node:fs').readFileSync(require.resolve('./demo-server.js'),'utf8');
+  const boot=()=>require('node:vm').runInNewContext(src.slice(src.indexOf('const nowIso ='),src.indexOf('function loadDbFromDisk()'))+
+    ';({db,serializeDbState,hydrateDbState})',{process:{env:{}},crypto:require('node:crypto')});
+  const seed=boot();
+  seed.db.orders=[{id:'paid',status:'PAID',total:267000,paid:267000,payments:[{amount:267000}]}];
+  seed.db.audit=[{action:'paid',ref:'paid'}];
+  const pool=mock(JSON.parse(JSON.stringify(seed.serializeDbState())));
+  for(let n=0;n<20;n++){
+    const instance=boot(),writer=storage(pool,instance.serializeDbState);
+    const snapshot=await writer.load();
+    instance.hydrateDbState(snapshot);
+    assert.equal(instance.db.audit.length,n+1);
+    instance.db.audit.unshift({action:'restart',ref:n});
+    assert.equal(await writer.save(),true);
+    if(n%2===0){
+      const backup=await storage(pool).load();
+      const copy=mock();
+      await migrate(copy,async()=>structuredClone(backup));
+      const restored=boot();
+      restored.hydrateDbState(await storage(copy).load());
+      assert.deepEqual(restored.db.orders,backup.orders);
+      assert.equal(restored.db.orders[0].payments[0].amount,267000);
+      assert.equal(restored.db.audit.length,n+2);
+    }
+  }
+});

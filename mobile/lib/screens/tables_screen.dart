@@ -480,6 +480,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
           await api.post('/orders/${paidOrder.id}/vietqr', {'amount': due});
         } else {
           final result = await api.post('/orders/${paidOrder.id}/pay', {
+            'expectedTotal': paidOrder.total,
             'method': method,
             'amount': due,
           });
@@ -1844,6 +1845,7 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
           await api.post('/orders/${createdOrder.id}/vietqr', settlement);
         } else {
           final paid = await api.post('/orders/${createdOrder.id}/pay', {
+            'expectedTotal': createdOrder.total,
             ...settlement,
             'method': method,
           });

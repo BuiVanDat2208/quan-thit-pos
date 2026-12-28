@@ -393,6 +393,7 @@ export default function Tables() {
     try {
       const result = await api.post<LocalOrder>(`/orders/${ord.id}/pay`, {
         settle: true,
+        expectedTotal: m === "VIETQR" ? undefined : ord.total,
         method: m,
         amount: remain,
         discountType: tableDiscountType,
@@ -525,6 +526,7 @@ export default function Tables() {
     setTakeawayPaying(true);
     try {
       const result = await api.post<LocalOrder>(`/orders/${ord.id}/pay`, {
+        expectedTotal: m === "VIETQR" ? undefined : ord.total,
         method: m,
         amount: remain,
         discountType: takeawayDiscountType,

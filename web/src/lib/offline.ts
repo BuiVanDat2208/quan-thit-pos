@@ -2,6 +2,7 @@ import { openDB, IDBPDatabase } from 'idb';
 import { api } from './api';
 
 export interface OfflineOrder {
+  orderType?: string;
   clientId: string;
   storeId: string;
   customerId?: string | null;

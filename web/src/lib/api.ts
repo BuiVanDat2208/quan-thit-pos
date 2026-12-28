@@ -28,7 +28,7 @@ export function getApiRoot(): string {
 }
 
 export function getApiBase(): string {
-  return `${getApiRoot()}/api/v1`;
+  return getApiRoot().replace(/\/api\/v1$/, "") + "/api/v1";
 }
 
 export function setSavedServerUrl(url: string): void {
@@ -133,7 +133,7 @@ api.interceptors.response.use(
     ) {
       return handleLocalRequest(original);
     }
-    if (error.response?.status === 401 && original && !original._retry && !original.url?.includes('/auth/')) {
+    if (error.response?.status === 401 && original && !original._retry && (!original.url?.includes('/auth/') || original.url==='/auth/me')) {
       const current = useAuth.getState().accessToken;
       if (!current || original.headers.Authorization !== `Bearer ${current}`) return Promise.reject(error);
       original._retry = true;

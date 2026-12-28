@@ -17,6 +17,16 @@ try {
     const page=await ctx.newPage();
     page.setDefaultTimeout(7000);
     let request;
+    let ack=false;
+    const pending=()=>page.evaluate(()=>new Promise((resolve,reject)=>{
+      const db=indexedDB.open('quanthit-offline',1);
+      db.onupgradeneeded=()=>{db.result.createObjectStore('orders',{keyPath:'clientId'});db.result.createObjectStore('cache');};
+      db.onerror=()=>reject(db.error);
+      db.onsuccess=()=>{
+        const tx=db.result.transaction('orders','readonly'),all=tx.objectStore('orders').getAllKeys();
+        tx.oncomplete=()=>{db.result.close();resolve(all.result)};
+      };
+    }));
     await page.addInitScript(user=>localStorage.setItem('quanthit-auth',JSON.stringify({
       version:0,state:{user,accessToken:'mock',refreshToken:'mock',storeId:'store-1',stores:[],standaloneMode:false}
     })),owner);
@@ -25,6 +35,7 @@ try {
       if (url.origin!==origin) return r.abort();
       if (!url.pathname.includes('/api/')) return r.continue();
       const path=url.pathname.split('/').pop();
+      if(path==='push')return r.fulfill({json:{syncedOrders:ack?['pending']:[],syncedCustomers:[]}});
       if(path==='staff-invitations'){
         request=r.request().postDataJSON();
         return r.fulfill({status:201,json:{...staff,draft:{...staff,body:'Test private invitation',channel:'zalo',until:Date.now()+600000}}});
@@ -53,6 +64,28 @@ try {
     assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'Test private invitation');
     assert.equal(await page.getByText('2. Mở Zalo').getAttribute('href'),'https://zalo.me/'+staff.phone);
     assert.ok(await page.locator('.pos-sheet').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+    if(!ios){
+      await pending();
+      await ctx.setOffline(true);
+      await page.evaluate(()=>new Promise((resolve,reject)=>{
+        const db=indexedDB.open('quanthit-offline',1);
+        db.onerror=()=>reject(db.error);
+        db.onsuccess=()=>{
+          const tx=db.result.transaction('orders','readwrite');
+          tx.objectStore('orders').put({clientId:'pending'});
+          tx.oncomplete=()=>{db.result.close();resolve()};
+        };
+      }));
+      assert.deepEqual(await pending(),['pending']);
+      const retried=page.waitForResponse(r=>r.url().endsWith('/sync/push'));
+      await ctx.setOffline(false);
+      await retried;
+      assert.deepEqual(await pending(),['pending']);
+      ack=true;
+      await Promise.all([page.waitForResponse(r=>r.url().endsWith('/sync/push')),page.reload()]);
+      for(let i=0;i<30 && (await pending()).length;i++)await page.waitForTimeout(50);
+      assert.deepEqual(await pending(),[]);
+    }
     console.log('PASS',ios?'WebKit':'Chrome',round+1,width);
     await ctx.close();
   }

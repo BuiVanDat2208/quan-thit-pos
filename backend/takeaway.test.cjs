@@ -127,11 +127,11 @@ test('takeaway orders settle once and leave the pending list', { timeout: 45000 
     assert.equal(current.items.length,11);
     assert.equal(new Set(current.items.map(i=>i.productName)).size,11);
   }));
-  const responses=await Promise.all(devices.map(()=>fetch('http://127.0.0.1:'+port+'/api/v1'+route+'/pay',{
+  const responses=await Promise.all(Array.from({length:100},()=>fetch('http://127.0.0.1:'+port+'/api/v1'+route+'/pay',{
     method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+bearer},body:JSON.stringify({method:'CASH',amount:200000})
   })));
   assert.equal(responses.filter(r=>r.status===200).length,1);
-  assert.equal(responses.filter(r=>r.status===409).length,9);
+  assert.equal(responses.filter(r=>r.status===409).length,99);
   await Promise.all(devices.map(async device=>{
     const seen=[];
     for(let n=0;n<30 && !seen.includes('PAID');n++){
@@ -369,6 +369,17 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   const lastSms = code();
   const clerk=devices[1].accessToken;
   await call('/operations',undefined,403,clerk);
+  for(const resource of ['/cashbook','/payroll','/shifts','/admin/backup','/users'])
+    await call(resource,undefined,403,clerk);
+  await call('/orders',undefined,403,clerk,'store-2');
+  const backup=await call('/admin/backup');
+  for(const u of backup.snapshot.users)for(const k of ['password','credential','sessions','invitation','resetInvite'])assert.equal(u[k],undefined);
+  const kitchen=await call('/orders',{items,orderType:'TAKEAWAY'},201);
+  const kpath='/orders/'+kitchen.id;
+  await call(kpath+'/items',{items,expectedTotal:5},409,clerk);
+  await call(kpath+'/kitchen',{},200,clerk);
+  await call(kpath+'/cancel',{},403,clerk);
+  await call(kpath+'/cancel',{ownerPassword:password},200,clerk);
   const sessionList=await call('/operations');
   assert.ok(sessionList.devices.some(d=>d.current));
   const remote=sessionList.devices.find(d=>!d.current);
