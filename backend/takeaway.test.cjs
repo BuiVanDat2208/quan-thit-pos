@@ -408,7 +408,7 @@ test('owner daily promotion uses Vietnam day, locks at creation, rejects stale t
   assert.equal((await sync()).money.todayRevenue,0);
   assert.equal((await call('/operations')).previous,total);
   assert.equal((await call('/reports/sales-by-day')).at(-2).revenue,total);
-  writeFileSync(clock,'2027-01-01T10:02:00.001Z');
+  writeFileSync(clock,'2027-01-01T10:02:00.000Z');
   t.diagnostic('Session permissions, shift reconciliation and offline de-duplication passed');
   const privateInvite = {...device,channel:'zalo'};
   await call(invite,{...privateInvite,delivery:'esms'},400,owner);
