@@ -1,16 +1,19 @@
 // Run against the built Vite preview with dummy sessions, no traffic to Zalo or the live POS.
-import {chromium} from 'playwright-core';
+import {chromium,webkit} from 'playwright-core';
 import {preview} from 'vite';
 import assert from 'node:assert/strict';
 
 const server = await preview({preview:{host:'127.0.0.1',port:4187,strictPort:true}});
-const browser = await chromium.launch({channel:'chrome',headless:true});
+const ios = process.env.ENGINE==='webkit';
+const browser = ios ? await webkit.launch() : await chromium.launch({channel:'chrome',headless:true});
 const owner = {id:'owner',name:'Test',role:'OWNER'};
 const staff = {id:'employee',name:'Nguyễn Thị Minh Anh',role:'CASHIER',phone:'0900000000',active:true};
 const origin='http://127.0.0.1:4187';
 try {
-  for (const width of [320,390,1440]) {
-    const ctx=await browser.newContext({viewport:{width,height:760},serviceWorkers:'block',permissions:['clipboard-write','clipboard-read']});
+  const rounds=Number(process.env.ROUNDS||1);
+  for(let round=0;round<rounds;round++){
+    const width=(ios?[320,375,390,414,430]:[320,390,1440,768,1280])[round%5];
+    const ctx=await browser.newContext({viewport:{width,height:760},serviceWorkers:'block',isMobile:ios,hasTouch:ios,permissions:ios?[]:['clipboard-write','clipboard-read']});
     const page=await ctx.newPage();
     page.setDefaultTimeout(7000);
     let request;
@@ -28,7 +31,18 @@ try {
       }
       return r.fulfill({json:path==='me'?{user:owner}:path==='users'?{data:[staff]}:{data:[]}});
     });
+    if(ios) await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{
+      writeText:async text=>window.testCopy=text,readText:async()=>window.testCopy
+    }}));
     await page.goto(origin+'/users');
+    if(width<768){
+      const nav=page.locator('nav[aria-label="Điều hướng chính"]');
+      await nav.waitFor();
+      const buttons=nav.locator('a,button');
+      assert.equal(await buttons.count(),5);
+      assert.ok(await buttons.evaluateAll(items=>items.every(el=>el.offsetHeight>=48 && el.offsetWidth>=44 &&
+        el.querySelector('span.truncate').scrollWidth<=el.querySelector('span.truncate').clientWidth+1)));
+    }
     await page.getByText('Mời qua Zalo',{exact:true}).click();
     await page.getByPlaceholder('Xác nhận tạo lời mời').fill('mock');
     await page.getByText('Tạo lời mời',{exact:true}).click();
@@ -39,7 +53,7 @@ try {
     assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'Test private invitation');
     assert.equal(await page.getByText('2. Mở Zalo').getAttribute('href'),'https://zalo.me/'+staff.phone);
     assert.ok(await page.locator('.pos-sheet').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
-    console.log('Zalo draft check passed at width',width);
+    console.log('PASS',ios?'WebKit':'Chrome',round+1,width);
     await ctx.close();
   }
 }finally{

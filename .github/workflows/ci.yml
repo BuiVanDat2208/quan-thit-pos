@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, master, develop]
 
+env:
+  ROUNDS: ${{ contains(github.event.head_commit.message, '[qa50]') && '50' || '1' }}
+
 jobs:
   backend:
     name: Quan Thit Backend (NestJS + Prisma)
@@ -37,7 +40,12 @@ jobs:
         run: node --test pos-storage.test.cjs
 
       - name: Run Unit Tests
-        run: npm test -- --passWithNoTests
+        run: |
+          for i in $(seq 1 "$ROUNDS"); do
+            npm test -- --passWithNoTests --runInBand > /tmp/backend.log 2>&1 || { tail -80 /tmp/backend.log; exit 1; }
+            echo "PASS backend $i"
+          done
+          tail -40 /tmp/backend.log
 
   web:
     name: Quan Thit Web POS (React + Vite)
@@ -69,6 +77,10 @@ jobs:
         run: |
           npm install --no-save --ignore-scripts --package-lock=false playwright-core@1.56.1
           node zalo.smoke.mjs
+          if [ "$ROUNDS" = 50 ]; then
+            node node_modules/playwright-core/cli.js install --with-deps webkit
+            ENGINE=webkit node zalo.smoke.mjs
+          fi
 
   mobile:
     name: Quan Thit Mobile (Flutter tests)
@@ -91,7 +103,25 @@ jobs:
         run: flutter pub get
 
       - name: Run Flutter test suite
-        run: flutter test
+        run: |
+          if [ "$ROUNDS" = 50 ]; then
+            python3 - <<'PY'
+          import pathlib
+          files=sorted(pathlib.Path('test').glob('*_test.dart'))
+          assert len(files)>=3
+          with open('test/repeat.dart','w') as out:
+              print("import 'package:flutter_test/flutter_test.dart';",file=out)
+              for i,f in enumerate(files): print(f"import '{f.name}' as suite{i};",file=out)
+              print("void main(){for(var i=1;i<=50;i++){group('Round $i',(){",file=out)
+              for i in range(len(files)): print(f"suite{i}.main();",file=out)
+              print("});}}",file=out)
+          PY
+            flutter test test/repeat.dart --reporter expanded >/tmp/flutter.log 2>&1 || { tail -80 /tmp/flutter.log; exit 1; }
+            tail -4 /tmp/flutter.log
+            rm test/repeat.dart
+          else
+            flutter test
+          fi
 
       - name: Analyze Dart code
         continue-on-error: true

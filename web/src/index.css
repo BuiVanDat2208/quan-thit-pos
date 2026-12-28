@@ -157,3 +157,34 @@
   .staff-directory td:last-child > div { display: flex; justify-content: flex-start; margin-top: 6px; }
   .staff-directory button { min-height: 44px; flex: 1 1 auto; }
 }
+
+/* Material 3 mobile navigation, including the iPhone home indicator. */
+@media (max-width: 767px) {
+  nav[aria-label="Điều hướng chính"] {
+    background: #fff7f6;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  nav[aria-label="Điều hướng chính"] > div {
+    height: 80px;
+    padding: 0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px);
+  }
+  nav[aria-label="Điều hướng chính"] :is(a,button) {
+    min-width: 0;
+    height: 100%;
+    gap: 4px;
+    touch-action: manipulation;
+  }
+  nav[aria-label="Điều hướng chính"] svg { width: 24px; height: 24px; }
+  nav[aria-label="Điều hướng chính"] :is(a,button) > span {
+    font-size: clamp(10.5px,3.1vw,12px);
+    margin-top: 0;
+    line-height: 16px;
+    letter-spacing: -.15px;
+  }
+  main.flex-1 {
+    background-color: #faf8f6;
+    padding-bottom: calc(96px + env(safe-area-inset-bottom,0px));
+    scroll-padding-bottom: calc(96px + env(safe-area-inset-bottom,0px));
+  }
+  input:not([type=checkbox]):not([type=radio]), select, textarea { font-size: max(16px,1rem); }
+}
