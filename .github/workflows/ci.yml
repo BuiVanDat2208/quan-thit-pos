@@ -49,7 +49,7 @@ jobs:
 
   web:
     name: Quan Thit Web POS (React + Vite)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: web
