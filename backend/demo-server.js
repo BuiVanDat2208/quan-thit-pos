@@ -1509,7 +1509,13 @@ function mountCrud(pathName, key, defaults = () => ({})) {
     res.json(item);
   });
   api.post(`/${pathName}`, (req, res) => {
+    if (key === 'bankAccounts' && req.body?.isDefault) {
+      db.bankAccounts.forEach((b) => { b.isDefault = false; });
+    }
     const item = { id: uid(), ...defaults(req), ...req.body, createdAt: nowIso() };
+    if (key === 'bankAccounts' && db.bankAccounts.length === 0) {
+      item.isDefault = true;
+    }
     db[key].unshift(item);
     emitDataChanged(item.storeId || getStoreId(req), pathName, 'created', getActorUser(req), { id: item.id });
     res.status(201).json(item);
@@ -1517,6 +1523,9 @@ function mountCrud(pathName, key, defaults = () => ({})) {
   api.patch(`/${pathName}/:id`, (req, res) => {
     const idx = db[key].findIndex((x) => x.id === req.params.id);
     if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy' });
+    if (key === 'bankAccounts' && req.body?.isDefault) {
+      db.bankAccounts.forEach((b) => { b.isDefault = false; });
+    }
     db[key][idx] = { ...db[key][idx], ...req.body };
     emitDataChanged(db[key][idx].storeId || getStoreId(req), pathName, 'updated', getActorUser(req), { id: db[key][idx].id });
     res.json(db[key][idx]);
@@ -1524,6 +1533,9 @@ function mountCrud(pathName, key, defaults = () => ({})) {
   api.put(`/${pathName}/:id`, (req, res) => {
     const idx = db[key].findIndex((x) => x.id === req.params.id);
     if (idx < 0) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy' });
+    if (key === 'bankAccounts' && req.body?.isDefault) {
+      db.bankAccounts.forEach((b) => { b.isDefault = false; });
+    }
     db[key][idx] = { ...db[key][idx], ...req.body };
     emitDataChanged(db[key][idx].storeId || getStoreId(req), pathName, 'updated', getActorUser(req), { id: db[key][idx].id });
     res.json(db[key][idx]);
@@ -2886,12 +2898,17 @@ api.post('/orders/:id/pay', (req, res) => {
   const displayTableName = isTakeawayOrder(order)
     ? `Mang về${order.takeawayCode ? ` #${order.takeawayCode}` : ''}`
     : (order.tableName || 'Mang về');
+  const defaultBank = getDefaultBankAccount(req.body?.bankAccountId);
+  const bankAccountNo = defaultBank?.accountNo || '';
+  const bankName = defaultBank?.bankName || '';
+  const bankAccountName = defaultBank?.accountName || '';
   const speechText =
     method === 'DEBT'
       ? `Đã ghi nợ ${displayTableName} ${amount.toLocaleString('vi-VN')} đồng`
       : buildPaymentSpeechText(amount);
   const payTitle = `Quan Thit • Thanh toán ${methodLabel} (${placeLabel})`;
-  const payMessage = `${actorUser.name} vừa thanh toán ${amount.toLocaleString('vi-VN')}đ (${methodLabel}) • ${placeLabel} (#${order.code})`;
+  const bankPart = bankAccountNo ? ` • TK: ${bankAccountNo}${bankName ? ` (${bankName})` : ''}` : '';
+  const payMessage = `${actorUser.name} vừa thanh toán ${amount.toLocaleString('vi-VN')}đ (${methodLabel})${bankPart} • ${placeLabel} (#${order.code})`;
 
   realtime.to(`store:${order.storeId}`).emit('payment.received', {
     orderId: order.id,
@@ -2901,6 +2918,9 @@ api.post('/orders/:id/pay', (req, res) => {
     tableName: displayTableName,
     method,
     amount,
+    bankAccountNo,
+    bankName,
+    bankAccountName,
     actorName: actorUser.name,
     actorRole: actorUser.role,
     at: paidAt,
@@ -2914,6 +2934,9 @@ api.post('/orders/:id/pay', (req, res) => {
     title: payTitle,
     message: payMessage,
     amount,
+    method,
+    bankAccountNo,
+    bankName,
     orderId: order.id,
     orderCode: order.code,
     tableName: displayTableName,
@@ -3007,8 +3030,9 @@ async function confirmVietQrPayment(order, bankAccount, providerTxId) {
     ? `Mang về${order.takeawayCode ? ` #${order.takeawayCode}` : ''}`
     : (order.tableName || 'Mang về');
   const at = nowIso();
-  const title = `Quan Thit • VietQR MB Bank +${remaining.toLocaleString('vi-VN')}đ`;
-  const message = `Nhận chuyển khoản VietQR MB Bank ${remaining.toLocaleString('vi-VN')}đ • ${placeLabel} (#${order.code})`;
+  const bankLabel = bankAccount?.bankName || 'VietQR';
+  const title = `Quan Thit • VietQR ${bankLabel} +${remaining.toLocaleString('vi-VN')}đ`;
+  const message = `Nhận chuyển khoản ${bankLabel} (TK: ${bankAccount?.accountNo || ''}) ${remaining.toLocaleString('vi-VN')}đ • ${placeLabel} (#${order.code})`;
   const payload = {
     orderId: order.id,
     orderCode: order.code,
@@ -3017,9 +3041,11 @@ async function confirmVietQrPayment(order, bankAccount, providerTxId) {
     tableName: displayTableName,
     method: 'VIETQR',
     amount: remaining,
-    actorName: 'VietQR MB Bank',
+    actorName: `VietQR ${bankLabel}`,
     actorRole: 'SYSTEM',
-    bankAccountNo: bankAccount.accountNo,
+    bankAccountNo: bankAccount?.accountNo || '',
+    bankName: bankLabel,
+    bankAccountName: bankAccount?.accountName || '',
     content: `QT${order.code}`,
     at,
     speechText,
@@ -3033,11 +3059,14 @@ async function confirmVietQrPayment(order, bankAccount, providerTxId) {
     title,
     message,
     amount: remaining,
+    method: 'VIETQR',
+    bankAccountNo: bankAccount?.accountNo || '',
+    bankName: bankLabel,
     orderId: order.id,
     orderCode: order.code,
     tableName: displayTableName,
     orderType,
-    actorName: 'VietQR MB Bank',
+    actorName: `VietQR ${bankLabel}`,
     actorRole: 'SYSTEM',
     createdAt: at,
   });

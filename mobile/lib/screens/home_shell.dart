@@ -213,12 +213,17 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
           );
 
       if (type == 'payment' || type == 'payment_received' || type == 'vietqr_confirmed') {
+        final rawAcct = asStr(payload['bankAccountNo'])?.trim() ?? '';
+        final rawBank = asStr(payload['bankName'])?.trim() ?? '';
+        final rawMethod = asStr(payload['method'])?.trim() ?? '';
         await SystemNotificationService.instance.showPaymentAlert(
           amount: amount,
           orderCode: orderCode,
           tableName: tableName,
-          method: asStr(payload['method']) ?? asStr(payload['bankName']),
-          accountNo: asStr(payload['bankAccountNo']) ?? settings.accountNo,
+          method: rawBank.isNotEmpty
+              ? rawBank
+              : (rawMethod.isNotEmpty ? rawMethod : settings.bankName),
+          accountNo: rawAcct.isNotEmpty ? rawAcct : settings.accountNo,
           deduplicate: true,
         );
       } else if (type == 'order' || type == 'order_created' || type == 'takeaway_created') {
@@ -257,8 +262,10 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       if (amount <= 0) return;
       final code = asStr(payload['orderCode']) ?? '';
       final tableName = asStr(payload['tableName']);
-      final accountNo = asStr(payload['bankAccountNo']) ?? settings.accountNo;
-      final bankName = asStr(payload['bankName']) ?? settings.bankName;
+      final rawAcct = asStr(payload['bankAccountNo'])?.trim() ?? '';
+      final rawBank = asStr(payload['bankName'])?.trim() ?? '';
+      final accountNo = rawAcct.isNotEmpty ? rawAcct : settings.accountNo;
+      final bankName = rawBank.isNotEmpty ? rawBank : settings.bankName;
       if (speakerOn && amount > 0) {
         await ref.read(ttsServiceProvider).speakPayment(payload);
       }

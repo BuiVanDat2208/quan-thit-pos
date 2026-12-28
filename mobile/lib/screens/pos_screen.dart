@@ -2089,7 +2089,8 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
           amount: payAmount,
           orderCode: order.code,
           tableName: targetLabel,
-          method: _methodLabel,
+          method: _method == 'VIETQR' ? settings.bankName : _methodLabel,
+          accountNo: settings.accountNo,
         );
       }
 
