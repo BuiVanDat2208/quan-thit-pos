@@ -1247,34 +1247,34 @@ export default function Tables() {
                   const modExtra = (it.modifiers || []).reduce((s, m) => s + Number(m.price || 0), 0);
                   const lineTotal = Math.round(it.qty * (it.price + modExtra) - (it.discount || 0));
                   return (
-                    <div key={it.id} className="flex items-start justify-between gap-2 px-3 py-2 text-sm">
-                      <div>
-                        <div className="font-semibold text-slate-800">
-                          {it.productName || it.product?.name || it.name || 'Món ăn'}
+                    <div key={it.id} className="flex items-center justify-between gap-2.5 px-3 py-2.5 text-sm">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-800">
+                          <span className="truncate">{it.productName || it.product?.name || it.name || 'Món ăn'}</span>
                           {it.isTimed && (
-                            <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                              ⏱️ {it.durationMinutes || Math.round(it.qty * 60)} phút
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                              ⏱️ {it.durationMinutes || Math.round(it.qty * 60)}p
                             </span>
                           )}
                           {it.sentToKitchen ? (
-                            <span className="ml-1.5 text-[11px] text-emerald-600">✓ Đã báo bếp</span>
+                            <span className="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">✓ Đã gọi</span>
                           ) : (
-                            <span className="ml-1.5 text-[11px] text-amber-600">• Mới thêm</span>
+                            <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">• Mới</span>
                           )}
                         </div>
                         {!!it.modifiers?.length && (
-                          <div className="text-xs text-slate-500">
+                          <div className="mt-0.5 text-xs text-slate-500">
                             + {it.modifiers.map((m) => (m.price > 0 ? `${m.name} (+${money(m.price)})` : m.name)).join(', ')}
                           </div>
                         )}
-                        {it.note && <div className="text-xs italic text-brand-700">Ghi chú: {it.note}</div>}
+                        {it.note && <div className="mt-0.5 text-xs italic text-brand-700">Ghi chú: {it.note}</div>}
                       </div>
-                      <div className="flex items-center gap-2">
-                        <div className="whitespace-nowrap text-right">
-                          <div className="text-xs text-slate-500">
+                      <div className="flex shrink-0 items-center gap-2">
+                        <div className="whitespace-nowrap text-right tabular-nums">
+                          <div className="text-[11px] text-slate-500">
                             {it.qty} × {money(it.price + modExtra)}
                           </div>
-                          <div className="font-bold text-slate-900">{money(lineTotal)}</div>
+                          <div className="text-sm font-bold text-slate-900">{money(lineTotal)}</div>
                         </div>
                         <div className="flex items-center gap-1">
                           <button
@@ -1282,7 +1282,7 @@ export default function Tables() {
                             disabled={updateOrderItemsMut.isPending}
                             title="Giảm 1 phần"
                             onClick={() => handleAdjustOrderItem(order, it.id, -1)}
-                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-sm font-bold text-slate-700 hover:bg-slate-100"
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-100 active:scale-95"
                           >
                             −
                           </button>
@@ -1291,7 +1291,7 @@ export default function Tables() {
                             disabled={updateOrderItemsMut.isPending}
                             title="Xóa món này"
                             onClick={() => handleAdjustOrderItem(order, it.id, -it.qty)}
-                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-xs font-bold text-red-600 hover:bg-red-100"
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-xs font-bold text-red-600 shadow-sm transition hover:bg-red-100 active:scale-95"
                           >
                             🗑️
                           </button>
@@ -2065,27 +2065,27 @@ export default function Tables() {
                   const modExtra = (it.modifiers || []).reduce((s, m) => s + Number(m.price || 0), 0);
                   const lineTotal = it.total ?? Math.round(it.qty * (it.price + modExtra) - (it.discount || 0));
                   return (
-                    <div key={it.id} className="flex items-start justify-between gap-2 px-3 py-2.5 text-sm">
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-800">
-                          {it.qty}x {it.productName || it.product?.name || it.name || 'Món ăn'}
+                    <div key={it.id} className="flex items-center justify-between gap-2.5 px-3 py-2.5 text-sm">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-bold text-slate-800">
+                          {it.qty}× {it.productName || it.product?.name || it.name || 'Món ăn'}
                         </div>
                         {!!it.modifiers?.length && (
-                          <div className="text-xs text-slate-500">
+                          <div className="mt-0.5 text-xs text-slate-500">
                             + {it.modifiers.map((m) => m.name).join(', ')}
                           </div>
                         )}
-                        {it.note && <div className="text-xs italic text-brand-700">★ {it.note}</div>}
+                        {it.note && <div className="mt-0.5 text-xs italic text-brand-700">★ {it.note}</div>}
                       </div>
-                      <div className="flex items-center gap-2">
-                        <div className="whitespace-nowrap font-bold text-slate-900">{money(lineTotal)}</div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <div className="whitespace-nowrap text-sm font-bold text-slate-900 tabular-nums">{money(lineTotal)}</div>
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
                             disabled={updateOrderItemsMut.isPending}
                             title="Giảm 1 phần"
                             onClick={() => handleAdjustOrderItem(detailTakeawayOrder, it.id, -1)}
-                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-sm font-bold text-slate-700 hover:bg-slate-100"
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-100 active:scale-95"
                           >
                             −
                           </button>
@@ -2096,7 +2096,7 @@ export default function Tables() {
                             onClick={() =>
                               handleAdjustOrderItem(detailTakeawayOrder, it.id, -it.qty)
                             }
-                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-xs font-bold text-red-600 hover:bg-red-100"
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-xs font-bold text-red-600 shadow-sm transition hover:bg-red-100 active:scale-95"
                           >
                             🗑️
                           </button>

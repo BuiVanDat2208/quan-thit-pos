@@ -165,6 +165,13 @@ export default function Dashboard() {
     ...(isOwnerOrManager
       ? [
           {
+            title: 'Đơn hàng',
+            desc: 'Xem & in lại bill',
+            to: '/orders',
+            Icon: IconOrders,
+            tint: 'bg-violet-50 text-violet-600',
+          },
+          {
             title: 'Thu chi & Lương',
             desc: 'Sổ quỹ & lương NV',
             to: '/finance',

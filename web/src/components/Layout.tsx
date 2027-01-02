@@ -1480,9 +1480,9 @@ export default function Layout() {
       {/* ==================== NATIVE 5-TAB BOTTOM NAVIGATION (MATCH FLUTTER MATERIAL 3) ==================== */}
       <nav
         aria-label="Điều hướng chính"
-        className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-[#F4D9D7] bg-[#FDEEEE]/95 backdrop-blur-md md:hidden"
+        className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-[#F4D9D7] bg-[#FDEEEE]/95 shadow-[0_-4px_16px_rgba(185,28,28,0.06)] backdrop-blur-md md:hidden"
       >
-        <div className="grid grid-cols-5 items-center px-1.5 pt-1.5 pb-1">
+        <div className="grid grid-cols-4 items-center px-2 pt-1.5 pb-1">
           {mobilePrimary.map((n) => {
             const Icon = n.Icon;
             const isTables = n.to === '/tables';

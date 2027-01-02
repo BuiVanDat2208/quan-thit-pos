@@ -707,22 +707,22 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
 
     final navItems = <_NavItem>[
       const _NavItem(
-        title: 'Quan Thit • Tổng quan',
+        title: 'Quán Thịt',
         label: 'Tổng quan',
         icon: Icons.dashboard_outlined,
         selectedIcon: Icons.dashboard_rounded,
         screen: DashboardScreen(),
       ),
       const _NavItem(
-        title: 'Sơ đồ bàn • Ngoài sân',
+        title: 'Sơ đồ bàn',
         label: 'Sơ đồ bàn',
         icon: Icons.table_restaurant_outlined,
         selectedIcon: Icons.table_restaurant_rounded,
         screen: TablesScreen(),
       ),
       const _NavItem(
-        title: 'Bán hàng POS',
-        label: 'Bán hàng',
+        title: 'Gọi món',
+        label: 'Gọi món',
         icon: Icons.point_of_sale_outlined,
         selectedIcon: Icons.point_of_sale_rounded,
         screen: PosScreen(),
@@ -735,7 +735,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
         screen: OrdersScreen(),
       ),
       _NavItem(
-        title: 'Thêm • Quản lý',
+        title: 'Quản lý',
         label: 'Thêm',
         icon: Icons.grid_view_outlined,
         selectedIcon: Icons.grid_view_rounded,
@@ -1044,6 +1044,8 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       ),
       body: navItems[safeIndex].screen,
       bottomNavigationBar: NavigationBar(
+        height: 66,
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
         selectedIndex: safeIndex == 0
             ? 0
             : (safeIndex == 1 || safeIndex == 2)
