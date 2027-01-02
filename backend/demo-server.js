@@ -1217,7 +1217,7 @@ function pushWebhookLog(entry) {
 api.use((req,res,next)=>{
   res.set('Cache-Control','private, no-store');
   const route=req.path.toLowerCase().replace(/\/+$/,'');
-  if (['/health','/ping'].includes(route)) return next();
+  if (['/health','/ping','/ios/quanthit-iphone.mobileconfig','/ios/manifest.plist'].includes(route)) return next();
   if (route.startsWith('/webhooks/')) {
     const envSecret = String(process.env.POS_WEBHOOK_SECRET || '').trim();
     const bankSecrets = (db.bankAccounts || [])
@@ -5062,10 +5062,34 @@ api.get('/ios/manifest.plist', (req, res) => {
 
 app.use('/api/v1', api);
 
-// Serve Web POS build
-app.use(express.static(WEB_DIST));
+// Serve Web POS build — never cache index.html or sw.js so iOS Safari always loads matching JS chunks
+app.use(
+  express.static(WEB_DIST, {
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('index.html') || filePath.endsWith('sw.js') || filePath.endsWith('manifest.json')) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      } else if (filePath.includes(`${path.sep}assets${path.sep}`) || filePath.includes('/assets/')) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      }
+    },
+  }),
+);
+app.get('/assets/*', (_req, res) => {
+  res.status(404).type('text/plain').send('Asset not found');
+});
 app.get('*', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   res.sendFile(path.join(WEB_DIST, 'index.html'));
+});
+
+// Global Express error middleware — never leak raw HTML 500/505 pages on API calls
+app.use((err, req, res, _next) => {
+  console.error('[EXPRESS ERROR]', req.method, req.originalUrl, err?.message || err);
+  if (res.headersSent) return;
+  res.status(err?.status || 500).json({
+    statusCode: err?.status || 500,
+    message: err?.message || 'Máy chủ tạm bận, vui lòng thử lại.',
+  });
 });
 
 async function dailySnapshot(){

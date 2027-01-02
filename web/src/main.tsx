@@ -9,6 +9,18 @@ import { initIosAudioUnlock } from './lib/speech';
 // Arm one-time iOS Safari audio & Loa Heo Vàng unlock on first user tap
 initIosAudioUnlock();
 
+// Tự động tải lại trang 1 lần nếu iPhone/Safari giữ bộ nhớ đệm JS cũ sau khi cập nhật phiên bản mới
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', () => {
+    const key = 'quanthit_chunk_reload_at';
+    const last = Number(sessionStorage.getItem(key) || '0');
+    if (Date.now() - last > 15000) {
+      sessionStorage.setItem(key, String(Date.now()));
+      window.location.reload();
+    }
+  });
+}
+
 // Register Offline Service Worker + seamless OTA auto-reload on new version
 if (
   typeof window !== 'undefined' &&

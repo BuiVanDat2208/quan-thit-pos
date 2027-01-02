@@ -1,4 +1,4 @@
-const CACHE_NAME = 'quanthit-pwa-v12';
+const CACHE_NAME = 'quanthit-pwa-v13';
 const CORE_ASSETS = ['./', './index.html', './manifest.json', './logo.jpg'];
 
 self.addEventListener('install', (event) => {
@@ -58,18 +58,34 @@ self.addEventListener('fetch', (event) => {
     request.mode === 'navigate' ||
     (request.headers.get('accept') || '').includes('text/html');
 
-  // Network-first for HTML & assets with automatic cache update
+  // Network-first for HTML & assets with safe synchronous cloning (fixes iOS Safari double-clone crash)
+  // and automatic cached fallback whenever upstream returns 500/502/503/504/505 during server restarts!
   event.respondWith(
     fetch(request)
-      .then((networkRes) => {
+      .then(async (networkRes) => {
         if (networkRes && networkRes.ok && networkRes.status === 200) {
-          const clone = networkRes.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(request, clone).catch(() => undefined);
-            if (isNavigation) {
-              cache.put('./index.html', networkRes.clone()).catch(() => undefined);
-            }
-          });
+          // Clone synchronously BEFORE returning networkRes to iOS Safari!
+          const cloneForReq = networkRes.clone();
+          const cloneForIndex = isNavigation ? networkRes.clone() : null;
+          caches
+            .open(CACHE_NAME)
+            .then((cache) => {
+              cache.put(request, cloneForReq).catch(() => undefined);
+              if (cloneForIndex) {
+                cache.put('./index.html', cloneForIndex).catch(() => undefined);
+              }
+            })
+            .catch(() => undefined);
+          return networkRes;
+        }
+        // If server briefly returns 500/502/503/504/505 (e.g. Render deploy / iOS proxy hiccup), serve cached app!
+        if (networkRes && networkRes.status >= 500) {
+          const cached = await caches.match(request);
+          if (cached) return cached;
+          if (isNavigation) {
+            const fallback = (await caches.match('./index.html')) || (await caches.match('./'));
+            if (fallback) return fallback;
+          }
         }
         return networkRes;
       })
@@ -80,7 +96,7 @@ self.addEventListener('fetch', (event) => {
           const fallback = (await caches.match('./index.html')) || (await caches.match('./'));
           if (fallback) return fallback;
         }
-        return new Response('Ngoại tuyến — vui lòng kiểm tra kết nối mạng.', {
+        return new Response('Đang kết nối lại máy chủ Quán Thịt POS, vui lòng tải lại trang sau vài giây.', {
           status: 503,
           headers: { 'Content-Type': 'text/plain; charset=utf-8' },
         });

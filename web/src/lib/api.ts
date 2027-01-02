@@ -95,7 +95,7 @@ export function isBackendUnreachable(error: unknown): boolean {
   if (ax.code === 'ECONNABORTED' || ax.code === 'ERR_NETWORK') return true;
   if (!ax.response) return true;
   const s = ax.response.status;
-  return s === 502 || s === 503 || s === 504;
+  return s === 502 || s === 503 || s === 504 || s === 505;
 }
 
 function isLocalFallbackRoute(url?: string): boolean {
@@ -122,7 +122,37 @@ function isLocalFallbackRoute(url?: string): boolean {
 api.interceptors.response.use(
   (r) => r,
   async (error: AxiosError) => {
-    const original = error.config as (InternalAxiosRequestConfig & { _retry?: boolean }) | undefined;
+    const original = error.config as
+      | (InternalAxiosRequestConfig & { _retry?: boolean; _transientRetries?: number })
+      | undefined;
+
+    // Tự động thử lại tối đa 3 lần khi gặp lỗi 502/503/504/505 hoặc rớt mạng ngắn trên iOS Safari / 4G
+    const status = error.response?.status;
+    const method = (original?.method || 'get').toLowerCase();
+    const isTransient =
+      !error.response ||
+      error.code === 'ECONNABORTED' ||
+      error.code === 'ERR_NETWORK' ||
+      status === 502 ||
+      status === 503 ||
+      status === 504 ||
+      status === 505;
+    const isSafeToRetry =
+      method === 'get' ||
+      method === 'head' ||
+      Boolean(original?.url?.includes('/auth/login')) ||
+      Boolean(original?.url?.includes('/auth/me'));
+
+    if (original && !useAuth.getState().standaloneMode && isTransient && isSafeToRetry) {
+      const retries = original._transientRetries || 0;
+      if (retries < 3) {
+        original._transientRetries = retries + 1;
+        const delayMs = retries === 0 ? 600 : retries === 1 ? 1400 : 2500;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return api(original);
+      }
+    }
+
     // NEVER automatically flip standaloneMode=true on transient errors or timeouts!
     // Only allow local fallback routes when the user explicitly entered standaloneMode.
     if (
@@ -153,6 +183,10 @@ export function errMsg(e: unknown): string {
   const m = ax?.response?.data?.message;
   if (Array.isArray(m)) return m.join(', ');
   if (m) return m;
+  const st = ax?.response?.status;
+  if (st && st >= 500) {
+    return 'Máy chủ đang đồng bộ lại — vui lòng thử lại sau vài giây';
+  }
   if (ax?.code === 'ECONNABORTED') {
     return 'Máy chủ đang khởi động hoặc phản hồi chậm — vui lòng bấm Thử lại';
   }
