@@ -1621,6 +1621,36 @@ function mountCrud(pathName, key, defaults = () => ({})) {
   });
 }
 
+// Nhận thông báo biến động số dư trực tiếp từ App MB Bank / ngân hàng trên máy Android Chủ quán (không cần SePay!)
+// MUST come BEFORE mountCrud('bank-accounts') so `:id` does not capture `bank-notification`
+api.post('/bank-accounts/bank-notification', (req, res) => {
+  const actor = getActorUser(req);
+  if (!actor || (actor.role !== 'OWNER' && actor.role !== 'MANAGER')) {
+    return res.status(403).json({ message: 'Chỉ Chủ quán hoặc Quản lý mới được bật đồng bộ thông báo ngân hàng.' });
+  }
+  const amount = Math.round(Number(req.body?.amount ?? 0));
+  const content = String(req.body?.content || req.body?.rawText || '').trim();
+  const bankApp = String(req.body?.bankApp || 'mbbank-app').trim();
+  const accountNumber = String(req.body?.accountNumber || '').trim();
+  const reference = String(req.body?.reference || `APP_${Date.now()}_${amount}`).trim();
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
+    return res.status(400).json({ message: 'Số tiền không hợp lệ.' });
+  }
+  const result = processIncomingBankTransactions(
+    [
+      {
+        id: reference,
+        transferType: 'in',
+        transferAmount: amount,
+        content,
+        accountNumber,
+      },
+    ],
+    bankApp,
+  );
+  return res.json(result);
+});
+
 // Trạng thái cấu hình Webhook tự động xác nhận chuyển khoản (không lộ mã bí mật)
 // MUST come BEFORE mountCrud('bank-accounts') so `:id` does not capture `webhook-status`
 api.get('/bank-accounts/webhook-status', (req, res) => {
@@ -3284,14 +3314,8 @@ api.post('/orders/:id/vietqr', async (req, res) => {
   res.json({ ...qr, isStatic: false, bankAccount });
 });
 
-// WEBHOOKS (SePay / Casso / PayOS) — hỗ trợ cả object đơn & mảng Casso, URL key & header API Key,
-// quét toàn bộ đơn chờ (không bị lỗi SMS/MS trước mã QT), khớp STK linh hoạt & fallback số tiền duy nhất
-function handleIncomingBankWebhook(req, res) {
-  const provider = String(req.params.provider || 'sepay').toLowerCase();
-  const rawTxList = Array.isArray(req.body?.data)
-    ? req.body.data
-    : (req.body?.data && typeof req.body.data === 'object' ? [req.body.data] : [req.body || {}]);
-
+// Xử lý chung cho CẢ Webhook (SePay/Casso/PayOS) VÀ Thông báo biến động số dư từ App MB Bank trên máy Chủ quán
+function processIncomingBankTransactions(rawTxList, provider = 'sepay') {
   const activeBanks = (db.bankAccounts || []).filter((b) => b && b.active !== false);
   const defaultBank = getDefaultBankAccount();
   const normalizeAcc = (v) => String(v || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
@@ -3457,16 +3481,24 @@ function handleIncomingBankWebhook(req, res) {
   }
 
   if (matchedOrders.length > 0) {
-    return res.json({
+    return {
       success: true,
       matched: true,
       count: matchedOrders.length,
       orderId: matchedOrders[0].orderId,
       orderCode: matchedOrders[0].orderCode,
       matchedOrders,
-    });
+    };
   }
-  res.json({ success: true, matched: false });
+  return { success: true, matched: false };
+}
+
+function handleIncomingBankWebhook(req, res) {
+  const provider = String(req.params.provider || 'sepay').toLowerCase();
+  const rawTxList = Array.isArray(req.body?.data)
+    ? req.body.data
+    : (req.body?.data && typeof req.body.data === 'object' ? [req.body.data] : [req.body || {}]);
+  return res.json(processIncomingBankTransactions(rawTxList, provider));
 }
 
 api.post('/webhooks/:provider', handleIncomingBankWebhook);

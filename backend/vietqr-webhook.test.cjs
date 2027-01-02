@@ -341,6 +341,53 @@ test('VietQR SePay webhook auto-completes Dine-in & Takeaway bills with surcharg
     assert.equal(patchDeleteAll.status, 200);
     assert.equal(patchDeleteAll.data.status, 'CANCELLED');
     assert.equal(patchDeleteAll.data.total, 0);
+
+    // 13. Native Android MB Bank Notification Listener endpoint (/bank-accounts/bank-notification — NO SePay needed!)
+    const mbOrderRes = await apiReq(srv.baseUrl, '/orders', {
+      method: 'POST',
+      token: staffToken,
+      body: {
+        orderType: 'DINE_IN',
+        tableId: table1.id,
+        tableName: table1.name,
+        items: [{ productId: 'p1', productName: 'Bò to', price: 178000, qty: 1 }],
+      },
+    });
+    assert.equal(mbOrderRes.status, 201);
+    const mbOrder = mbOrderRes.data;
+    assert.equal(mbOrder.total, 178000);
+
+    // Staff must NOT be able to spoof bank notification (403)
+    const spoofRes = await apiReq(srv.baseUrl, '/bank-accounts/bank-notification', {
+      method: 'POST',
+      token: staffToken,
+      body: {
+        amount: 178000,
+        content: `TK 6522082003|GD: +178,000VND|ND: ${mbOrder.code}`,
+        bankApp: 'MB Bank',
+      },
+    });
+    assert.equal(spoofRes.status, 403);
+
+    // Owner Android phone sends real MB Bank notification -> bill auto-completes & table frees!
+    const mbNotifyRes = await apiReq(srv.baseUrl, '/bank-accounts/bank-notification', {
+      method: 'POST',
+      token,
+      body: {
+        amount: 178000,
+        content: `TK 6522082003|GD: +178,000VND 02/01/27 15:52|SD: 9,000,000VND|ND: MBVCB.1234.${mbOrder.code}`,
+        bankApp: 'MB Bank',
+        accountNumber: '6522082003',
+        reference: 'MBAPP_TEST_001',
+      },
+    });
+    assert.equal(mbNotifyRes.status, 200);
+    assert.equal(mbNotifyRes.data.matched, true);
+    assert.equal(mbNotifyRes.data.orderCode, mbOrder.code);
+
+    const mbOrderAfter = await apiReq(srv.baseUrl, `/orders/${mbOrder.id}`, { token: staffToken });
+    assert.equal(mbOrderAfter.data.status, 'PAID');
+    assert.equal(mbOrderAfter.data.paid, 178000);
   } finally {
     srv.stop();
   }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/app_updater_service.dart';
+import '../core/bank_notification_bridge.dart';
 import '../core/cloud_mirror_service.dart';
 import '../core/settings.dart';
 import '../core/system_notification_service.dart';
@@ -97,6 +98,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
         ref.invalidate(dailyOfferProvider);
         _reloadAllSyncedProviders();
         unawaited(_syncDefaultBankAccountFromServer());
+        unawaited(_syncNativeBankNotificationBridge());
         _scheduleCloudMirrorSync(const Duration(seconds: 2));
       }
     });
@@ -691,6 +693,27 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     );
   }
 
+  String _lastSyncedBridgeKey = '';
+
+  Future<void> _syncNativeBankNotificationBridge() async {
+    if (!BankNotificationBridge.instance.isSupported) return;
+    final settings = ref.read(settingsProvider);
+    final user = ref.read(authProvider).user;
+    final token = ref.read(tokenStoreProvider).access;
+    final isOwnerOrMgr = user?.isManagerOrOwner ?? false;
+    final apiBase =
+        '${settings.serverUrl.trim().replaceAll(RegExp(r'/+$'), '')}/api/v1';
+    final key = '$apiBase|${token ?? ''}|$isOwnerOrMgr|${settings.standaloneMode}';
+    if (key == _lastSyncedBridgeKey) return;
+    _lastSyncedBridgeKey = key;
+    await BankNotificationBridge.instance.syncConfig(
+      apiBaseUrl: apiBase,
+      accessToken: token,
+      isOwnerOrManager: isOwnerOrMgr,
+      enabled: !settings.standaloneMode,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final auth = ref.watch(authProvider);
@@ -704,6 +727,9 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     final user = auth.user;
     final isManagerOrOwner = user?.isManagerOrOwner ?? false;
     final roleBadgeText = user?.roleBadgeLabel ?? 'Nhân viên';
+
+    // Tự động đồng bộ cấu hình & JWT của Chủ quán xuống dịch vụ đọc thông báo MB Bank gốc trên Android
+    unawaited(_syncNativeBankNotificationBridge());
 
     final navItems = <_NavItem>[
       const _NavItem(
@@ -1337,6 +1363,27 @@ class _DailyOfferScreenState extends ConsumerState<DailyOfferScreen> {
         setState(() => busy = false);
       }
     }
+  }
+
+  String _lastSyncedBridgeKey = '';
+
+  Future<void> _syncNativeBankNotificationBridge() async {
+    if (!BankNotificationBridge.instance.isSupported) return;
+    final settings = ref.read(settingsProvider);
+    final user = ref.read(authProvider).user;
+    final token = ref.read(tokenStoreProvider).access;
+    final isOwnerOrMgr = user?.isManagerOrOwner ?? false;
+    final apiBase =
+        '${settings.serverUrl.trim().replaceAll(RegExp(r'/+$'), '')}/api/v1';
+    final key = '$apiBase|${token ?? ''}|$isOwnerOrMgr|${settings.standaloneMode}';
+    if (key == _lastSyncedBridgeKey) return;
+    _lastSyncedBridgeKey = key;
+    await BankNotificationBridge.instance.syncConfig(
+      apiBaseUrl: apiBase,
+      accessToken: token,
+      isOwnerOrManager: isOwnerOrMgr,
+      enabled: !settings.standaloneMode,
+    );
   }
 
   @override

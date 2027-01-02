@@ -20,6 +20,15 @@ import java.util.concurrent.TimeUnit
 class MainActivity : FlutterActivity() {
     companion object {
         private const val UPDATER_CHANNEL = "vn.quanthit.pos/updater"
+        private const val BANK_LISTENER_CHANNEL = "vn.quanthit.pos/bank_listener"
+    }
+
+    private fun isNotificationListenerEnabled(): Boolean {
+        val enabledListeners = Settings.Secure.getString(
+            contentResolver,
+            "enabled_notification_listeners"
+        ) ?: return false
+        return enabledListeners.contains(packageName)
     }
 
     private fun schedulePeriodicOtaWork() {
@@ -178,6 +187,80 @@ class MainActivity : FlutterActivity() {
                                 e.message ?: "Không thể khởi chạy tải ngầm APK",
                                 null
                             )
+                        }
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, BANK_LISTENER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                val bankPrefs = applicationContext.getSharedPreferences(
+                    BankNotificationListenerService.PREFS_NAME,
+                    Context.MODE_PRIVATE
+                )
+                when (call.method) {
+                    "isNotificationAccessGranted" -> {
+                        result.success(isNotificationListenerEnabled())
+                    }
+
+                    "openNotificationAccessSettings" -> {
+                        try {
+                            val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("OPEN_NOTIF_SETTINGS_FAILED", e.message, null)
+                        }
+                    }
+
+                    "saveBridgeConfig" -> {
+                        val serverUrl = call.argument<String>("serverUrl")?.trim() ?: ""
+                        val accessToken = call.argument<String>("accessToken")?.trim() ?: ""
+                        val enabled = call.argument<Boolean>("enabled") ?: true
+                        bankPrefs.edit()
+                            .putString(BankNotificationListenerService.KEY_SERVER_URL, serverUrl)
+                            .putString(BankNotificationListenerService.KEY_ACCESS_TOKEN, accessToken)
+                            .putBoolean(BankNotificationListenerService.KEY_ENABLED, enabled)
+                            .apply()
+                        result.success(true)
+                    }
+
+                    "clearBridgeConfig" -> {
+                        bankPrefs.edit()
+                            .remove(BankNotificationListenerService.KEY_ACCESS_TOKEN)
+                            .putBoolean(BankNotificationListenerService.KEY_ENABLED, false)
+                            .apply()
+                        result.success(true)
+                    }
+
+                    "getRecentBankEvents" -> {
+                        result.success(BankNotificationListenerService.getRecentEventsJson(applicationContext))
+                    }
+
+                    "simulateMbBankNotification" -> {
+                        val amount = (call.argument<Number>("amount"))?.toLong() ?: 0L
+                        val content = call.argument<String>("content")?.trim() ?: ""
+                        val accountNo = call.argument<String>("accountNo")?.trim() ?: ""
+                        val sampleText = "TK $accountNo|GD: +${amount}VND|ND: $content"
+                        val parsed = BankNotificationListenerService.parseIncomingTransfer(
+                            sampleText,
+                            "MB Bank (Test)"
+                        )
+                        if (parsed == null) {
+                            result.success("Không phân tích được số tiền từ: $sampleText")
+                            return@setMethodCallHandler
+                        }
+                        BankNotificationListenerService.sendParsedTransferAsync(
+                            applicationContext,
+                            parsed
+                        ) { _, msg ->
+                            runOnUiThread {
+                                result.success(msg)
+                            }
                         }
                     }
 

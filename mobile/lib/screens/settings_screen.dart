@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../core/app_updater_service.dart';
+import '../core/bank_notification_bridge.dart';
 import '../core/cloud_mirror_service.dart';
 import '../core/local_db.dart';
 import '../core/settings.dart';
@@ -33,6 +34,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _printerBusy = false;
   bool _checkingUpdate = false;
   bool _bgAutoUpdate = true;
+  bool _bankListenerGranted = false;
   AppVersionInfo? _appVersion;
   List<BluetoothInfo> _devices = [];
 
@@ -41,6 +43,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     super.initState();
     _loadAppVersion();
     _loadBgAutoUpdate();
+    _loadBankListenerStatus();
     Future.microtask(() {
       if (!mounted) return;
       if (ref.read(authProvider).user?.isManagerOrOwner == true) {
@@ -49,6 +52,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             );
       }
     });
+  }
+
+  Future<void> _loadBankListenerStatus() async {
+    if (!BankNotificationBridge.instance.isSupported) return;
+    final granted =
+        await BankNotificationBridge.instance.isNotificationAccessGranted();
+    if (mounted) setState(() => _bankListenerGranted = granted);
   }
 
   Future<void> _syncOrRestoreCloudMirror() async {
@@ -656,6 +666,135 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     bankNameCtrl.dispose();
     accNoCtrl.dispose();
     accNameCtrl.dispose();
+  }
+
+  Future<void> _openMbBankAutoListenerDialog() async {
+    final s = ref.read(settingsProvider);
+    final user = ref.read(authProvider).user;
+    final token = ref.read(tokenStoreProvider).access;
+    final isOwnerOrMgr = user?.isManagerOrOwner ?? false;
+    final apiBase =
+        '${s.serverUrl.trim().replaceAll(RegExp(r'/+$'), '')}/api/v1';
+
+    await BankNotificationBridge.instance.syncConfig(
+      apiBaseUrl: apiBase,
+      accessToken: token,
+      isOwnerOrManager: isOwnerOrMgr,
+      enabled: !s.standaloneMode,
+    );
+
+    bool granted = await BankNotificationBridge.instance.isNotificationAccessGranted();
+    List<Map<String, String>> events = await BankNotificationBridge.instance.getRecentEvents();
+    if (mounted) setState(() => _bankListenerGranted = granted);
+    if (!mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('🏦 Tự đóng bill từ App MB Bank'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: granted ? Colors.green.shade50 : Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: granted ? Colors.green.shade200 : Colors.amber.shade300,
+                    ),
+                  ),
+                  child: Text(
+                    granted
+                        ? '✅ ĐÃ KÍCH HOẠT! Không cần đăng ký SePay. Mỗi khi App MB Bank trên máy Chủ quán báo "+...đ" (kể cả tắt màn hình), bill sẽ tự đóng ngay trên mọi máy nhân viên (Android + iPhone + Web)!'
+                        : 'Chỉ cần bật quyền "Truy cập thông báo" cho Quán Thịt POS 1 lần duy nhất. Không cần đăng ký SePay hay nhập API Key!',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: granted ? Colors.green.shade900 : Colors.amber.shade900,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: () async {
+                    await BankNotificationBridge.instance.openNotificationAccessSettings();
+                  },
+                  icon: Icon(granted ? Icons.check_circle_outline : Icons.notifications_active),
+                  label: Text(
+                    granted
+                        ? 'Mở lại cài đặt quyền thông báo'
+                        : '⚡ Bật quyền đọc thông báo MB Bank (1 chạm)',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final g = await BankNotificationBridge.instance.isNotificationAccessGranted();
+                    final ev = await BankNotificationBridge.instance.getRecentEvents();
+                    if (mounted) setState(() => _bankListenerGranted = g);
+                    setDlg(() {
+                      granted = g;
+                      events = ev;
+                    });
+                  },
+                  icon: const Icon(Icons.refresh, size: 18),
+                  label: const Text('Kiểm tra trạng thái'),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final msg = await BankNotificationBridge.instance.simulateMbBankNotification(
+                      amount: 2000,
+                      content: 'MBVCB.TEST.QT1001',
+                      accountNo: s.accountNo,
+                    );
+                    final ev = await BankNotificationBridge.instance.getRecentEvents();
+                    setDlg(() => events = ev);
+                    if (ctx.mounted) {
+                      ScaffoldMessenger.of(ctx).showSnackBar(
+                        SnackBar(content: Text(msg)),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.science_outlined, size: 18),
+                  label: const Text('🧪 Test kết nối máy chủ (2.000đ)'),
+                ),
+                const SizedBox(height: 12),
+                if (events.isNotEmpty) ...[
+                  const Text(
+                    '📡 Biến động MB Bank app vừa bắt được:',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 4),
+                  ...events.take(4).map(
+                    (e) => Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(
+                        '• [${e['at']}] ${e['message']}',
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                    ),
+                  ),
+                ] else
+                  Text(
+                    '📡 Chưa có thông báo ngân hàng nào. Sau khi bật quyền và có tiền vào App MB Bank, lịch sử sẽ hiện ngay tại đây.',
+                    style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Đóng'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _configureAutoWebhook() async {
@@ -1397,15 +1536,37 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
               ),
               const Divider(height: 1),
+              if (BankNotificationBridge.instance.isSupported) ...[
+                ListTile(
+                  dense: true,
+                  leading: Icon(
+                    Icons.account_balance_wallet,
+                    color: _bankListenerGranted ? Colors.green : Colors.deepOrange,
+                  ),
+                  title: const Text(
+                    'Tự đóng bill từ App MB Bank (Không cần SePay)',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                  ),
+                  subtitle: Text(
+                    _bankListenerGranted
+                        ? '✅ Đã bật — Tự đọc thông báo biến động số dư MB Bank trên máy này'
+                        : 'Chạm 1 lần để bật quyền đọc thông báo MB Bank — tự đóng bill trên mọi máy',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _openMbBankAutoListenerDialog,
+                ),
+                const Divider(height: 1),
+              ],
               ListTile(
                 dense: true,
                 leading: const Icon(Icons.bolt, color: Colors.green),
                 title: const Text(
-                  'Tự động hoàn tất bill khi khách chuyển khoản',
+                  'Tự động hoàn tất bill qua SePay / Casso (Tùy chọn)',
                   style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
                 ),
                 subtitle: const Text(
-                  'Kết nối SePay / Casso (miễn phí MB Bank) để tự đóng bill trên mọi máy',
+                  'Hoặc kết nối SePay (miễn phí MB Bank) nếu tắt điện thoại chủ quán',
                   style: TextStyle(fontSize: 12),
                 ),
                 trailing: const Icon(Icons.chevron_right),
