@@ -1,0 +1,130 @@
+{
+  "tenant": {
+    "id": "tenant-1",
+    "code": "QUANTHIT",
+    "name": "Quán Thịt"
+  },
+  "stores": [
+    {
+      "id": "store-1",
+      "code": "QT01",
+      "name": "Quán Thịt",
+      "address": "",
+      "phone": "0901234567",
+      "createdAt": "2026-12-25T11:22:30.349Z"
+    }
+  ],
+  "users": [
+    {
+      "id": "538f7a97-c7d9-48e3-9ec3-fdb4fb35cf02",
+      "name": "Tú",
+      "fullName": "Tú",
+      "phone": "0345125200",
+      "email": "0345125200@staff.quanthit.vn",
+      "password": "123456",
+      "role": "CASHIER",
+      "storeIds": [
+        "store-1"
+      ],
+      "active": true,
+      "createdAt": "2026-12-25T11:27:48.326Z"
+    },
+    {
+      "id": "user-1",
+      "email": "admin@demo.vn",
+      "name": "Bùi Văn Đạt (Chủ quán)",
+      "phone": "0901234567",
+      "password": "123456",
+      "role": "OWNER",
+      "storeIds": [
+        "store-1"
+      ],
+      "active": true
+    }
+  ],
+  "areas": [
+    {
+      "id": "area-1",
+      "name": "Ngoài sân"
+    }
+  ],
+  "categories": [
+    {
+      "id": "cat-1",
+      "name": "Món nướng"
+    },
+    {
+      "id": "cat-2",
+      "name": "Đồ uống"
+    }
+  ],
+  "bankAccounts": [
+    {
+      "id": "bank-1",
+      "bankBin": "970422",
+      "bankName": "MB Bank",
+      "accountNo": "6522082003",
+      "accountName": "BUI VAN DAT",
+      "provider": "SEPAY",
+      "webhookSecret": "demo-sepay-key",
+      "active": true
+    }
+  ],
+  "products": [],
+  "inventory": [],
+  "tables": [],
+  "orders": [],
+  "purchaseOrders": [],
+  "suppliers": [],
+  "customers": [],
+  "promotions": [],
+  "shifts": [],
+  "debts": [],
+  "cashbook": [],
+  "payrolls": [],
+  "einvoices": [],
+  "kitchenTickets": [],
+  "notifications": [
+    {
+      "id": "e7be7e7b-440e-4e21-889d-532d115e0dca",
+      "storeId": "store-1",
+      "type": "STAFF_CREATED",
+      "title": "Quan Thit • Tạo nhân viên mới",
+      "message": "Bùi Văn Đạt (Chủ quán) vừa tạo tài khoản nhân viên Tú (0345125200)",
+      "amount": 0,
+      "orderId": null,
+      "orderCode": null,
+      "tableName": null,
+      "orderType": null,
+      "actorName": "Bùi Văn Đạt (Chủ quán)",
+      "actorRole": "OWNER",
+      "createdAt": "2026-12-25T11:27:48.326Z"
+    }
+  ],
+  "einvoiceConfig": {
+    "provider": "MOBIFONE",
+    "taxCode": "",
+    "companyName": "Quán Thịt",
+    "address": "",
+    "serial": "1C26TQT",
+    "templateCode": "1/001",
+    "username": "",
+    "password": "",
+    "autoIssue": false,
+    "connected": false,
+    "digitalSignature": {
+      "provider": "",
+      "serialNumber": "",
+      "validTo": "",
+      "status": "INACTIVE"
+    },
+    "updatedAt": "2026-12-25T11:22:30.351Z"
+  },
+  "_seq": {
+    "orderSeq": 1001,
+    "takeawaySeq": 1,
+    "kitchenSeq": 1,
+    "einvoiceSeq": 1
+  },
+  "_savedAt": "2026-12-25T11:28:31.930Z"
+}

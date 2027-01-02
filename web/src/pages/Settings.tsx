@@ -123,6 +123,16 @@ export default function Settings() {
         source?: string;
         provider?: string;
         webhookUrl?: string;
+        recentLogs?: Array<{
+          at: string;
+          provider: string;
+          status: 'MATCHED' | 'UNMATCHED' | 'AUTH_FAILED';
+          amount?: number;
+          accountNumber?: string;
+          content?: string;
+          orderCode?: string;
+          reason?: string;
+        }>;
       },
     retry: 1,
   });
@@ -944,6 +954,39 @@ export default function Settings() {
                   <p className="text-[11px] leading-snug text-emerald-800">
                     Dán <b>Webhook URL</b> và <b>API Key</b> này vào <b>my.sepay.vn → Webhooks</b> (miễn phí cho MB Bank). Khi khách chuyển khoản, bill sẽ <b>tự đóng + giải phóng bàn + Loa báo tiền</b> trên mọi máy nhân viên!
                   </p>
+                  {webhookStatus?.recentLogs && webhookStatus.recentLogs.length > 0 ? (
+                    <div className="mt-2 space-y-1 rounded-lg border border-emerald-200 bg-white p-2">
+                      <div className="text-[11px] font-bold text-slate-700">
+                        📡 Lịch sử Webhook ngân hàng gần nhất:
+                      </div>
+                      {webhookStatus.recentLogs.slice(0, 4).map((log, idx) => (
+                        <div
+                          key={`${log.at}-${idx}`}
+                          className={`rounded px-2 py-1 text-[11px] ${
+                            log.status === 'MATCHED'
+                              ? 'bg-emerald-50 text-emerald-800'
+                              : log.status === 'AUTH_FAILED'
+                                ? 'bg-red-50 text-red-700'
+                                : 'bg-amber-50 text-amber-800'
+                          }`}
+                        >
+                          <b>
+                            {log.status === 'MATCHED'
+                              ? '✅ Khớp bill'
+                              : log.status === 'AUTH_FAILED'
+                                ? '🔒 Sai API Key'
+                                : '⚠️ Chưa khớp'}
+                          </b>
+                          {log.amount ? ` • +${log.amount.toLocaleString('vi-VN')}đ` : ''}
+                          {log.reason ? ` — ${log.reason}` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="rounded-lg bg-white/80 px-2 py-1 text-[11px] text-slate-500">
+                      📡 Chưa ghi nhận giao dịch nào từ SePay/Casso gửi về máy chủ. Sau khi gắn link &amp; API Key trên <b>my.sepay.vn</b>, mỗi lần có tiền vào hệ thống sẽ báo tại đây.
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

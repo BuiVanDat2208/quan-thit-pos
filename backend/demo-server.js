@@ -1208,6 +1208,12 @@ else api.use((req, res, next) => {
 
 const failures=new Map();
 setInterval(()=>{for(const [k,v] of failures) if(v.until<=Date.now()) failures.delete(k);},60000).unref();
+const webhookLogs = [];
+function pushWebhookLog(entry) {
+  webhookLogs.unshift({ at: nowIso(), ...entry });
+  if (webhookLogs.length > 20) webhookLogs.length = 20;
+}
+
 api.use((req,res,next)=>{
   res.set('Cache-Control','private, no-store');
   const route=req.path.toLowerCase().replace(/\/+$/,'');
@@ -1231,6 +1237,13 @@ api.use((req,res,next)=>{
         validSecret(altHeader, sec),
     );
     if (!validSecrets.length || !matchedSecret) {
+      pushWebhookLog({
+        provider: route.split('/').pop() || 'sepay',
+        status: 'AUTH_FAILED',
+        reason: validSecrets.length
+          ? 'Sai mã API Key trong header Authorization'
+          : 'Chưa cấu hình API Key trong Cài đặt quán',
+      });
       return res.status(401).json({ message: 'Chưa xác thực nguồn thanh toán.' });
     }
     return next();
@@ -1604,14 +1617,16 @@ api.get('/bank-accounts/webhook-status', (req, res) => {
       String(bank.webhookSecret).trim() !== 'demo-sepay-key',
   );
   const origin = getPublicOrigin(req);
-  const provider = String(bank?.provider || 'SEPAY').toLowerCase();
+  const providerName = String(bank?.provider || bank?.webhookProvider || 'SEPAY').toUpperCase();
+  const providerSlug = providerName.toLowerCase();
   res.json({
     configured: envConfigured || bankConfigured,
     source: envConfigured ? 'env' : bankConfigured ? 'bank-account' : 'none',
-    provider: bank?.provider || 'SEPAY',
-    webhookUrl: `${origin}/api/v1/webhooks/${provider}`,
+    provider: providerName,
+    webhookUrl: `${origin}/api/v1/webhooks/${providerSlug}`,
     bankAccountNo: bank?.accountNo || '',
     bankName: bank?.bankName || '',
+    recentLogs: webhookLogs.slice(0, 10),
   });
 });
 
@@ -3226,44 +3241,118 @@ api.post('/orders/:id/vietqr', async (req, res) => {
   res.json({ ...qr, isStatic: false, bankAccount });
 });
 
-// WEBHOOKS (SePay / Casso / PayOS) — hỗ trợ cả object đơn & mảng Casso, khớp cả QT và MS
+// WEBHOOKS (SePay / Casso / PayOS) — hỗ trợ cả object đơn & mảng Casso, khớp cả QT, MS và khớp số tiền duy nhất
 api.post('/webhooks/:provider', (req, res) => {
+  const provider = String(req.params.provider || 'sepay').toLowerCase();
   const rawTxList = Array.isArray(req.body?.data)
     ? req.body.data
     : (req.body?.data && typeof req.body.data === 'object' ? [req.body.data] : [req.body || {}]);
 
-  const bank = getDefaultBankAccount();
+  const activeBanks = (db.bankAccounts || []).filter((b) => b && b.active !== false);
+  const defaultBank = getDefaultBankAccount();
+  const normalizeAcc = (v) => String(v || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
   const matchedOrders = [];
 
   for (const tx of rawTxList) {
     if (!tx || typeof tx !== 'object') continue;
     if (String(tx.transferType || '').toLowerCase() === 'out') continue;
 
-    const content = String(tx.content || tx.description || tx.addInfo || '');
+    const rawCodeField = String(tx.code || '').trim();
+    const content = String(tx.content || tx.description || tx.addInfo || '').trim();
+    const combinedText = `${rawCodeField} ${content}`.trim();
     const amount = Math.round(Number(tx.transferAmount ?? tx.amount ?? 0));
     const reference = String(tx.id || tx.referenceCode || tx.reference || tx.tid || '').trim();
-    const txAccountNo = String(tx.accountNumber || tx.subAccId || tx.bank_sub_acc_id || '').trim();
+    const txAccountNo = normalizeAcc(tx.accountNumber || tx.subAccId || tx.bank_sub_acc_id || '');
 
-    if (!reference || amount <= 0 || !Number.isSafeInteger(amount)) continue;
-    if (db.orders.some((o) => o.payments?.some((p) => p.providerTxId === `WH_${reference}`))) continue;
+    if (!reference || amount <= 0 || !Number.isSafeInteger(amount)) {
+      pushWebhookLog({
+        provider,
+        status: 'UNMATCHED',
+        amount,
+        accountNumber: txAccountNo,
+        content: content.slice(0, 80),
+        reason: 'Thiếu mã giao dịch hoặc số tiền <= 0',
+      });
+      continue;
+    }
+    if (db.orders.some((o) => o.payments?.some((p) => p.providerTxId === `WH_${reference}`))) {
+      continue;
+    }
+
+    let bank = defaultBank;
+    if (txAccountNo && activeBanks.length > 0) {
+      const exactBank = activeBanks.find((b) => normalizeAcc(b.accountNo) === txAccountNo);
+      if (exactBank) {
+        bank = exactBank;
+      } else if (defaultBank && normalizeAcc(defaultBank.accountNo) && normalizeAcc(defaultBank.accountNo) !== txAccountNo) {
+        pushWebhookLog({
+          provider,
+          status: 'UNMATCHED',
+          amount,
+          accountNumber: txAccountNo,
+          content: content.slice(0, 80),
+          reason: `STK ${txAccountNo} không khớp STK quán (${defaultBank.accountNo})`,
+        });
+        continue;
+      }
+    }
     if (!bank) continue;
-    if (txAccountNo && bank.accountNo && txAccountNo !== String(bank.accountNo).trim()) continue;
 
-    const match = content.toUpperCase().match(/(?:QT|MS)\s*[-#:]?\s*([A-Z0-9]+)/);
-    if (!match) continue;
+    const openOrders = db.orders.filter((o) => ['DRAFT', 'PENDING_PAYMENT'].includes(o.status));
+    let order = null;
+    const match = combinedText.toUpperCase().match(/(?:QT|MS)\s*[-#:]?\s*([A-Z0-9]+)/);
+    if (match) {
+      const code = match[1].replace(/^QT/, '');
+      order = openOrders.find(
+        (o) => o.code.toUpperCase().replace(/^QT/, '') === code,
+      );
+    }
+    // Dự phòng: nếu khách quét QR tĩnh / xóa nội dung CK, nhưng chỉ có đúng 1 đơn đang chờ khớp CHÍNH XÁC số tiền
+    if (!order) {
+      const exactAmountMatches = openOrders.filter((o) => {
+        const due = Math.max(0, Number(o.total || 0) - Number(o.paid || 0));
+        return due > 0 && due === amount;
+      });
+      if (exactAmountMatches.length === 1) {
+        order = exactAmountMatches[0];
+      }
+    }
 
-    const code = match[1].replace(/^QT/, '');
-    const order = db.orders.find(
-      (o) =>
-        o.code.toUpperCase().replace(/^QT/, '') === code &&
-        ['DRAFT', 'PENDING_PAYMENT'].includes(o.status),
-    );
-    if (!order) continue;
+    if (!order) {
+      pushWebhookLog({
+        provider,
+        status: 'UNMATCHED',
+        amount,
+        accountNumber: txAccountNo || bank.accountNo,
+        content: content.slice(0, 80),
+        reason: 'Không tìm thấy đơn chờ thanh toán khớp mã QT hoặc số tiền',
+      });
+      continue;
+    }
 
     const due = Math.max(0, Number(order.total || 0) - Number(order.paid || 0));
     if (due > 0 && amount >= due) {
       confirmVietQrPayment(order, bank, `WH_${reference}`);
       matchedOrders.push({ orderId: order.id, orderCode: order.code, amount });
+      pushWebhookLog({
+        provider,
+        status: 'MATCHED',
+        amount,
+        accountNumber: txAccountNo || bank.accountNo,
+        content: content.slice(0, 80),
+        orderCode: order.code,
+        reason: `Đã tự động hoàn tất đơn #${order.code}`,
+      });
+    } else {
+      pushWebhookLog({
+        provider,
+        status: 'UNMATCHED',
+        amount,
+        accountNumber: txAccountNo || bank.accountNo,
+        content: content.slice(0, 80),
+        orderCode: order.code,
+        reason: `Chuyển thiếu tiền (${amount.toLocaleString('vi-VN')}đ < ${due.toLocaleString('vi-VN')}đ)`,
+      });
     }
   }
 

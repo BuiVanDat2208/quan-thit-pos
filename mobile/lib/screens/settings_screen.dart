@@ -672,6 +672,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     String webhookUrl = 'https://quan-thit-pos.onrender.com/api/v1/webhooks/sepay';
     bool configured = false;
     String? defaultAccId;
+    List<Map<String, dynamic>> recentLogs = [];
     final secretCtrl = TextEditingController();
 
     try {
@@ -681,6 +682,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       configured = st['configured'] == true;
       final url = (st['webhookUrl'] ?? '').toString().trim();
       if (url.isNotEmpty) webhookUrl = url;
+      recentLogs = unwrapList(st['recentLogs']).map((e) => asMap(e)).toList();
 
       final listRes = await api.get('/bank-accounts');
       final list = unwrapList(listRes.data).map((e) => asMap(e)).toList();
@@ -769,6 +771,35 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   isDense: true,
                 ),
               ),
+              const SizedBox(height: 10),
+              if (recentLogs.isNotEmpty) ...[
+                const Text(
+                  '📡 Lịch sử Webhook gần nhất:',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 4),
+                ...recentLogs.take(3).map((log) {
+                  final st = (log['status'] ?? '').toString();
+                  final reason = (log['reason'] ?? '').toString();
+                  final amt = asInt(log['amount']);
+                  final prefix = st == 'MATCHED'
+                      ? '✅'
+                      : st == 'AUTH_FAILED'
+                          ? '🔒'
+                          : '⚠️';
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      '$prefix ${amt > 0 ? '+${fmtMoney(amt)} • ' : ''}$reason',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                  );
+                }),
+              ] else
+                Text(
+                  '📡 Chưa có tín hiệu từ SePay/Casso gửi về máy chủ. Hãy gắn Link Webhook & API Key tại my.sepay.vn.',
+                  style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+                ),
             ],
           ),
         ),
@@ -801,6 +832,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         final api = ref.read(apiClientProvider);
         if (defaultAccId != null) {
           await api.patch('/bank-accounts/$defaultAccId', {
+            'provider': 'SEPAY',
             'webhookProvider': 'SEPAY',
             'webhookSecret': secret,
           });
@@ -811,6 +843,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             'accountNo': s.accountNo,
             'accountName': s.accountName,
             'isDefault': true,
+            'provider': 'SEPAY',
             'webhookProvider': 'SEPAY',
             'webhookSecret': secret,
           });
