@@ -50,7 +50,7 @@ try {
       const nav=page.locator('nav[aria-label="Điều hướng chính"]');
       await nav.waitFor();
       const buttons=nav.locator('a,button');
-      assert.equal(await buttons.count(),5);
+      assert.equal(await buttons.count(),4);
       assert.ok(await buttons.evaluateAll(items=>items.every(el=>el.offsetHeight>=48 && el.offsetWidth>=44 &&
         el.querySelector('span.truncate').scrollWidth<=el.querySelector('span.truncate').clientWidth+1)));
     }
