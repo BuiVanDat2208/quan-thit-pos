@@ -951,6 +951,35 @@ export default function Settings() {
                       Tạo mã
                     </button>
                   </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      className="btn bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700"
+                      disabled={saveBankMut.isPending}
+                      onClick={() => {
+                        const rnd =
+                          bankForm.webhookSecret.trim().length >= 8
+                            ? bankForm.webhookSecret.trim()
+                            : `QT${Array.from(crypto.getRandomValues(new Uint8Array(10)))
+                                .map((b) => b.toString(16).padStart(2, '0'))
+                                .join('')}`;
+                        setBankForm((f) => ({ ...f, webhookSecret: rnd }));
+                        navigator.clipboard?.writeText(rnd).catch(() => {});
+                        setTimeout(() => saveBankMut.mutate(), 50);
+                        toast.success('⚡ Đã tạo, copy & lưu API Key! Chỉ cần dán vào my.sepay.vn là xong.');
+                      }}
+                    >
+                      ⚡ Tự tạo &amp; Lưu nhanh (1 chạm)
+                    </button>
+                    <a
+                      href="https://my.sepay.vn"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-outline px-3 py-1.5 text-[11px] font-bold"
+                    >
+                      🚀 Mở my.sepay.vn
+                    </a>
+                  </div>
                   <p className="text-[11px] leading-snug text-emerald-800">
                     Dán <b>Webhook URL</b> và <b>API Key</b> này vào <b>my.sepay.vn → Webhooks</b> (miễn phí cho MB Bank). Khi khách chuyển khoản, bill sẽ <b>tự đóng + giải phóng bàn + Loa báo tiền</b> trên mọi máy nhân viên!
                   </p>

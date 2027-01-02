@@ -248,6 +248,54 @@ test('VietQR SePay webhook auto-completes Dine-in & Takeaway bills with surcharg
     assert.ok(finalStatus.data.recentLogs.some((l) => l.status === 'MATCHED' && l.orderCode === order1.code));
     assert.ok(finalStatus.data.recentLogs.some((l) => l.status === 'MATCHED' && l.orderCode === taOrder.code));
     assert.ok(finalStatus.data.recentLogs.some((l) => l.status === 'AUTH_FAILED'));
+
+    // 12. Verify STAFF can delete/reduce mistakenly added kitchen-sent items on Table & Takeaway
+    const staffRes = await apiReq(srv.baseUrl, '/users', {
+      method: 'POST',
+      token,
+      body: {
+        name: 'NV Test',
+        phone: '0988777666',
+        password: 'StaffPass123!',
+        role: 'CASHIER',
+        confirmPassword: 'TestOwnerPass2027!',
+      },
+    });
+    assert.equal(staffRes.status, 201);
+    const staffLogin = await apiReq(srv.baseUrl, '/auth/login', {
+      method: 'POST',
+      body: { identifier: '0988777666', password: 'StaffPass123!' },
+    });
+    assert.equal(staffLogin.status, 200);
+    const staffToken = staffLogin.data.accessToken;
+
+    const staffTableOrder = await apiReq(srv.baseUrl, `/tables/${table1.id}`, {
+      method: 'PATCH',
+      token: staffToken,
+      body: {
+        items: [
+          { productId: 'p1', productName: 'Bò nhỏ', price: 89000, qty: 2, sentToKitchen: true },
+          { productId: 'p2', productName: 'Món thêm nhầm', price: 79000, qty: 1, sentToKitchen: true },
+        ],
+        sendToKitchen: true,
+      },
+    });
+    assert.equal(staffTableOrder.status, 200);
+    assert.equal(staffTableOrder.data.items.length, 2);
+
+    // Staff removes the mistakenly added item
+    const afterRemove = await apiReq(srv.baseUrl, `/tables/${table1.id}`, {
+      method: 'PATCH',
+      token: staffToken,
+      body: {
+        items: [
+          { productId: 'p1', productName: 'Bò nhỏ', price: 89000, qty: 1, sentToKitchen: true },
+        ],
+      },
+    });
+    assert.equal(afterRemove.status, 200);
+    assert.equal(afterRemove.data.items.length, 1);
+    assert.equal(afterRemove.data.items[0].qty, 1);
   } finally {
     srv.stop();
   }

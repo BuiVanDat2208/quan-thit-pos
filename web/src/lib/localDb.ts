@@ -2964,6 +2964,44 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
   if (orderGetMatch && (method === 'PATCH' || method === 'PUT')) {
     const order = db.orders.find((o) => o.id === orderGetMatch[1]);
     if (!order) return makeResponse({ message: 'Không tìm thấy đơn hàng' }, config, 404);
+    if (Array.isArray(body.items)) {
+      if (body.items.length === 0) {
+        order.items = [];
+        order.status = 'CANCELLED';
+        recalcOrder(order);
+        if (order.tableId) {
+          const tbl = db.tables.find((t) => t.id === order.tableId);
+          if (tbl && tbl.activeOrderId === order.id) {
+            tbl.activeOrderId = null;
+          }
+        }
+        saveDb(db);
+        return makeResponse(order, config);
+      }
+      order.items = (body.items as Array<Record<string, unknown>>).map((raw, idx) => {
+        const qty = Math.max(1, Number(raw.qty || 1));
+        const price = Math.max(0, Number(raw.price || 0));
+        const mods = Array.isArray(raw.modifiers)
+          ? (raw.modifiers as Array<{ name: string; price: number }>)
+          : [];
+        const modExtra = mods.reduce((s, m) => s + Number(m.price || 0), 0);
+        const discount = Math.max(0, Number(raw.discount || 0));
+        const itemName = String(raw.productName || raw.name || 'Món ăn');
+        return {
+          id: String(raw.id || `oi-${Date.now()}-${idx}`),
+          productId: String(raw.productId || ''),
+          name: itemName,
+          productName: itemName,
+          qty,
+          price,
+          discount,
+          total: Math.max(0, Math.round(qty * (price + modExtra) - discount)),
+          note: raw.note ? String(raw.note) : undefined,
+          modifiers: mods,
+          sentToKitchen: Boolean(raw.sentToKitchen),
+        };
+      });
+    }
     applyDiscountUpdateLocal(order, body);
     if (body.note !== undefined) order.note = String(body.note);
     if (body.recipientName !== undefined) order.recipientName = String(body.recipientName || '').trim() || undefined;

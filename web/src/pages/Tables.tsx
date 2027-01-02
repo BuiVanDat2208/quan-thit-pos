@@ -297,6 +297,62 @@ export default function Tables() {
     });
   };
 
+  const updateOrderItemsMut = useMutation({
+    mutationFn: async ({
+      orderId,
+      items,
+    }: {
+      orderId: string;
+      items: LocalOrder['items'];
+    }) => {
+      const res = await api.patch(`/orders/${orderId}`, {
+        items: items.map((it) => ({
+          id: it.id,
+          productId: it.productId,
+          productName: it.productName || it.product?.name || it.name || 'Món ăn',
+          qty: it.qty,
+          price: it.price,
+          discount: it.discount || 0,
+          note: it.note || '',
+          modifiers: it.modifiers || [],
+          sentToKitchen: Boolean(it.sentToKitchen),
+        })),
+      });
+      return res.data as LocalOrder;
+    },
+    onSuccess: (updated) => {
+      qc.invalidateQueries({ queryKey: ['tables'] });
+      qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
+      qc.invalidateQueries({ queryKey: ['orders'] });
+      if (detailTakeawayOrder && detailTakeawayOrder.id === updated.id) {
+        if (!updated.items?.length || updated.status === 'CANCELLED') {
+          setDetailTakeawayOrder(null);
+        } else {
+          setDetailTakeawayOrder(updated);
+        }
+      }
+      if (selectedTable?.activeOrder?.id === updated.id) {
+        if (!updated.items?.length || updated.status === 'CANCELLED') {
+          setActiveTableId(null);
+        }
+      }
+      toast.success('Đã cập nhật món trên đơn');
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  });
+
+  const handleAdjustOrderItem = (
+    targetOrder: LocalOrder,
+    itemId: string,
+    delta: number,
+  ) => {
+    if (updateOrderItemsMut.isPending) return;
+    const nextItems = targetOrder.items
+      .map((it) => (it.id === itemId ? { ...it, qty: it.qty + delta } : it))
+      .filter((it) => it.qty > 0);
+    updateOrderItemsMut.mutate({ orderId: targetOrder.id, items: nextItems });
+  };
+
   const openPaymentModal = (tbl: EnrichedTable) => {
     const ord = tbl.activeOrder;
     if (!ord) return;
@@ -1200,11 +1256,33 @@ export default function Tables() {
                         )}
                         {it.note && <div className="text-xs italic text-brand-700">Ghi chú: {it.note}</div>}
                       </div>
-                      <div className="whitespace-nowrap text-right">
-                        <div className="text-xs text-slate-500">
-                          {it.qty} × {money(it.price + modExtra)}
+                      <div className="flex items-center gap-2">
+                        <div className="whitespace-nowrap text-right">
+                          <div className="text-xs text-slate-500">
+                            {it.qty} × {money(it.price + modExtra)}
+                          </div>
+                          <div className="font-bold text-slate-900">{money(lineTotal)}</div>
                         </div>
-                        <div className="font-bold text-slate-900">{money(lineTotal)}</div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={updateOrderItemsMut.isPending}
+                            title="Giảm 1 phần"
+                            onClick={() => handleAdjustOrderItem(order, it.id, -1)}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-sm font-bold text-slate-700 hover:bg-slate-100"
+                          >
+                            −
+                          </button>
+                          <button
+                            type="button"
+                            disabled={updateOrderItemsMut.isPending}
+                            title="Xóa món này"
+                            onClick={() => handleAdjustOrderItem(order, it.id, -it.qty)}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-xs font-bold text-red-600 hover:bg-red-100"
+                          >
+                            🗑️
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1986,7 +2064,31 @@ export default function Tables() {
                         )}
                         {it.note && <div className="text-xs italic text-brand-700">★ {it.note}</div>}
                       </div>
-                      <div className="whitespace-nowrap font-bold text-slate-900">{money(lineTotal)}</div>
+                      <div className="flex items-center gap-2">
+                        <div className="whitespace-nowrap font-bold text-slate-900">{money(lineTotal)}</div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={updateOrderItemsMut.isPending}
+                            title="Giảm 1 phần"
+                            onClick={() => handleAdjustOrderItem(detailTakeawayOrder, it.id, -1)}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-sm font-bold text-slate-700 hover:bg-slate-100"
+                          >
+                            −
+                          </button>
+                          <button
+                            type="button"
+                            disabled={updateOrderItemsMut.isPending}
+                            title="Xóa món này"
+                            onClick={() =>
+                              handleAdjustOrderItem(detailTakeawayOrder, it.id, -it.qty)
+                            }
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-xs font-bold text-red-600 hover:bg-red-100"
+                          >
+                            🗑️
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   );
                 })}

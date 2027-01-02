@@ -348,9 +348,9 @@ class PosCartNotifier extends StateNotifier<CartState> {
     state = state.copyWith(items: list);
   }
 
-  /// Giảm 1 phần trực tiếp trên thẻ món (nút `-` ngay trên lưới POS).
+  /// Giảm 1 phần trực tiếp trên thẻ món (nút `-` ngay trên lưới POS — cho phép xóa cả món thêm nhầm).
   void decrementProduct(String productId) {
-    final idx = state.items.lastIndexWhere((e) => e.product.id == productId && !e.sentToKitchen);
+    final idx = state.items.lastIndexWhere((e) => e.product.id == productId);
     if (idx < 0) return;
     final target = state.items[idx];
     if (target.qty <= 1) {
@@ -758,12 +758,12 @@ class TakeawayOrdersNotifier extends StateNotifier<TakeawayOrdersState> {
       'modifiers': item.modifiers.map((m) => {'name': m.name, 'price': m.extraPrice}).toList(),
     };
     if (existingId != null && !existingId.startsWith('ta-')) {
-      if (!online) throw StateError('Hãy kết nối máy chủ để thêm món cho đơn này.');
-      final added = cart.items.where((item) => !item.sentToKitchen).toList();
-      if (added.isEmpty) throw StateError('Chọn món cần thêm trước khi lưu.');
-      final response = await _ref.read(apiClientProvider).post('/orders/$existingId/items', {
-        'items': added.map((e) => toApiItem(e.toOrderItem())).toList(),
-        'sendToKitchen': true,
+      if (!online) throw StateError('Hãy kết nối máy chủ để cập nhật món cho đơn này.');
+      final response = await _ref.read(apiClientProvider).patch('/orders/$existingId', {
+        'items': cart.items.map((e) => {
+          ...toApiItem(e.toOrderItem()),
+          'sentToKitchen': true,
+        }).toList(),
         'note': orderNote.trim(),
       });
       order = Order.fromJson(asMap(response.data));

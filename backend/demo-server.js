@@ -2021,31 +2021,16 @@ api.patch('/tables/:id', (req, res) => {
   const storeId = table.storeId || getStoreId(req);
 
   const currentOrder=db.orders.find(o=>o.id===table.activeOrderId);
-  if(currentOrder && (String(body.status).toUpperCase()==='EMPTY'||body.items?.length===0))
-    return res.status(409).json({message:'Hãy thanh toán hoặc hủy đơn trước khi dọn bàn.'});
-  if (currentOrder && Array.isArray(body.items) && getActorUser(req).role !== 'OWNER' && getActorUser(req).role !== 'MANAGER') {
-    // Cho phép nhân viên THÊM món mới hoặc TĂNG số lượng món vào bàn đã báo bếp,
-    // chỉ chặn khi cố tình xóa hoặc giảm số lượng món đã gửi bếp trước đó.
-    const sentQtyByKey = new Map();
-    for (const oldIt of currentOrder.items) {
-      if (oldIt.kitchenSentAt || oldIt.kitchenStatus === 'SENT' || oldIt.sentToKitchen) {
-        const k = String(oldIt.productId || oldIt.productName || oldIt.name || '').toLowerCase();
-        sentQtyByKey.set(k, (sentQtyByKey.get(k) || 0) + Number(oldIt.qty || 0));
-      }
-    }
-    if (sentQtyByKey.size > 0) {
-      const nextQtyByKey = new Map();
-      for (const raw of body.items) {
-        const prod = raw.product && typeof raw.product === 'object' ? raw.product : null;
-        const k = String(raw.productId || prod?.id || raw.productName || raw.name || prod?.name || '').toLowerCase();
-        nextQtyByKey.set(k, (nextQtyByKey.get(k) || 0) + Number(raw.qty || 0));
-      }
-      for (const [k, minQty] of sentQtyByKey.entries()) {
-        if ((nextQtyByKey.get(k) || 0) < minQty) {
-          return res.status(409).json({ message: 'Không thể xóa hoặc giảm món đã báo bếp. Hãy nhờ Chủ quán hoặc Quản lý.' });
-        }
-      }
-    }
+  if (currentOrder && Number(currentOrder.paid || 0) > 0 && (String(body.status).toUpperCase()==='EMPTY'||body.items?.length===0))
+    return res.status(409).json({message:'Đơn đã có thanh toán, hãy tất toán trước khi dọn bàn.'});
+  if (currentOrder && Array.isArray(body.items) && body.items.length === 0 && Number(currentOrder.paid || 0) === 0) {
+    // Cho phép nhân viên xóa hết món thêm nhầm trên bàn chưa thanh toán -> tự dọn bàn trống
+    currentOrder.status = 'CANCELLED';
+    currentOrder.items = [];
+    recalculateOrderTotals(currentOrder);
+    freeTableForOrder(currentOrder);
+    emitDataChanged(storeId, 'tables', 'updated', getActorUser(req), { id: table.id });
+    return res.json(enrichTable(table));
   }
   const offer = dailyOffer(storeId);
   if (body.expectedOrderId !== undefined && (table.activeOrderId ?? null) !== body.expectedOrderId) {
@@ -2908,6 +2893,30 @@ api.patch('/orders/:id', (req, res) => {
   if (!order) return res.status(404).json({ statusCode: 404, message: 'Không tìm thấy đơn hàng' });
   if (!['DRAFT','PENDING_PAYMENT'].includes(order.status)) return res.status(409).json({message:'Đơn đã đóng.'});
   const actorUser = getActorUser(req);
+  if (Array.isArray(req.body?.items)) {
+    if (req.body.items.length === 0) {
+      if (Number(order.paid || 0) > 0) {
+        return res.status(409).json({ message: 'Đơn đã có tiền thanh toán, không thể xóa hết món.' });
+      }
+      order.items = [];
+      order.status = 'CANCELLED';
+      recalculateOrderTotals(order);
+      freeTableForOrder(order);
+      realtime.to(`store:${order.storeId}`).emit('order.updated', order);
+      emitDataChanged(order.storeId, 'orders', 'updated', actorUser, { id: order.id });
+      return res.json(order);
+    }
+    const nextItems = [];
+    for (const raw of req.body.items) {
+      const normalized = normalizeOrderItem(raw, {
+        sendToKitchen: Boolean(raw.sentToKitchen || raw.kitchenStatus === 'SENT'),
+      });
+      if (normalized) nextItems.push(normalized);
+    }
+    if (nextItems.length > 0) {
+      order.items = nextItems;
+    }
+  }
   applyDiscountUpdatesToOrder(order, req.body || {});
   if (req.body?.note !== undefined) order.note = String(req.body.note);
   if (req.body?.recipientName !== undefined) order.recipientName = String(req.body.recipientName || '').trim();

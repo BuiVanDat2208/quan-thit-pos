@@ -2356,9 +2356,68 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
                                     : 'Chưa gửi bếp',
                                 style: const TextStyle(fontSize: 11),
                               ),
-                        trailing: Text(
-                          fmtMoney(it.lineTotalAt(now)),
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              fmtMoney(it.lineTotalAt(now)),
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                            const SizedBox(width: 2),
+                            IconButton(
+                              icon: const Icon(
+                                Icons.delete_outline,
+                                size: 20,
+                                color: Colors.redAccent,
+                              ),
+                              tooltip: 'Xóa món thêm nhầm',
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 32,
+                                minHeight: 32,
+                              ),
+                              onPressed: _busy
+                                  ? null
+                                  : () async {
+                                      setState(() => _busy = true);
+                                      try {
+                                        final remaining = table.items
+                                            .where((x) => x.lineId != it.lineId)
+                                            .toList();
+                                        await ref
+                                            .read(tablesProvider.notifier)
+                                            .saveTableOrder(
+                                              tableId: table.id,
+                                              items: remaining,
+                                              discount: table.discount,
+                                              expectedDailyPercent:
+                                                  table.dailyPercent,
+                                              note: table.note,
+                                              customer: table.customer,
+                                              guestCount: table.guestCount,
+                                              sendToKitchen: false,
+                                            );
+                                        if (remaining.isEmpty && mounted) {
+                                          Navigator.of(context).pop();
+                                        }
+                                      } catch (e) {
+                                        if (mounted) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            SnackBar(
+                                              content: Text(apiErrorMessage(e)),
+                                            ),
+                                          );
+                                        }
+                                      } finally {
+                                        if (mounted) {
+                                          setState(() => _busy = false);
+                                        }
+                                      }
+                                    },
+                            ),
+                          ],
                         ),
                       ),
                     ),

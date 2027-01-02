@@ -119,7 +119,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
   Future<void> _quickSaveTable() async {
     final cart = ref.read(posCartProvider);
     if (_savingTable || cart.isTakeaway || cart.activeTableId == null ||
-        !cart.items.any((item) => !item.sentToKitchen)) return;
+        cart.items.isEmpty) return;
     final table = ref.read(tablesProvider).findById(cart.activeTableId!);
     if (table == null) {
       await _tableSaveError(context, Exception('Bàn không còn tồn tại.'));
@@ -1447,7 +1447,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                 ),
                 if (cart.isTakeaway) ...[
                   OutlinedButton(
-                    onPressed: _savingTakeaway || !cart.items.any((e) => !e.sentToKitchen) ? null : _quickSaveTakeaway,
+                    onPressed: _savingTakeaway || cart.items.isEmpty ? null : _quickSaveTakeaway,
                     style: OutlinedButton.styleFrom(
                       backgroundColor: Colors.white,
                       visualDensity: VisualDensity.compact,
@@ -1475,7 +1475,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
 
                 if (!cart.isTakeaway && cart.activeTableId != null) ...[
                   FilledButton(
-                    onPressed: _savingTable || !cart.items.any((e) => !e.sentToKitchen)
+                    onPressed: _savingTable || cart.items.isEmpty
                         ? null : _quickSaveTable,
                     style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10)),
                     child: Text(_savingTable ? 'Đang lưu…' : 'Gửi bếp'),
@@ -2348,13 +2348,28 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                   (item) => Card(
                     margin: const EdgeInsets.only(bottom: 8),
                     child: ListTile(
-                      onTap: item.sentToKitchen ? null : () async {
+                      onTap: () async {
                         await widget.onEditItem(item);
                         _paidCtrl.text = '${_amountDue(ref.read(posCartProvider))}';
                       },
-                      title: Text(
-                        item.product.name,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      title: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              item.product.name,
+                              style: const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          if (item.sentToKitchen)
+                            Text(
+                              'Đã gọi',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: Colors.green.shade700,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                        ],
                       ),
                       subtitle: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2384,7 +2399,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                             ),
                         ],
                       ),
-                      trailing: item.sentToKitchen ? const Text('Đã gọi') : Row(
+                      trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton(

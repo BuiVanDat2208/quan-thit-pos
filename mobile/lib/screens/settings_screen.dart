@@ -771,6 +771,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   isDense: true,
                 ),
               ),
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    final autoKey =
+                        'QT${DateTime.now().millisecondsSinceEpoch.toRadixString(36).toUpperCase()}VIP';
+                    secretCtrl.text = autoKey;
+                    Clipboard.setData(ClipboardData(text: autoKey));
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          '⚡ Đã tạo & sao chép mã: $autoKey (bấm Lưu cấu hình rồi dán vào my.sepay.vn)',
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.auto_fix_high, size: 16),
+                  label: const Text('Tự tạo & Copy mã nhanh'),
+                ),
+              ),
               const SizedBox(height: 10),
               if (recentLogs.isNotEmpty) ...[
                 const Text(
