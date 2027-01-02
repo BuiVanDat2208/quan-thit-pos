@@ -683,7 +683,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (url.isNotEmpty) webhookUrl = url;
 
       final listRes = await api.get('/bank-accounts');
-      final list = asList(listRes.data).map((e) => asMap(e)).toList();
+      final list = unwrapList(listRes.data).map((e) => asMap(e)).toList();
       final def = list.firstWhere(
         (b) => b['isDefault'] == true,
         orElse: () => list.isNotEmpty ? list.first : <String, dynamic>{},
