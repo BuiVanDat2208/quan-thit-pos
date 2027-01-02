@@ -321,9 +321,22 @@ export default function Tables() {
       return res.data as LocalOrder;
     },
     onSuccess: (updated) => {
+      // Cập nhật cache ngay lập tức để tổng tiền & danh sách món đổi mượt mà không bị trễ
+      qc.setQueryData<EnrichedTable[]>(['tables'], (prev) =>
+        prev
+          ? prev.map((t) => {
+              if (t.activeOrder?.id !== updated.id && t.activeOrderId !== updated.id) return t;
+              if (!updated.items?.length || updated.status === 'CANCELLED') {
+                return { ...t, status: 'EMPTY', activeOrderId: null, activeOrder: null };
+              }
+              return { ...t, activeOrder: updated };
+            })
+          : prev,
+      );
       qc.invalidateQueries({ queryKey: ['tables'] });
       qc.invalidateQueries({ queryKey: ['takeaway-orders'] });
       qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['dashboard'] });
       if (detailTakeawayOrder && detailTakeawayOrder.id === updated.id) {
         if (!updated.items?.length || updated.status === 'CANCELLED') {
           setDetailTakeawayOrder(null);
@@ -336,7 +349,7 @@ export default function Tables() {
           setActiveTableId(null);
         }
       }
-      toast.success('Đã cập nhật món trên đơn');
+      toast.success('Đã cập nhật món & tổng tiền');
     },
     onError: (e) => toast.error(errMsg(e)),
   });

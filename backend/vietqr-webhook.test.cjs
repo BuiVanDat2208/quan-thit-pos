@@ -283,7 +283,7 @@ test('VietQR SePay webhook auto-completes Dine-in & Takeaway bills with surcharg
     assert.equal(staffTableOrder.status, 200);
     assert.equal(staffTableOrder.data.items.length, 2);
 
-    // Staff removes the mistakenly added item
+    // Staff removes the mistakenly added item on Table via PATCH /tables/:id
     const afterRemove = await apiReq(srv.baseUrl, `/tables/${table1.id}`, {
       method: 'PATCH',
       token: staffToken,
@@ -296,6 +296,48 @@ test('VietQR SePay webhook auto-completes Dine-in & Takeaway bills with surcharg
     assert.equal(afterRemove.status, 200);
     assert.equal(afterRemove.data.items.length, 1);
     assert.equal(afterRemove.data.items[0].qty, 1);
+    assert.equal(afterRemove.data.activeOrder.total, 89000);
+
+    // Staff removes/reduces item directly via PATCH /orders/:id (used by Web Tables & Takeaway delete buttons!)
+    const activeOrdId = afterRemove.data.activeOrder.id;
+    const patchOrderRes = await apiReq(srv.baseUrl, `/orders/${activeOrdId}`, {
+      method: 'PATCH',
+      token: staffToken,
+      body: {
+        items: [
+          { productId: 'p1', productName: 'Bò nhỏ', price: 89000, qty: 2, sentToKitchen: true },
+          { productId: 'p3', productName: 'Kim chi', price: 20000, qty: 1, sentToKitchen: true },
+        ],
+      },
+    });
+    assert.equal(patchOrderRes.status, 200);
+    assert.equal(patchOrderRes.data.subtotal, 198000);
+    assert.equal(patchOrderRes.data.total, 198000);
+
+    // Delete Kim chi via PATCH /orders/:id -> must return 200 and recalculate total = 178000
+    const patchDeleteOne = await apiReq(srv.baseUrl, `/orders/${activeOrdId}`, {
+      method: 'PATCH',
+      token: staffToken,
+      body: {
+        items: [
+          { productId: 'p1', productName: 'Bò nhỏ', price: 89000, qty: 2, sentToKitchen: true },
+        ],
+      },
+    });
+    assert.equal(patchDeleteOne.status, 200);
+    assert.equal(patchDeleteOne.data.items.length, 1);
+    assert.equal(patchDeleteOne.data.subtotal, 178000);
+    assert.equal(patchDeleteOne.data.total, 178000);
+
+    // Delete last remaining item -> cleanly cancels unpaid order and frees table (200, no 500)
+    const patchDeleteAll = await apiReq(srv.baseUrl, `/orders/${activeOrdId}`, {
+      method: 'PATCH',
+      token: staffToken,
+      body: { items: [] },
+    });
+    assert.equal(patchDeleteAll.status, 200);
+    assert.equal(patchDeleteAll.data.status, 'CANCELLED');
+    assert.equal(patchDeleteAll.data.total, 0);
   } finally {
     srv.stop();
   }

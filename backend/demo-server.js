@@ -2908,10 +2908,29 @@ api.patch('/orders/:id', (req, res) => {
     }
     const nextItems = [];
     for (const raw of req.body.items) {
-      const normalized = normalizeOrderItem(raw, {
-        sendToKitchen: Boolean(raw.sentToKitchen || raw.kitchenStatus === 'SENT'),
-      });
-      if (normalized) nextItems.push(normalized);
+      if (!raw || typeof raw !== 'object') continue;
+      const prod = raw.product && typeof raw.product === 'object' ? raw.product : null;
+      const built = buildOrderItem(
+        {
+          productId: raw.productId || prod?.id,
+          productName: raw.productName || raw.name || prod?.name || 'Món ăn',
+          unit: raw.unit || prod?.unit || 'Đĩa',
+          qty: Math.max(1, Number(raw.qty || 1)),
+          price: Math.max(0, Number(raw.price ?? prod?.price ?? 0)),
+          discount: Math.max(0, Number(raw.discount || 0)),
+          modifiers: Array.isArray(raw.modifiers) ? raw.modifiers : [],
+          note: raw.note || '',
+          isTimed: Boolean(raw.isTimed ?? prod?.isTimed ?? false),
+          hourlyRate: Number(raw.hourlyRate ?? prod?.hourlyRate ?? 0),
+          roundMinutes: Number(raw.roundMinutes ?? raw.roundingMinutes ?? prod?.roundMinutes ?? 15),
+          startedAt: raw.startedAt,
+        },
+        { sendToKitchen: Boolean(raw.sentToKitchen || raw.kitchenStatus === 'SENT') },
+      );
+      if (built) {
+        if (raw.id) built.id = String(raw.id);
+        nextItems.push(built);
+      }
     }
     if (nextItems.length > 0) {
       order.items = nextItems;
