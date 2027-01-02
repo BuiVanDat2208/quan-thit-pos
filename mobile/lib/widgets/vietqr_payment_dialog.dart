@@ -49,6 +49,7 @@ class VietQrPaymentDialog extends ConsumerStatefulWidget {
 class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog>
     with SingleTickerProviderStateMixin {
   StreamSubscription<Map<String, dynamic>>? _sub;
+  Timer? _pollTimer;
   late final AnimationController _pulseCtrl;
   bool _confirmed = false;
   bool _confirming = false;
@@ -82,6 +83,34 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog>
         _onPaidConfirmed(payload);
       }
     });
+
+    // Tự động kiểm tra trạng thái đơn mỗi 3 giây (dự phòng khi WebSocket tạm ngủ trên điện thoại)
+    // Ngay khi webhook ngân hàng báo tiền về (status == 'PAID'), tự động hoàn tất bill luôn!
+    if (!widget.isLocalOrder &&
+        !settings.standaloneMode &&
+        widget.order.id.isNotEmpty) {
+      _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+        if (_confirmed || !mounted) return;
+        try {
+          final res = await ref
+              .read(apiClientProvider)
+              .get('/orders/${widget.order.id}');
+          final data = asMap(res.data);
+          if (!_confirmed && mounted && asStr(data['status']) == 'PAID') {
+            await _onPaidConfirmed(<String, dynamic>{
+              'orderId': widget.order.id,
+              'orderCode': widget.order.code,
+              'amount': asInt(data['paid']) > 0
+                  ? asInt(data['paid'])
+                  : widget.dynamicQr.amount,
+              'method': 'VIETQR',
+            });
+          }
+        } catch (_) {
+          // Bỏ qua lỗi mạng tạm thời khi polling
+        }
+      });
+    }
   }
 
   bool _matchesOrder(Map<String, dynamic> payload) {
@@ -142,6 +171,8 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog>
     if (_confirmed) return;
     _sub?.cancel();
     _sub = null;
+    _pollTimer?.cancel();
+    _pollTimer = null;
     _pulseCtrl.stop();
 
     if (mounted) {
@@ -281,6 +312,7 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog>
   @override
   void dispose() {
     _sub?.cancel();
+    _pollTimer?.cancel();
     _pulseCtrl.dispose();
     super.dispose();
   }

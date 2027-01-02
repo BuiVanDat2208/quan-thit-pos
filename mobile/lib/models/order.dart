@@ -199,6 +199,8 @@ class Order {
   final int dailyPercent;
   final int subtotal;
   final int discount;
+  final int surcharge;
+  final String? surchargeNote;
   final int total;
   final int paid;
   final int debt;
@@ -226,6 +228,8 @@ class Order {
     this.dailyPercent = 0,
     required this.subtotal,
     this.discount = 0,
+    this.surcharge = 0,
+    this.surchargeNote,
     required this.total,
     this.paid = 0,
     this.debt = 0,
@@ -288,6 +292,8 @@ class Order {
       dailyPercent: asInt(j['dailyPercent']),
       subtotal: asInt(j['subtotal']),
       discount: asInt(j['discount']),
+      surcharge: asInt(j['surcharge']),
+      surchargeNote: asStr(j['surchargeNote']),
       total: asInt(j['total']),
       paid: asInt(j['paid']),
       debt: asInt(j['debt']),
@@ -321,6 +327,9 @@ class Order {
         'dailyPercent': dailyPercent,
         'subtotal': subtotal,
         'discount': discount,
+        if (surcharge > 0) 'surcharge': surcharge,
+        if (surchargeNote != null && surchargeNote!.isNotEmpty)
+          'surchargeNote': surchargeNote,
         'total': total,
         'paid': paid,
         'debt': debt,
@@ -346,6 +355,8 @@ class Order {
     String? packagingNote,
     int? subtotal,
     int? discount,
+    int? surcharge,
+    String? surchargeNote,
     int? total,
     int? paid,
     int? debt,
@@ -373,6 +384,8 @@ class Order {
         dailyPercent: dailyPercent,
         subtotal: subtotal ?? this.subtotal,
         discount: discount ?? this.discount,
+        surcharge: surcharge ?? this.surcharge,
+        surchargeNote: surchargeNote ?? this.surchargeNote,
         total: total ?? this.total,
         paid: paid ?? this.paid,
         debt: debt ?? this.debt,

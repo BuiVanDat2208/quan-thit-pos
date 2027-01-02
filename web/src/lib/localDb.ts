@@ -225,6 +225,8 @@ export interface LocalOrder {
   discountType?: 'AMOUNT' | 'PERCENT';
   discountPercent?: number;
   discount: number;
+  surcharge?: number;
+  surchargeNote?: string;
   total: number;
   paid: number;
   debt: number;
@@ -602,11 +604,20 @@ export function isOpenTakeaway(order: LocalOrder) {
 }
 
 function applyDiscountUpdateLocal(order: LocalOrder, body: Record<string, unknown>): boolean {
-  if (
-    body.discount === undefined &&
-    body.discountType === undefined &&
-    body.discountPercent === undefined
-  ) {
+  let changed = false;
+  if (body.surcharge !== undefined) {
+    order.surcharge = Math.max(0, Math.round(Number(body.surcharge || 0)));
+    changed = true;
+  }
+  if (body.surchargeNote !== undefined) {
+    order.surchargeNote = String(body.surchargeNote || '').trim() || undefined;
+    changed = true;
+  }
+  const hasDiscount =
+    body.discount !== undefined ||
+    body.discountType !== undefined ||
+    body.discountPercent !== undefined;
+  if (!hasDiscount && !changed) {
     return false;
   }
   const subtotal = order.items.reduce((s, it) => {
@@ -614,23 +625,26 @@ function applyDiscountUpdateLocal(order: LocalOrder, body: Record<string, unknow
     const lineUnit = Number(it.price || 0) + modExtra;
     return s + Math.round(Number(it.qty || 1) * lineUnit) - Number(it.discount || 0);
   }, 0);
-  const nextMode =
-    body.discountType !== undefined
-      ? body.discountType
-      : body.discountPercent !== undefined
-        ? 'PERCENT'
-        : order.discountType || 'AMOUNT';
-  const resolved = computeOrderDiscountLocal(
-    subtotal,
-    body.discount !== undefined ? body.discount : order.discount,
-    nextMode,
-    body.discountPercent !== undefined ? body.discountPercent : order.discountPercent,
-  );
+  if (hasDiscount) {
+    const nextMode =
+      body.discountType !== undefined
+        ? body.discountType
+        : body.discountPercent !== undefined
+          ? 'PERCENT'
+          : order.discountType || 'AMOUNT';
+    const resolved = computeOrderDiscountLocal(
+      subtotal,
+      body.discount !== undefined ? body.discount : order.discount,
+      nextMode,
+      body.discountPercent !== undefined ? body.discountPercent : order.discountPercent,
+    );
+    order.discountType = resolved.discountType;
+    order.discountPercent = resolved.discountPercent;
+    order.discount = resolved.discount;
+  }
   order.subtotal = Math.max(0, Math.round(subtotal));
-  order.discountType = resolved.discountType;
-  order.discountPercent = resolved.discountPercent;
-  order.discount = resolved.discount;
-  order.total = Math.max(0, order.subtotal - order.discount);
+  order.surcharge = Math.max(0, Math.round(Number(order.surcharge || 0)));
+  order.total = Math.max(0, order.subtotal - order.discount + order.surcharge);
   order.debt = Math.max(0, order.total - order.paid);
   return true;
 }
@@ -649,7 +663,8 @@ function recalcOrder(order: LocalOrder) {
   } else {
     order.discount = Math.min(order.subtotal, Math.max(0, Math.round(order.discount || 0)));
   }
-  order.total = Math.max(0, order.subtotal - order.discount);
+  order.surcharge = Math.max(0, Math.round(Number(order.surcharge || 0)));
+  order.total = Math.max(0, order.subtotal - order.discount + order.surcharge);
   order.debt = Math.max(0, order.total - order.paid);
 }
 
@@ -2575,6 +2590,8 @@ export async function handleLocalRequest(config: AxiosRequestConfig): Promise<Ax
         discountType: String(body.discountType || '').toUpperCase() === 'PERCENT' ? 'PERCENT' : 'AMOUNT',
         discountPercent: body.discountPercent !== undefined ? Math.min(100, Math.max(0, Number(body.discountPercent || 0))) : 0,
         discount: Math.round(Number(body.discount || 0)),
+        surcharge: Math.max(0, Math.round(Number(body.surcharge || 0))),
+        surchargeNote: body.surchargeNote ? String(body.surchargeNote).trim() : undefined,
         total: 0,
         paid: 0,
         debt: 0,

@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { api } from '../lib/api';
 import { money } from '../lib/format';
 import { buildStaticVietQrUrl, buildVietQrUrl, DEFAULT_BANK_ACCOUNT } from '../lib/localDb';
+import { useAuth } from '../store/auth';
 import { toast } from './Toast';
 
 export interface VietQrInfo {
@@ -17,32 +19,80 @@ export interface VietQrInfo {
 }
 
 export default function VietQrPanel({
+  orderId,
   orderCode,
   amount,
   qr,
   submitting,
   onConfirmPaid,
+  onAutoConfirmed,
   onBack,
   defaultTab = 'dynamic',
 }: {
+  orderId?: string;
   orderCode: string;
   amount: number;
   qr: VietQrInfo;
   submitting?: boolean;
   onConfirmPaid: () => void;
+  onAutoConfirmed?: (paidAmount: number) => void;
   onBack: () => void;
   defaultTab?: 'dynamic' | 'static';
 }) {
+  const standaloneMode = useAuth((s) => s.standaloneMode);
   const [tab, setTab] = useState<'dynamic' | 'static'>(defaultTab);
   const [seconds, setSeconds] = useState(300);
+  const autoFiredRef = useRef(false);
+  const onAutoRef = useRef(onAutoConfirmed);
+  onAutoRef.current = onAutoConfirmed;
 
   useEffect(() => {
     setSeconds(300);
+    autoFiredRef.current = false;
     const t = window.setInterval(() => {
       setSeconds((s) => (s > 0 ? s - 1 : 0));
     }, 1000);
-    return () => clearInterval(t);
-  }, [orderCode]);
+    return () => window.clearInterval(t);
+  }, [orderCode, orderId]);
+
+  // Tự động kiểm tra trạng thái đơn mỗi 3 giây (dự phòng khi WebSocket tạm ngủ trên iPhone/Android)
+  // Ngay khi webhook ngân hàng báo tiền về (status === 'PAID'), tự động hoàn tất bill luôn!
+  useEffect(() => {
+    if (!orderId || standaloneMode) return;
+    let cancelled = false;
+    const poll = window.setInterval(async () => {
+      if (cancelled || autoFiredRef.current) return;
+      try {
+        const res = await api.get(`/orders/${orderId}`);
+        const ord = res.data as { status?: string; paid?: number; total?: number } | null;
+        if (!cancelled && ord && ord.status === 'PAID' && !autoFiredRef.current) {
+          autoFiredRef.current = true;
+          const paidAmt = Number(ord.paid || ord.total || amount || 0);
+          if (onAutoRef.current) {
+            onAutoRef.current(paidAmt);
+          } else {
+            window.dispatchEvent(
+              new CustomEvent('payment.received', {
+                detail: {
+                  orderId,
+                  orderCode,
+                  amount: paidAmt,
+                  method: 'VIETQR',
+                  at: new Date().toISOString(),
+                },
+              }),
+            );
+          }
+        }
+      } catch {
+        /* ignore transient network poll errors */
+      }
+    }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(poll);
+    };
+  }, [orderId, orderCode, amount, standaloneMode]);
 
   const bankBin = qr.bankAccount?.bankBin || DEFAULT_BANK_ACCOUNT.bankBin;
   const bankName = qr.bankAccount?.bankName || DEFAULT_BANK_ACCOUNT.bankName;

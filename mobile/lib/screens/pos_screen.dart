@@ -1520,6 +1520,8 @@ class _CartAndPaymentSheet extends ConsumerStatefulWidget {
 class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
   String _method = 'CASH'; // CASH | VIETQR | CARD | DEBT
   final _discountCtrl = TextEditingController();
+  final _surchargeCtrl = TextEditingController();
+  final _surchargeNoteCtrl = TextEditingController();
   final _paidCtrl = TextEditingController();
   final _orderNoteCtrl = TextEditingController();
   bool _submitting = false;
@@ -1540,6 +1542,8 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
     super.initState();
     final cart = ref.read(posCartProvider);
     _discountCtrl.text = initNumText(cart.discountValue);
+    _surchargeCtrl.text = initNumText(cart.surcharge);
+    _surchargeNoteCtrl.text = cart.surchargeNote;
     _paidCtrl.text = initNumText(_amountDue(cart));
     _orderNoteCtrl.text = cart.note;
   }
@@ -1547,6 +1551,8 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
   @override
   void dispose() {
     _discountCtrl.dispose();
+    _surchargeCtrl.dispose();
+    _surchargeNoteCtrl.dispose();
     _paidCtrl.dispose();
     _orderNoteCtrl.dispose();
     super.dispose();
@@ -1923,6 +1929,9 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       'discountType': cart.discountType,
       if (cart.isPercentDiscount) 'discountPercent': cart.discountValue,
       'discount': cart.effectiveDiscount,
+      if (cart.surcharge > 0) 'surcharge': cart.surcharge,
+      if (cart.surchargeNote.trim().isNotEmpty)
+        'surchargeNote': cart.surchargeNote.trim(),
       'note': _orderNoteCtrl.text.trim(),
       'items': cart.items.map((e) => e.toOrderItem().toJson()).toList(),
     };
@@ -1988,7 +1997,7 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
       }
       if (cart.isTakeaway) {
         if (order.id.isEmpty || order.status == 'PAID' ||
-            order.total - order.paid != _amountDue(cart)) {
+            order.subtotal != cart.subtotal) {
           await ref.read(takeawayOrdersProvider.notifier).load();
           throw StateError('Đơn đã thay đổi. Vui lòng kiểm tra lại trong Đơn mang về.');
         }
@@ -2010,7 +2019,13 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
         VietQrResult qr;
         try {
           final qrRes = await api.post('/orders/${order.id}/vietqr', {
-            'amount': _amountDue(cart), 'settle': true, 'discount': cart.effectiveDiscount, 'discountType': 'AMOUNT',
+            'amount': _amountDue(cart),
+            'settle': true,
+            'discount': cart.effectiveDiscount,
+            'discountType': 'AMOUNT',
+            if (cart.surcharge > 0) 'surcharge': cart.surcharge,
+            if (cart.surchargeNote.trim().isNotEmpty)
+              'surchargeNote': cart.surchargeNote.trim(),
           });
           qr = VietQrResult.fromJson(asMap(qrRes.data));
           if (qr.qrString.isEmpty) {
@@ -2064,7 +2079,12 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
 
       final result = await api.post('/orders/${order.id}/pay', {
         'expectedTotal': order.total,
-        'settle': true, 'discount': cart.effectiveDiscount, 'discountType': 'AMOUNT',
+        'settle': true,
+        'discount': cart.effectiveDiscount,
+        'discountType': 'AMOUNT',
+        if (cart.surcharge > 0) 'surcharge': cart.surcharge,
+        if (cart.surchargeNote.trim().isNotEmpty)
+          'surchargeNote': cart.surchargeNote.trim(),
         'method': _method,
         'amount': _method == 'DEBT' ? _amountDue(cart) : payAmount,
       });
@@ -2534,6 +2554,133 @@ class _CartAndPaymentSheetState extends ConsumerState<_CartAndPaymentSheet> {
                             ),
                         ],
                       ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.amber.shade200),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            '➕ Phụ thu:',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              color: Colors.amber.shade900,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: _surchargeCtrl,
+                              keyboardType: TextInputType.number,
+                              inputFormatters: const [
+                                NoLeadingZeroNumberFormatter(),
+                              ],
+                              textAlign: TextAlign.right,
+                              decoration: const InputDecoration(
+                                hintText: '0',
+                                suffixText: 'đ',
+                                filled: true,
+                                fillColor: Colors.white,
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 8,
+                                ),
+                              ),
+                              onChanged: (v) {
+                                ref
+                                    .read(posCartProvider.notifier)
+                                    .setSurcharge(parseMoneyInput(v));
+                                final next = ref.read(posCartProvider);
+                                _paidCtrl.text = initNumText(_amountDue(next));
+                                setState(() {});
+                              },
+                            ),
+                          ),
+                          if (cart.surcharge > 0)
+                            IconButton(
+                              icon: const Icon(Icons.close, size: 18),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () {
+                                ref
+                                    .read(posCartProvider.notifier)
+                                    .setSurcharge(0);
+                                ref
+                                    .read(posCartProvider.notifier)
+                                    .setSurchargeNote('');
+                                _surchargeCtrl.clear();
+                                _surchargeNoteCtrl.clear();
+                                final next = ref.read(posCartProvider);
+                                _paidCtrl.text = initNumText(_amountDue(next));
+                                setState(() {});
+                              },
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          ...[5000, 10000, 20000, 50000].map(
+                            (amt) => ActionChip(
+                              label: Text('+${amt ~/ 1000}k'),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () {
+                                final nextVal = cart.surcharge + amt;
+                                ref
+                                    .read(posCartProvider.notifier)
+                                    .setSurcharge(nextVal);
+                                final next = ref.read(posCartProvider);
+                                _surchargeCtrl.text = '$nextVal';
+                                _paidCtrl.text = initNumText(_amountDue(next));
+                                setState(() {});
+                              },
+                            ),
+                          ),
+                          if (cart.surcharge > 0)
+                            Text(
+                              '+${fmtMoney(cart.surcharge)}',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: Colors.amber.shade900,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                        ],
+                      ),
+                      if (cart.surcharge > 0) ...[
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _surchargeNoteCtrl,
+                          onChanged: (v) => ref
+                              .read(posCartProvider.notifier)
+                              .setSurchargeNote(v),
+                          decoration: const InputDecoration(
+                            hintText: 'Lý do phụ thu (VD: Mua thêm đồ, Đá/Khăn, Đóng hộp...)',
+                            filled: true,
+                            fillColor: Colors.white,
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

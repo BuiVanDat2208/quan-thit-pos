@@ -174,6 +174,8 @@ class CartState {
   final String discountType; // AMOUNT | PERCENT
   final int discountValue; // raw input (% or VND)
   final int discount;
+  final int surcharge;
+  final String surchargeNote;
   final String note;
   final String tableName;
   final String? activeTableId;
@@ -194,6 +196,8 @@ class CartState {
     this.discountType = 'AMOUNT',
     this.discountValue = 0,
     this.discount = 0,
+    this.surcharge = 0,
+    this.surchargeNote = '',
     this.note = '',
     this.tableName = 'Bàn 01',
     this.activeTableId,
@@ -222,7 +226,7 @@ class CartState {
   }
 
   int get total {
-    final t = subtotal - effectiveDiscount;
+    final t = subtotal - effectiveDiscount + (surcharge < 0 ? 0 : surcharge);
     return t < 0 ? 0 : t;
   }
 
@@ -243,6 +247,8 @@ class CartState {
     String? discountType,
     int? discountValue,
     int? discount,
+    int? surcharge,
+    String? surchargeNote,
     String? note,
     String? tableName,
     String? activeTableId,
@@ -266,6 +272,8 @@ class CartState {
         discountType: discountType ?? this.discountType,
         discountValue: discountValue ?? this.discountValue,
         discount: discount ?? this.discount,
+        surcharge: surcharge ?? this.surcharge,
+        surchargeNote: surchargeNote ?? this.surchargeNote,
         note: note ?? this.note,
         tableName: tableName ?? this.tableName,
         activeTableId: clearActiveTableId
@@ -431,6 +439,8 @@ class PosCartNotifier extends StateNotifier<CartState> {
       );
     }
   }
+  void setSurcharge(int v) => state = state.copyWith(surcharge: v < 0 ? 0 : v);
+  void setSurchargeNote(String n) => state = state.copyWith(surchargeNote: n);
   void setCustomer(Customer? c) =>
       state = state.copyWith(customer: c, clearCustomer: c == null);
   void setNote(String n) => state = state.copyWith(note: n);

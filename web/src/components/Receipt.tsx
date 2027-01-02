@@ -27,6 +27,8 @@ export interface ReceiptData {
   items: ReceiptItem[];
   subtotal: number;
   discount: number;
+  surcharge?: number;
+  surchargeNote?: string;
   total: number;
   paid: number;
   change?: number;
@@ -181,6 +183,9 @@ export function Receipt({ d, size }: { d: ReceiptData; size: '80' | '58' }) {
       <hr />
       <Row l="Tạm tính" r={money(d.subtotal)} />
       {d.discount > 0 && <Row l="Giảm giá" r={`-${money(d.discount)}`} />}
+      {!!d.surcharge && d.surcharge > 0 && (
+        <Row l={`Phụ thu${d.surchargeNote ? ` (${d.surchargeNote})` : ''}`} r={`+${money(d.surcharge)}`} />
+      )}
       <Row l={<b>TỔNG CỘNG</b>} r={<b>{money(d.total)}</b>} />
       {!d.isProvisional && (
         <>

@@ -111,6 +111,20 @@ export default function Settings() {
     accountNo: DEFAULT_BANK_ACCOUNT.accountNo,
     accountName: DEFAULT_BANK_ACCOUNT.accountName,
     provider: DEFAULT_BANK_ACCOUNT.provider as 'SEPAY' | 'CASSO' | 'PAYOS',
+    webhookSecret: '',
+  });
+
+  const { data: webhookStatus, refetch: refetchWebhookStatus } = useQuery({
+    queryKey: ['bank-webhook-status'],
+    enabled: user?.role === 'OWNER' || user?.role === 'MANAGER',
+    queryFn: async () =>
+      (await api.get('/bank-accounts/webhook-status')).data as {
+        configured?: boolean;
+        source?: string;
+        provider?: string;
+        webhookUrl?: string;
+      },
+    retry: 1,
   });
 
   const store = stores.find((s) => s.id === storeId);
@@ -123,13 +137,14 @@ export default function Settings() {
   useEffect(() => {
     const def = (banksData || []).find((b) => b.isDefault) || (banksData || [])[0];
     if (def) {
-      setBankForm({
+      setBankForm((prev) => ({
+        ...prev,
         id: def.id,
         bankBin: def.bankBin,
         accountNo: def.accountNo,
         accountName: def.accountName,
         provider: def.provider || 'SEPAY',
-      });
+      }));
     }
   }, [banksData]);
 
@@ -331,21 +346,25 @@ export default function Settings() {
 
   const saveBankMut = useMutation({
     mutationFn: async () => {
-      const payload = {
+      const payload: Record<string, unknown> = {
         bankBin: bankForm.bankBin,
         accountNo: bankForm.accountNo.trim(),
         accountName: bankForm.accountName.trim().toUpperCase(),
         provider: bankForm.provider,
         isDefault: true,
       };
+      if (bankForm.webhookSecret.trim()) {
+        payload.webhookSecret = bankForm.webhookSecret.trim();
+      }
       if (bankForm.id && (banksData || []).some((b) => b.id === bankForm.id)) {
         return (await api.patch(`/bank-accounts/${bankForm.id}`, payload)).data;
       }
       return (await api.post('/bank-accounts', payload)).data;
     },
     onSuccess: () => {
-      toast.success('✅ Đã lưu tài khoản ngân hàng VietQR (Tĩnh & Động)');
+      toast.success('✅ Đã lưu tài khoản ngân hàng & cấu hình tự động xác nhận VietQR');
       qc.invalidateQueries({ queryKey: ['bank-accounts'] });
+      void refetchWebhookStatus();
     },
     onError: (e) => toast.error(errMsg(e)),
   });
@@ -861,6 +880,71 @@ export default function Settings() {
                   value={bankForm.accountName}
                   onChange={(e) => setBankForm({ ...bankForm, accountName: e.target.value.toUpperCase() })}
                 />
+              </div>
+              <div className="sm:col-span-2">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-emerald-900">
+                      ⚡ Tự động hoàn tất bill khi khách chuyển khoản ({bankForm.provider})
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10.5px] font-bold ${
+                        webhookStatus?.configured
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-amber-200 text-amber-900'
+                      }`}
+                    >
+                      {webhookStatus?.configured ? '● Đã bật tự động' : '○ Chưa nhập API Key'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      readOnly
+                      className="input bg-white py-1 font-mono text-[11px] text-slate-700"
+                      value={
+                        webhookStatus?.webhookUrl ||
+                        `https://quan-thit-pos.onrender.com/api/v1/webhooks/${bankForm.provider.toLowerCase()}`
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="btn-outline shrink-0 px-2.5 py-1 text-xs font-bold"
+                      onClick={() => {
+                        const url =
+                          webhookStatus?.webhookUrl ||
+                          `https://quan-thit-pos.onrender.com/api/v1/webhooks/${bankForm.provider.toLowerCase()}`;
+                        navigator.clipboard
+                          .writeText(url)
+                          .then(() => toast.success('Đã copy Webhook URL!'));
+                      }}
+                    >
+                      Copy URL
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      className="input bg-white py-1 font-mono text-xs"
+                      placeholder="Nhập API Key / Secret từ SePay / Casso (tối thiểu 8 ký tự)..."
+                      value={bankForm.webhookSecret}
+                      onChange={(e) => setBankForm({ ...bankForm, webhookSecret: e.target.value })}
+                    />
+                    <button
+                      type="button"
+                      className="btn-outline shrink-0 px-2.5 py-1 text-[11px] font-bold"
+                      onClick={() => {
+                        const rnd = Array.from(crypto.getRandomValues(new Uint8Array(16)))
+                          .map((b) => b.toString(16).padStart(2, '0'))
+                          .join('');
+                        setBankForm((f) => ({ ...f, webhookSecret: rnd }));
+                      }}
+                    >
+                      Tạo mã
+                    </button>
+                  </div>
+                  <p className="text-[11px] leading-snug text-emerald-800">
+                    Dán <b>Webhook URL</b> và <b>API Key</b> này vào <b>my.sepay.vn → Webhooks</b> (miễn phí cho MB Bank). Khi khách chuyển khoản, bill sẽ <b>tự đóng + giải phóng bàn + Loa báo tiền</b> trên mọi máy nhân viên!
+                  </p>
+                </div>
               </div>
             </div>
             <button type="submit" className="btn-primary text-xs" disabled={saveBankMut.isPending}>

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -657,6 +658,183 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     accNameCtrl.dispose();
   }
 
+  Future<void> _configureAutoWebhook() async {
+    final s = ref.read(settingsProvider);
+    if (s.standaloneMode) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Cần bật chế độ Online (Đồng bộ Cloud) để nhận Webhook ngân hàng tự động.'),
+        ),
+      );
+      return;
+    }
+
+    String webhookUrl = 'https://quan-thit-pos.onrender.com/api/v1/webhooks/sepay';
+    bool configured = false;
+    String? defaultAccId;
+    final secretCtrl = TextEditingController();
+
+    try {
+      final api = ref.read(apiClientProvider);
+      final statusRes = await api.get('/bank-accounts/webhook-status');
+      final st = asMap(statusRes.data);
+      configured = st['configured'] == true;
+      final url = (st['webhookUrl'] ?? '').toString().trim();
+      if (url.isNotEmpty) webhookUrl = url;
+
+      final listRes = await api.get('/bank-accounts');
+      final list = asList(listRes.data).map((e) => asMap(e)).toList();
+      final def = list.firstWhere(
+        (b) => b['isDefault'] == true,
+        orElse: () => list.isNotEmpty ? list.first : <String, dynamic>{},
+      );
+      if ((def['id'] ?? '').toString().isNotEmpty) {
+        defaultAccId = def['id'].toString();
+      }
+    } catch (_) {}
+
+    if (!mounted) {
+      secretCtrl.dispose();
+      return;
+    }
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('⚡ Tự động hoàn tất bill khi CK'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: configured ? Colors.green.shade50 : Colors.amber.shade50,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: configured ? Colors.green.shade200 : Colors.amber.shade200,
+                  ),
+                ),
+                child: Text(
+                  configured
+                      ? '✅ Đã kích hoạt! Khi khách chuyển khoản đúng STK & nội dung QR, bill sẽ tự động đóng trên mọi máy nhân viên.'
+                      : 'Chưa gắn API Key. Đăng ký miễn phí tại my.sepay.vn (hỗ trợ MB Bank), dán Link Webhook và API Key bên dưới để bill tự đóng ngay khi tiền vào.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: configured ? Colors.green.shade900 : Colors.amber.shade900,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                '1. Link Webhook (dán vào SePay):',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 4),
+              InkWell(
+                onTap: () {
+                  Clipboard.setData(ClipboardData(text: webhookUrl));
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(content: Text('Đã sao chép Link Webhook!')),
+                  );
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade100,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.grey.shade300),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          webhookUrl,
+                          style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+                        ),
+                      ),
+                      const Icon(Icons.copy, size: 16),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: secretCtrl,
+                decoration: const InputDecoration(
+                  labelText: '2. Mã API Key / Webhook Secret (tối thiểu 8 ký tự)',
+                  hintText: 'Nhập mã API Key từ SePay / Casso...',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Đóng'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Lưu cấu hình'),
+          ),
+        ],
+      ),
+    );
+
+    final secret = secretCtrl.text.trim();
+    secretCtrl.dispose();
+
+    if (saved == true && mounted) {
+      if (secret.length < 8) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('API Key cần tối thiểu 8 ký tự để bảo mật.'),
+          ),
+        );
+        return;
+      }
+      try {
+        final api = ref.read(apiClientProvider);
+        if (defaultAccId != null) {
+          await api.patch('/bank-accounts/$defaultAccId', {
+            'webhookProvider': 'SEPAY',
+            'webhookSecret': secret,
+          });
+        } else {
+          await api.post('/bank-accounts', {
+            'bankBin': s.bankBin,
+            'bankName': s.bankName,
+            'accountNo': s.accountNo,
+            'accountName': s.accountName,
+            'isDefault': true,
+            'webhookProvider': 'SEPAY',
+            'webhookSecret': secret,
+          });
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: Colors.green.shade700,
+              content: const Text(
+                '✅ Đã lưu API Key! Từ giờ khách chuyển khoản xong bill sẽ tự hoàn tất.',
+              ),
+            ),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Lưu thất bại: ${apiErrorMessage(e)}')),
+          );
+        }
+      }
+    }
+  }
+
   Future<void> _testPhoneNotification() async {
     final s = ref.read(settingsProvider);
     await SystemNotificationService.instance.showPaymentAlert(
@@ -1162,6 +1340,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ),
                   ],
                 ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.bolt, color: Colors.green),
+                title: const Text(
+                  'Tự động hoàn tất bill khi khách chuyển khoản',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                ),
+                subtitle: const Text(
+                  'Kết nối SePay / Casso (miễn phí MB Bank) để tự đóng bill trên mọi máy',
+                  style: TextStyle(fontSize: 12),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _configureAutoWebhook,
               ),
             ],
           ),

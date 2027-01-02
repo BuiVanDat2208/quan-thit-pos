@@ -317,14 +317,24 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
       return;
     }
     String method = 'CASH';
-    final paidCtrl = TextEditingController(text: '${due}');
+    int surchargeVal = order.surcharge;
+    final surchargeCtrl = TextEditingController(text: initNumText(surchargeVal));
+    final surchargeNoteCtrl = TextEditingController(text: order.surchargeNote ?? '');
+    int calcFinalDue() {
+      final base = due - order.surcharge;
+      final t = base + surchargeVal;
+      return t < 0 ? 0 : t;
+    }
+
+    final paidCtrl = TextEditingController(text: initNumText(calcFinalDue()));
 
     final proceed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) {
+          final finalDue = calcFinalDue();
           final paid = parseMoneyInput(paidCtrl.text);
-          final change = paid - due;
+          final change = paid - finalDue;
           return AlertDialog(
             insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             title: Text(
@@ -338,8 +348,92 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
                 children: [
                   if (order.dailyPercent > 0)
                     Text('Khuyến mại ${order.dailyPercent}% · −${fmtMoney(order.discount)}'),
+                  Row(
+                    children: [
+                      const Text(
+                        '➕ Phụ thu:',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: TextField(
+                          controller: surchargeCtrl,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: const [
+                            NoLeadingZeroNumberFormatter(),
+                          ],
+                          textAlign: TextAlign.right,
+                          decoration: const InputDecoration(
+                            hintText: '0',
+                            suffixText: 'đ',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 8,
+                            ),
+                          ),
+                          onChanged: (v) {
+                            setDlg(() {
+                              surchargeVal = parseMoneyInput(v);
+                              paidCtrl.text = initNumText(calcFinalDue());
+                            });
+                          },
+                        ),
+                      ),
+                      if (surchargeVal > 0)
+                        IconButton(
+                          icon: const Icon(Icons.close, size: 18),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () {
+                            setDlg(() {
+                              surchargeVal = 0;
+                              surchargeCtrl.clear();
+                              surchargeNoteCtrl.clear();
+                              paidCtrl.text = initNumText(calcFinalDue());
+                            });
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [5000, 10000, 20000, 50000]
+                        .map(
+                          (amt) => ActionChip(
+                            label: Text('+${amt ~/ 1000}k'),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () {
+                              setDlg(() {
+                                surchargeVal += amt;
+                                surchargeCtrl.text = '$surchargeVal';
+                                paidCtrl.text = initNumText(calcFinalDue());
+                              });
+                            },
+                          ),
+                        )
+                        .toList(),
+                  ),
+                  if (surchargeVal > 0) ...[
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: surchargeNoteCtrl,
+                      decoration: const InputDecoration(
+                        hintText: 'Lý do phụ thu (VD: Mua thêm đồ, Đóng hộp, Ship...)',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 8,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
                   Text(
-                    'Tổng thanh toán: ${fmtMoney(due)}',
+                    'Tổng thanh toán: ${fmtMoney(finalDue)}',
                     style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
@@ -381,9 +475,11 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
                     TextField(
                       controller: paidCtrl,
                       keyboardType: TextInputType.number,
+                      inputFormatters: const [NoLeadingZeroNumberFormatter()],
                       onChanged: (_) => setDlg(() {}),
                       decoration: const InputDecoration(
                         labelText: 'Tiền khách đưa (VND)',
+                        hintText: '0',
                         border: OutlineInputBorder(),
                         isDense: true,
                       ),
@@ -409,7 +505,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
               ),
               FilledButton(
                 onPressed: (method == 'CASH' && change < 0) ||
-                        (method == 'VIETQR' && due == 0)
+                        (method == 'VIETQR' && finalDue <= 0)
                     ? null
                     : () => Navigator.of(ctx).pop(true),
                 child: Text(
@@ -423,8 +519,15 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
         },
       ),
     );
+    final surchargeNoteText = surchargeNoteCtrl.text.trim();
+    surchargeCtrl.dispose();
+    surchargeNoteCtrl.dispose();
     paidCtrl.dispose();
     if (proceed != true || !mounted) return;
+    final finalDue = calcFinalDue();
+    final finalOrderTotal = (order.subtotal - order.discount + surchargeVal)
+        .clamp(0, 999999999)
+        .toInt();
 
     final clientId = const Uuid().v4();
     final storeId = ref.read(selectedStoreIdProvider);
@@ -446,9 +549,11 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
       'tableName': takeawayLabel,
       'subtotal': order.subtotal,
       'discount': order.discount,
-      'total': order.total,
-      'paid': method == 'VIETQR' ? 0 : order.total,
-      'debt': method == 'VIETQR' ? order.total : 0,
+      if (surchargeVal > 0) 'surcharge': surchargeVal,
+      if (surchargeNoteText.isNotEmpty) 'surchargeNote': surchargeNoteText,
+      'total': finalOrderTotal,
+      'paid': method == 'VIETQR' ? 0 : finalOrderTotal,
+      'debt': method == 'VIETQR' ? finalOrderTotal : 0,
       'status': method == 'VIETQR' ? 'PENDING_PAYMENT' : 'PAID',
       'paymentMethod': method,
       if (order.note != null) 'note': order.note,
@@ -476,13 +581,24 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
           await ref.read(takeawayOrdersProvider.notifier).load();
         }
         isLocalOrder = false;
+        final surchargePatch = {
+          if (surchargeVal != order.surcharge || surchargeVal > 0)
+            'settle': true,
+          if (surchargeVal != order.surcharge || surchargeVal > 0)
+            'surcharge': surchargeVal,
+          if (surchargeNoteText.isNotEmpty) 'surchargeNote': surchargeNoteText,
+        };
         if (method == 'VIETQR') {
-          await api.post('/orders/${paidOrder.id}/vietqr', {'amount': due});
+          await api.post('/orders/${paidOrder.id}/vietqr', {
+            'amount': finalDue,
+            ...surchargePatch,
+          });
         } else {
           final result = await api.post('/orders/${paidOrder.id}/pay', {
             'expectedTotal': paidOrder.total,
             'method': method,
-            'amount': due,
+            'amount': finalDue,
+            ...surchargePatch,
           });
           paidOrder = Order.fromJson(asMap(result.data));
           if (paidOrder.status != 'PAID') throw StateError('Đơn chưa thanh toán hết');
@@ -541,7 +657,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
     if (method == 'VIETQR') {
       final dynamicQr = buildLocalVietQr(
         orderCode: paidOrder.code,
-        amount: due,
+        amount: finalDue,
         bankBin: settings.bankBin,
         bankName: settings.bankName,
         accountNo: settings.accountNo,
@@ -576,11 +692,11 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
       final methodLabel = method == 'CARD' ? 'Thẻ' : 'Tiền mặt';
       await ref.read(notificationProvider.notifier).notify(
             'Thanh toán Mang về #${paidOrder.code}',
-            '$takeawayLabel • ${fmtMoney(due)} • $methodLabel',
+            '$takeawayLabel • ${fmtMoney(finalDue)} • $methodLabel',
             type: 'payment',
           );
       await SystemNotificationService.instance.showPaymentAlert(
-        amount: due,
+        amount: finalDue,
         orderCode: paidOrder.code,
         tableName: takeawayLabel,
         method: methodLabel,
@@ -608,7 +724,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
       await showPaidBillDialog(
         context,
         orderCode: paidOrder.code,
-        amount: due,
+        amount: finalDue,
         method: method,
         takeawayCode: takeawayTag,
         itemCount: itemCount,
@@ -1550,12 +1666,15 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
       return discountVal.clamp(0, subtotal).toInt();
     }
 
+    int surchargeVal = 0;
     int calcFinalTotal() {
-      final t = subtotal - calcDiscountAmt();
+      final t = subtotal - calcDiscountAmt() + surchargeVal;
       return t < 0 ? 0 : t;
     }
 
     final discountCtrl = TextEditingController(text: initNumText(discountVal));
+    final surchargeCtrl = TextEditingController();
+    final surchargeNoteCtrl = TextEditingController();
     final paidCtrl = TextEditingController(text: initNumText(calcFinalTotal()));
 
     final proceed = await showDialog<bool>(
@@ -1689,6 +1808,94 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
                     ),
                   ],
                   const SizedBox(height: 10),
+                  // Phụ thu (Mua thêm đồ / Đá / Khăn...) khi thanh toán bàn
+                  Row(
+                    children: [
+                      Text(
+                        '➕ Phụ thu:',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: Colors.amber.shade900,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: TextField(
+                          controller: surchargeCtrl,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: const [
+                            NoLeadingZeroNumberFormatter(),
+                          ],
+                          textAlign: TextAlign.right,
+                          decoration: const InputDecoration(
+                            hintText: '0',
+                            suffixText: 'đ',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 8,
+                            ),
+                          ),
+                          onChanged: (v) {
+                            setDlg(() {
+                              surchargeVal = parseMoneyInput(v);
+                              paidCtrl.text = initNumText(calcFinalTotal());
+                            });
+                          },
+                        ),
+                      ),
+                      if (surchargeVal > 0)
+                        IconButton(
+                          icon: const Icon(Icons.close, size: 18),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () {
+                            setDlg(() {
+                              surchargeVal = 0;
+                              surchargeCtrl.clear();
+                              surchargeNoteCtrl.clear();
+                              paidCtrl.text = initNumText(calcFinalTotal());
+                            });
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [5000, 10000, 20000, 50000]
+                        .map(
+                          (amt) => ActionChip(
+                            label: Text('+${amt ~/ 1000}k'),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () {
+                              setDlg(() {
+                                surchargeVal += amt;
+                                surchargeCtrl.text = '$surchargeVal';
+                                paidCtrl.text = initNumText(calcFinalTotal());
+                              });
+                            },
+                          ),
+                        )
+                        .toList(),
+                  ),
+                  if (surchargeVal > 0) ...[
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: surchargeNoteCtrl,
+                      decoration: const InputDecoration(
+                        hintText: 'Lý do phụ thu (VD: Mua thêm đồ, Đá/Khăn...)',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 8,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
                   Text(
                     'Tổng thanh toán: ${fmtMoney(finalTotal)}',
                     style: TextStyle(
@@ -1768,7 +1975,10 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
         },
       ),
     );
+    final surchargeNoteText = surchargeNoteCtrl.text.trim();
     discountCtrl.dispose();
+    surchargeCtrl.dispose();
+    surchargeNoteCtrl.dispose();
     paidCtrl.dispose();
     if (proceed != true || !mounted) return;
 
@@ -1796,6 +2006,8 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
       'discountType': discountType,
       if (discountType == 'PERCENT') 'discountPercent': discountVal,
       'discount': appliedDiscount,
+      if (surchargeVal > 0) 'surcharge': surchargeVal,
+      if (surchargeNoteText.isNotEmpty) 'surchargeNote': surchargeNoteText,
       'total': finalTotal,
       'paid': method == 'VIETQR' ? 0 : finalTotal,
       'debt': method == 'VIETQR' ? finalTotal : 0,
@@ -1838,6 +2050,8 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
           'settle': true,
           'amount': finalTotal,
           'discountType': discountType,
+          if (surchargeVal > 0) 'surcharge': surchargeVal,
+          if (surchargeNoteText.isNotEmpty) 'surchargeNote': surchargeNoteText,
           if (discountType == 'PERCENT') 'discountPercent': discountVal,
           'discount': appliedDiscount,
         };

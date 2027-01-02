@@ -946,31 +946,56 @@ function computeOrderDiscount(subtotal, rawDiscount, discountType, rawPercent) {
 }
 
 function applyDiscountUpdatesToOrder(order, body = {}) {
-  if (!order || order.dailyPercent || !body || typeof body !== 'object') return false;
+  if (!order || !body || typeof body !== 'object') return false;
+  let changed = false;
+
+  if (body.surcharge !== undefined) {
+    const nextSurcharge = Math.max(0, Math.round(Number(body.surcharge || 0)));
+    if (Number(order.surcharge || 0) !== nextSurcharge) {
+      order.surcharge = nextSurcharge;
+      changed = true;
+    }
+  }
+  if (body.surchargeNote !== undefined) {
+    const nextNote = String(body.surchargeNote || '').trim();
+    if (String(order.surchargeNote || '') !== nextNote) {
+      order.surchargeNote = nextNote;
+      changed = true;
+    }
+  }
+
   const hasDiscountUpdate =
-    body.discount !== undefined ||
-    body.discountType !== undefined ||
-    body.discountPercent !== undefined;
-  if (!hasDiscountUpdate) return false;
+    !order.dailyPercent &&
+    (body.discount !== undefined ||
+      body.discountType !== undefined ||
+      body.discountPercent !== undefined);
 
   const subtotal = order.items.reduce((s, i) => s + Number(i.total || 0), 0);
-  const nextMode =
-    body.discountType !== undefined
-      ? body.discountType
-      : (body.discountPercent !== undefined ? 'PERCENT' : (order.discountType || 'AMOUNT'));
-  const resolved = computeOrderDiscount(
-    subtotal,
-    body.discount !== undefined ? body.discount : order.discount,
-    nextMode,
-    body.discountPercent !== undefined ? body.discountPercent : order.discountPercent,
-  );
-  order.subtotal = subtotal;
-  order.discountType = resolved.discountType;
-  order.discountPercent = resolved.discountPercent;
-  order.discount = resolved.discount;
-  order.total = Math.max(0, subtotal - order.discount);
-  order.debt = Math.max(0, order.total - Number(order.paid || 0));
-  return true;
+  if (hasDiscountUpdate) {
+    const nextMode =
+      body.discountType !== undefined
+        ? body.discountType
+        : (body.discountPercent !== undefined ? 'PERCENT' : (order.discountType || 'AMOUNT'));
+    const resolved = computeOrderDiscount(
+      subtotal,
+      body.discount !== undefined ? body.discount : order.discount,
+      nextMode,
+      body.discountPercent !== undefined ? body.discountPercent : order.discountPercent,
+    );
+    order.subtotal = subtotal;
+    order.discountType = resolved.discountType;
+    order.discountPercent = resolved.discountPercent;
+    order.discount = resolved.discount;
+    changed = true;
+  }
+
+  if (changed) {
+    order.subtotal = subtotal;
+    order.surcharge = Math.max(0, Math.round(Number(order.surcharge || 0)));
+    order.total = Math.max(0, subtotal - Number(order.discount || 0) + order.surcharge);
+    order.debt = Math.max(0, order.total - Number(order.paid || 0));
+  }
+  return changed;
 }
 
 function recalculateOrderTotals(order) {
@@ -986,7 +1011,8 @@ function recalculateOrderTotals(order) {
   } else {
     order.discount = Math.min(order.subtotal, Math.max(0, Math.round(Number(order.discount || 0))));
   }
-  order.total = Math.max(0, order.subtotal - order.discount);
+  order.surcharge = Math.max(0, Math.round(Number(order.surcharge || 0)));
+  order.total = Math.max(0, order.subtotal - order.discount + order.surcharge);
   order.debt = Math.max(0, order.total - Number(order.paid || 0));
   return order;
 }
@@ -1048,6 +1074,8 @@ function enrichTable(table) {
     startedAt: table.openedAt || activeOrder?.createdAt || null,
     dailyPercent: activeOrder?.dailyPercent || 0,
     discount: activeOrder ? Number(activeOrder.discount || 0) : 0,
+    surcharge: activeOrder ? Number(activeOrder.surcharge || 0) : 0,
+    surchargeNote: activeOrder ? String(activeOrder.surchargeNote || '') : '',
     note: activeOrder ? String(activeOrder.note || '') : '',
     customer: activeOrder?.customer || null,
     items: flatItems,
@@ -1185,9 +1213,26 @@ api.use((req,res,next)=>{
   const route=req.path.toLowerCase().replace(/\/+$/,'');
   if (['/health','/ping'].includes(route)) return next();
   if (route.startsWith('/webhooks/')) {
-    const secret=process.env.POS_WEBHOOK_SECRET;
-    if (!secret || secret.length<32 || !validSecret(req.headers.authorization,'Apikey '+secret))
-      return res.status(401).json({message:'Chưa xác thực nguồn thanh toán.'});
+    const envSecret = String(process.env.POS_WEBHOOK_SECRET || '').trim();
+    const bankSecrets = (db.bankAccounts || [])
+      .filter((b) => b && b.active !== false && b.webhookSecret && String(b.webhookSecret).trim().length >= 8 && String(b.webhookSecret).trim() !== 'demo-sepay-key')
+      .map((b) => String(b.webhookSecret).trim());
+    const validSecrets = [
+      ...(envSecret.length >= 16 ? [envSecret] : []),
+      ...bankSecrets,
+    ];
+    const authHeader = String(req.headers.authorization || '').trim();
+    const altHeader = String(req.headers['secure-token'] || req.headers['x-webhook-secret'] || '').trim();
+    const matchedSecret = validSecrets.some(
+      (sec) =>
+        validSecret(authHeader, `Apikey ${sec}`) ||
+        validSecret(authHeader, `Bearer ${sec}`) ||
+        validSecret(authHeader, sec) ||
+        validSecret(altHeader, sec),
+    );
+    if (!validSecrets.length || !matchedSecret) {
+      return res.status(401).json({ message: 'Chưa xác thực nguồn thanh toán.' });
+    }
     return next();
   }
   const write=!['GET','HEAD'].includes(req.method);
@@ -1547,6 +1592,28 @@ function mountCrud(pathName, key, defaults = () => ({})) {
     res.json({ deleted: true });
   });
 }
+
+// Trạng thái cấu hình Webhook tự động xác nhận chuyển khoản (không lộ mã bí mật)
+// MUST come BEFORE mountCrud('bank-accounts') so `:id` does not capture `webhook-status`
+api.get('/bank-accounts/webhook-status', (req, res) => {
+  const bank = getDefaultBankAccount(req.query.bankAccountId);
+  const envConfigured = String(process.env.POS_WEBHOOK_SECRET || '').trim().length >= 16;
+  const bankConfigured = Boolean(
+    bank?.webhookSecret &&
+      String(bank.webhookSecret).trim().length >= 8 &&
+      String(bank.webhookSecret).trim() !== 'demo-sepay-key',
+  );
+  const origin = getPublicOrigin(req);
+  const provider = String(bank?.provider || 'SEPAY').toLowerCase();
+  res.json({
+    configured: envConfigured || bankConfigured,
+    source: envConfigured ? 'env' : bankConfigured ? 'bank-account' : 'none',
+    provider: bank?.provider || 'SEPAY',
+    webhookUrl: `${origin}/api/v1/webhooks/${provider}`,
+    bankAccountNo: bank?.accountNo || '',
+    bankName: bank?.bankName || '',
+  });
+});
 
 // Static VietQR route MUST come BEFORE mountCrud('bank-accounts') so `:id` does not capture `static-qr`
 api.get('/bank-accounts/static-qr', async (req, res) => {
@@ -2599,7 +2666,9 @@ api.post('/orders', (req, res) => {
     req.body.discountPercent,
   );
   const discount = resolvedDiscount.discount;
-  const total = Math.max(0, subtotal - discount);
+  const surcharge = Math.max(0, Math.round(Number(req.body.surcharge || 0)));
+  const surchargeNote = String(req.body.surchargeNote || '').trim();
+  const total = Math.max(0, subtotal - discount + surcharge);
   const code = `QT${orderSeq++}`;
   const customer = db.customers.find((c) => c.id === req.body.customerId) || null;
   const linkedTable = req.body.tableId ? db.tables.find((t) => t.id === req.body.tableId) : null;
@@ -2654,6 +2723,8 @@ api.post('/orders', (req, res) => {
     discountType: resolvedDiscount.discountType,
     discountPercent: resolvedDiscount.discountPercent,
     discount,
+    surcharge,
+    surchargeNote,
     total,
     paid: 0,
     debt: total,
@@ -3155,29 +3226,58 @@ api.post('/orders/:id/vietqr', async (req, res) => {
   res.json({ ...qr, isStatic: false, bankAccount });
 });
 
-// WEBHOOKS (SePay / Casso / PayOS) — khớp cả QT và MS
+// WEBHOOKS (SePay / Casso / PayOS) — hỗ trợ cả object đơn & mảng Casso, khớp cả QT và MS
 api.post('/webhooks/:provider', (req, res) => {
-  const content = String(req.body?.content || req.body?.description || '');
-  const amount = Number(req.body?.transferAmount || req.body?.amount || 0);
-  const match = content.toUpperCase().match(/(?:QT|MS)([A-Z0-9]+)/);
-  if (match) {
+  const rawTxList = Array.isArray(req.body?.data)
+    ? req.body.data
+    : (req.body?.data && typeof req.body.data === 'object' ? [req.body.data] : [req.body || {}]);
+
+  const bank = getDefaultBankAccount();
+  const matchedOrders = [];
+
+  for (const tx of rawTxList) {
+    if (!tx || typeof tx !== 'object') continue;
+    if (String(tx.transferType || '').toLowerCase() === 'out') continue;
+
+    const content = String(tx.content || tx.description || tx.addInfo || '');
+    const amount = Math.round(Number(tx.transferAmount ?? tx.amount ?? 0));
+    const reference = String(tx.id || tx.referenceCode || tx.reference || tx.tid || '').trim();
+    const txAccountNo = String(tx.accountNumber || tx.subAccId || tx.bank_sub_acc_id || '').trim();
+
+    if (!reference || amount <= 0 || !Number.isSafeInteger(amount)) continue;
+    if (db.orders.some((o) => o.payments?.some((p) => p.providerTxId === `WH_${reference}`))) continue;
+    if (!bank) continue;
+    if (txAccountNo && bank.accountNo && txAccountNo !== String(bank.accountNo).trim()) continue;
+
+    const match = content.toUpperCase().match(/(?:QT|MS)\s*[-#:]?\s*([A-Z0-9]+)/);
+    if (!match) continue;
+
     const code = match[1].replace(/^QT/, '');
     const order = db.orders.find(
       (o) =>
         o.code.toUpperCase().replace(/^QT/, '') === code &&
         ['DRAFT', 'PENDING_PAYMENT'].includes(o.status),
     );
-    const reference=String(req.body.id || req.body.referenceCode || '');
-    if (req.body.transferType==='out' || !reference || db.orders.some(o=>o.payments?.some(p=>p.providerTxId==='WH_'+reference)))
-      return res.json({matched:false});
-    const bank=getDefaultBankAccount();
-    if (!bank || (req.body.accountNumber && String(req.body.accountNumber)!==String(bank.accountNo)))return res.json({matched:false});
-    if (order && Number.isSafeInteger(amount) && amount>0 && amount === order.total - order.paid) {
-      confirmVietQrPayment(order, bank, 'WH_'+reference);
-      return res.json({ matched: true, orderId: order.id, orderCode: order.code });
+    if (!order) continue;
+
+    const due = Math.max(0, Number(order.total || 0) - Number(order.paid || 0));
+    if (due > 0 && amount >= due) {
+      confirmVietQrPayment(order, bank, `WH_${reference}`);
+      matchedOrders.push({ orderId: order.id, orderCode: order.code, amount });
     }
   }
-  res.json({ matched: false });
+
+  if (matchedOrders.length > 0) {
+    return res.json({
+      success: true,
+      matched: true,
+      count: matchedOrders.length,
+      orderId: matchedOrders[0].orderId,
+      orderCode: matchedOrders[0].orderCode,
+      matchedOrders,
+    });
+  }
+  res.json({ success: true, matched: false });
 });
 
 // ======================== SHIFTS ========================

@@ -195,6 +195,8 @@ export default function Pos() {
   const [promoId, setPromoId] = useState('');
   const [discountType, setDiscountType] = useState<'AMOUNT' | 'PERCENT'>('AMOUNT');
   const [manualDiscount, setManualDiscount] = useState(0);
+  const [surcharge, setSurcharge] = useState(0);
+  const [surchargeNote, setSurchargeNote] = useState('');
   const [orderMode, setOrderMode] = useState<OrderMode>(initialMode);
   const [selectedTableId, setSelectedTableId] = useState<string>(searchParams.get('tableId') || '');
   const [activeTakeawayOrderId, setActiveTakeawayOrderId] = useState<string>(
@@ -615,8 +617,9 @@ export default function Pos() {
   const totalDiscount = dailyPercent
     ? dailyDiscount - (existingActiveOrder?.discount || 0)
     : Math.min(discountBase, promoDiscount + manualDiscountAmount);
-  const total = Math.max(0, subtotal - Math.min(subtotal, totalDiscount));
-  const grandTotalWithExisting = Math.max(0, discountBase - totalDiscount);
+  const effectiveSurcharge = Math.max(0, Math.round(Number(surcharge || 0)));
+  const total = Math.max(0, subtotal - Math.min(subtotal, totalDiscount) + effectiveSurcharge);
+  const grandTotalWithExisting = Math.max(0, discountBase - totalDiscount + effectiveSurcharge);
 
   const previouslyPaid = Number(existingActiveOrder?.paid || 0);
   const payTargetTotal = Math.max(0, grandTotalWithExisting - previouslyPaid);
@@ -670,6 +673,8 @@ export default function Pos() {
       items: combinedItems,
       subtotal: (existingActiveOrder?.subtotal || 0) + subtotal,
       discount: (existingActiveOrder?.discount || 0) + totalDiscount,
+      surcharge: (existingActiveOrder?.surcharge || 0) + effectiveSurcharge,
+      surchargeNote: surchargeNote.trim() || existingActiveOrder?.surchargeNote || undefined,
       total: grandTotalWithExisting,
       paid: paid + previouslyPaid,
       change: payMethod === 'CASH' ? Math.max(0, paid - payTargetTotal) : 0,
@@ -710,6 +715,8 @@ export default function Pos() {
     setPromoId('');
     setDiscountType('AMOUNT');
     setManualDiscount(0);
+    setSurcharge(0);
+    setSurchargeNote('');
     setRecipientName('');
     setRecipientPhone('');
     setPickupNote('');
@@ -1031,6 +1038,8 @@ export default function Pos() {
         discountType: dailyPercent || existingActiveOrder?.discount || promoDiscount ? 'AMOUNT' : discountType,
         discountPercent: discountType === 'PERCENT' ? Math.min(100, Math.max(0, Number(manualDiscount || 0))) : undefined,
         discount: totalDiscount + Number(existingActiveOrder?.discount || 0),
+        surcharge: (existingActiveOrder?.surcharge || 0) + effectiveSurcharge,
+        surchargeNote: surchargeNote.trim() || existingActiveOrder?.surchargeNote || undefined,
       };
       if (method === 'VIETQR') {
         const qr = (await api.post<VietQrInfo>(`/orders/${targetOrderId}/vietqr`, settlement)).data;
@@ -1861,6 +1870,79 @@ export default function Pos() {
               )}
             </div>
           </div>}
+          {/* Phụ thu (Mua thêm đồ / Đá / Khăn / Ship...) — dùng cho cả Tại bàn & Mang về */}
+          <div className="space-y-1.5 rounded-xl border border-amber-200/80 bg-amber-50/40 p-2">
+            <div className="flex items-center justify-between gap-2 text-slate-700">
+              <span className="shrink-0 text-xs font-semibold text-amber-900">➕ Phụ thu</span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  className="input w-28 py-0.5 text-right text-xs font-bold text-amber-900"
+                  placeholder="0 đ"
+                  value={numInputDisplay(surcharge)}
+                  onChange={(e) => setSurcharge(parseNumericText(e.target.value, { min: 0 }))}
+                />
+                {effectiveSurcharge > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSurcharge(0);
+                      setSurchargeNote('');
+                    }}
+                    className="rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-400 hover:bg-white hover:text-red-600"
+                    title="Xóa phụ thu"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <div className="flex flex-wrap gap-1">
+                {[5000, 10000, 20000, 50000].map((amt) => (
+                  <button
+                    key={amt}
+                    type="button"
+                    onClick={() => setSurcharge((v) => v + amt)}
+                    className="rounded-full border border-amber-200 bg-white px-2 py-0.5 text-[10.5px] font-bold text-amber-900 transition hover:bg-amber-100"
+                  >
+                    +{amt / 1000}k
+                  </button>
+                ))}
+              </div>
+              {effectiveSurcharge > 0 && (
+                <span className="text-[11px] font-bold text-amber-800">+{money(effectiveSurcharge)}</span>
+              )}
+            </div>
+            {effectiveSurcharge > 0 && (
+              <div className="space-y-1 pt-0.5">
+                <input
+                  className="input bg-white py-1 text-[11.5px]"
+                  placeholder="Lý do phụ thu (VD: Mua thêm đồ, Đá/Khăn, Ship...)"
+                  value={surchargeNote}
+                  onChange={(e) => setSurchargeNote(e.target.value)}
+                />
+                <div className="flex flex-wrap gap-1">
+                  {['Mua thêm đồ', 'Đá / Khăn', 'Đóng hộp / Ship'].map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setSurchargeNote(tag)}
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        surchargeNote === tag
+                          ? 'bg-amber-600 text-white'
+                          : 'border border-amber-200 bg-white text-amber-800 hover:bg-amber-100'
+                      }`}
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-between pt-0.5 text-base font-extrabold text-slate-900 sm:text-lg">
             <span>TỔNG CỘNG</span>
             <span className="text-brand-600">{money(grandTotalWithExisting)}</span>
@@ -2018,6 +2100,7 @@ export default function Pos() {
       >
         {qrOrder ? (
           <VietQrPanel
+            orderId={qrOrder.id}
             orderCode={qrOrder.code}
             amount={payTargetTotal}
             qr={qrOrder.qr}
