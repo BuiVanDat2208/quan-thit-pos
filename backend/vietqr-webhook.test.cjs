@@ -160,17 +160,17 @@ test('VietQR SePay webhook auto-completes Dine-in & Takeaway bills with surcharg
     assert.equal(qrRes.status, 200);
     assert.ok(qrRes.data.qrString.includes('193000'));
 
-    // 7. Send real SePay webhook with Authorization: Apikey <secret>
+    // 7. Send real SePay webhook with lowercase 'apikey' header, 'SMS...' prefix before QT code, and leading-zero STK!
     const sepayWh = await apiReq(srv.baseUrl, '/webhooks/sepay', {
       method: 'POST',
-      headers: { Authorization: `Apikey ${secret}` },
+      headers: { Authorization: `apikey ${secret}` },
       body: {
         id: 987654321,
         gateway: 'MBBank',
         transactionDate: '2027-01-02 14:25:00',
-        accountNumber: defaultBank.accountNo,
+        accountNumber: `0${defaultBank.accountNo}`,
         code: null,
-        content: `MBVCB.88990011.${order1.code}.CT tu khach hang`,
+        content: `SMS889900 MBVCB.88990011.${order1.code}.CT tu khach hang`,
         transferType: 'in',
         transferAmount: 193000,
         referenceCode: 'FT2700299999',
@@ -207,7 +207,7 @@ test('VietQR SePay webhook auto-completes Dine-in & Takeaway bills with surcharg
     assert.equal(dupWh.status, 200);
     assert.equal(dupWh.data.matched, false);
 
-    // 10. Takeaway order with surcharge — customer scanned Static QR (NO QT code in content), exact amount matches!
+    // 10. Takeaway order with surcharge — 1-Link URL (?key=...) with NO Auth header + Static QR exact-amount fallback!
     const createTa = await apiReq(srv.baseUrl, '/orders', {
       method: 'POST',
       token,
@@ -223,17 +223,20 @@ test('VietQR SePay webhook auto-completes Dine-in & Takeaway bills with surcharg
     const taOrder = createTa.data;
     assert.equal(taOrder.total, 89000);
 
-    const staticQrWh = await apiReq(srv.baseUrl, '/webhooks/sepay', {
-      method: 'POST',
-      headers: { Authorization: `Apikey ${secret}` },
-      body: {
-        id: 987654322,
-        accountNumber: defaultBank.accountNo,
-        content: 'NGUYEN VAN A chuyen tien an nuong',
-        transferType: 'in',
-        transferAmount: 89000,
+    const staticQrWh = await apiReq(
+      srv.baseUrl,
+      `/webhooks/sepay?key=${encodeURIComponent(secret)}`,
+      {
+        method: 'POST',
+        body: {
+          id: 987654322,
+          accountNumber: defaultBank.accountNo,
+          content: 'NGUYEN VAN A chuyen tien an nuong',
+          transferType: 'in',
+          transferAmount: 89000,
+        },
       },
-    });
+    );
     assert.equal(staticQrWh.status, 200);
     assert.equal(staticQrWh.data.matched, true);
     assert.equal(staticQrWh.data.orderCode, taOrder.code);

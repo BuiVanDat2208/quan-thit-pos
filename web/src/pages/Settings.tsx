@@ -355,16 +355,18 @@ export default function Settings() {
   };
 
   const saveBankMut = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (secretOverride?: string) => {
+      const secretToSave = (secretOverride ?? bankForm.webhookSecret).trim();
       const payload: Record<string, unknown> = {
         bankBin: bankForm.bankBin,
         accountNo: bankForm.accountNo.trim(),
         accountName: bankForm.accountName.trim().toUpperCase(),
         provider: bankForm.provider,
+        webhookProvider: bankForm.provider,
         isDefault: true,
       };
-      if (bankForm.webhookSecret.trim()) {
-        payload.webhookSecret = bankForm.webhookSecret.trim();
+      if (secretToSave) {
+        payload.webhookSecret = secretToSave;
       }
       if (bankForm.id && (banksData || []).some((b) => b.id === bankForm.id)) {
         return (await api.patch(`/bank-accounts/${bankForm.id}`, payload)).data;
@@ -384,7 +386,7 @@ export default function Settings() {
     if (!bankForm.accountNo.trim() || !bankForm.accountName.trim()) {
       return toast.error('Vui lòng nhập đầy đủ số tài khoản và tên chủ tài khoản');
     }
-    saveBankMut.mutate();
+    saveBankMut.mutate(undefined);
   };
 
   const handleSync = async () => {
@@ -964,13 +966,35 @@ export default function Settings() {
                                 .map((b) => b.toString(16).padStart(2, '0'))
                                 .join('')}`;
                         setBankForm((f) => ({ ...f, webhookSecret: rnd }));
-                        navigator.clipboard?.writeText(rnd).catch(() => {});
-                        setTimeout(() => saveBankMut.mutate(), 50);
-                        toast.success('⚡ Đã tạo, copy & lưu API Key! Chỉ cần dán vào my.sepay.vn là xong.');
+                        const baseUrl =
+                          webhookStatus?.webhookUrl ||
+                          `https://quan-thit-pos.onrender.com/api/v1/webhooks/${bankForm.provider.toLowerCase()}`;
+                        const oneLinkUrl = `${baseUrl}?key=${encodeURIComponent(rnd)}`;
+                        navigator.clipboard?.writeText(oneLinkUrl).catch(() => {});
+                        saveBankMut.mutate(rnd);
+                        toast.success(
+                          '⚡ Đã lưu API Key lên máy chủ & copy sẵn Link Webhook trọn gói! Chỉ cần dán link vào my.sepay.vn là xong.',
+                        );
                       }}
                     >
-                      ⚡ Tự tạo &amp; Lưu nhanh (1 chạm)
+                      ⚡ Tự tạo, Lưu &amp; Copy Link trọn gói
                     </button>
+                    {bankForm.webhookSecret.trim().length >= 8 && (
+                      <button
+                        type="button"
+                        className="btn-outline px-2.5 py-1.5 text-[11px] font-bold"
+                        onClick={() => {
+                          const baseUrl =
+                            webhookStatus?.webhookUrl ||
+                            `https://quan-thit-pos.onrender.com/api/v1/webhooks/${bankForm.provider.toLowerCase()}`;
+                          navigator.clipboard
+                            ?.writeText(`${baseUrl}?key=${encodeURIComponent(bankForm.webhookSecret.trim())}`)
+                            .then(() => toast.success('Đã copy Link Webhook kèm sẵn API Key!'));
+                        }}
+                      >
+                        📋 Copy Link kèm Key
+                      </button>
+                    )}
                     <a
                       href="https://my.sepay.vn"
                       target="_blank"

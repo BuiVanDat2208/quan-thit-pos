@@ -76,7 +76,8 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog>
     );
 
     _sub = ref.read(socketServiceProvider).paymentStream.listen((payload) {
-      if (asInt(payload['amount']) != widget.dynamicQr.amount ||
+      final paidAmt = asInt(payload['amount']);
+      if (paidAmt < widget.dynamicQr.amount ||
           widget.dynamicQr.amount <= 0 ||
           (payload['method'] != null && payload['method'] != 'VIETQR')) return;
       if (_matchesOrder(payload)) {
@@ -84,12 +85,12 @@ class _VietQrPaymentDialogState extends ConsumerState<VietQrPaymentDialog>
       }
     });
 
-    // Tự động kiểm tra trạng thái đơn mỗi 3 giây (dự phòng khi WebSocket tạm ngủ trên điện thoại)
+    // Tự động kiểm tra trạng thái đơn mỗi 2 giây (dự phòng khi WebSocket tạm ngủ trên điện thoại)
     // Ngay khi webhook ngân hàng báo tiền về (status == 'PAID'), tự động hoàn tất bill luôn!
     if (!widget.isLocalOrder &&
         !settings.standaloneMode &&
         widget.order.id.isNotEmpty) {
-      _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
         if (_confirmed || !mounted) return;
         try {
           final res = await ref

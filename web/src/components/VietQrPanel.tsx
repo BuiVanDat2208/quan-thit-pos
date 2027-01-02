@@ -55,12 +55,12 @@ export default function VietQrPanel({
     return () => window.clearInterval(t);
   }, [orderCode, orderId]);
 
-  // Tự động kiểm tra trạng thái đơn mỗi 3 giây (dự phòng khi WebSocket tạm ngủ trên iPhone/Android)
+  // Tự động kiểm tra trạng thái đơn mỗi 2 giây (dự phòng khi WebSocket tạm ngủ trên iPhone/Android)
   // Ngay khi webhook ngân hàng báo tiền về (status === 'PAID'), tự động hoàn tất bill luôn!
   useEffect(() => {
     if (!orderId || standaloneMode) return;
     let cancelled = false;
-    const poll = window.setInterval(async () => {
+    const checkPaid = async () => {
       if (cancelled || autoFiredRef.current) return;
       try {
         const res = await api.get(`/orders/${orderId}`);
@@ -87,7 +87,8 @@ export default function VietQrPanel({
       } catch {
         /* ignore transient network poll errors */
       }
-    }, 3000);
+    };
+    const poll = window.setInterval(checkPaid, 2000);
     return () => {
       cancelled = true;
       window.clearInterval(poll);

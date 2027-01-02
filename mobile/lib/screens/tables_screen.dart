@@ -563,6 +563,7 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
 
     Order paidOrder = Order.fromJson(orderPayload, offlinePending: true);
     bool isLocalOrder = true;
+    VietQrResult? serverQr;
 
     if (!settings.standaloneMode) {
       try {
@@ -589,10 +590,12 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
           if (surchargeNoteText.isNotEmpty) 'surchargeNote': surchargeNoteText,
         };
         if (method == 'VIETQR') {
-          await api.post('/orders/${paidOrder.id}/vietqr', {
+          final qrRes = await api.post('/orders/${paidOrder.id}/vietqr', {
             'amount': finalDue,
             ...surchargePatch,
           });
+          final parsedQr = VietQrResult.fromJson(asMap(qrRes.data));
+          if (parsedQr.qrString.isNotEmpty) serverQr = parsedQr;
         } else {
           final result = await api.post('/orders/${paidOrder.id}/pay', {
             'expectedTotal': paidOrder.total,
@@ -655,14 +658,15 @@ class _TablesScreenState extends ConsumerState<TablesScreen> {
     }
 
     if (method == 'VIETQR') {
-      final dynamicQr = buildLocalVietQr(
-        orderCode: paidOrder.code,
-        amount: finalDue,
-        bankBin: settings.bankBin,
-        bankName: settings.bankName,
-        accountNo: settings.accountNo,
-        accountName: settings.accountName,
-      );
+      final dynamicQr = serverQr ??
+          buildLocalVietQr(
+            orderCode: paidOrder.code,
+            amount: finalDue,
+            bankBin: settings.bankBin,
+            bankName: settings.bankName,
+            accountNo: settings.accountNo,
+            accountName: settings.accountName,
+          );
       if (!mounted) return;
       await showDialog<bool>(
         context: context,
@@ -2020,6 +2024,7 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
 
     Order createdOrder = Order.fromJson(orderPayload, offlinePending: true);
     bool isLocalOrder = true;
+    VietQrResult? serverQr;
 
     if (!settings.standaloneMode) {
       try {
@@ -2056,7 +2061,9 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
           'discount': appliedDiscount,
         };
         if (method == 'VIETQR') {
-          await api.post('/orders/${createdOrder.id}/vietqr', settlement);
+          final qrRes = await api.post('/orders/${createdOrder.id}/vietqr', settlement);
+          final parsedQr = VietQrResult.fromJson(asMap(qrRes.data));
+          if (parsedQr.qrString.isNotEmpty) serverQr = parsedQr;
         } else {
           final paid = await api.post('/orders/${createdOrder.id}/pay', {
             'expectedTotal': createdOrder.total,
@@ -2127,14 +2134,15 @@ class _OccupiedTableSheetState extends ConsumerState<_OccupiedTableSheet> {
     }
 
     if (method == 'VIETQR') {
-      final dynamicQr = buildLocalVietQr(
-        orderCode: createdOrder.code,
-        amount: finalTotal,
-        bankBin: settings.bankBin,
-        bankName: settings.bankName,
-        accountNo: settings.accountNo,
-        accountName: settings.accountName,
-      );
+      final dynamicQr = serverQr ??
+          buildLocalVietQr(
+            orderCode: createdOrder.code,
+            amount: finalTotal,
+            bankBin: settings.bankBin,
+            bankName: settings.bankName,
+            accountNo: settings.accountNo,
+            accountName: settings.accountName,
+          );
       if (!mounted) return;
       setState(() => _busy = false);
       final paidOk = await showDialog<bool>(

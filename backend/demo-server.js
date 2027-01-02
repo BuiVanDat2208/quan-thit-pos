@@ -1228,21 +1228,27 @@ api.use((req,res,next)=>{
       ...bankSecrets,
     ];
     const authHeader = String(req.headers.authorization || '').trim();
-    const altHeader = String(req.headers['secure-token'] || req.headers['x-webhook-secret'] || '').trim();
-    const matchedSecret = validSecrets.some(
-      (sec) =>
-        validSecret(authHeader, `Apikey ${sec}`) ||
-        validSecret(authHeader, `Bearer ${sec}`) ||
-        validSecret(authHeader, sec) ||
-        validSecret(altHeader, sec),
+    const strippedAuth = authHeader.replace(/^(?:apikey|api-key|bearer|token)\s+/i, '').trim();
+    const altHeader = String(
+      req.headers['secure-token'] ||
+        req.headers['x-webhook-secret'] ||
+        req.headers['x-api-key'] ||
+        '',
+    ).trim();
+    const querySecret = String(req.query?.key || req.query?.apikey || req.query?.token || '').trim();
+    const pathParts = req.path.replace(/^\/+|\/+$/g, '').split('/');
+    const pathSecret = pathParts.length >= 3 ? decodeURIComponent(pathParts[2] || '').trim() : '';
+    const candidates = [authHeader, strippedAuth, altHeader, querySecret, pathSecret].filter(Boolean);
+    const matchedSecret = validSecrets.some((sec) =>
+      candidates.some((cand) => validSecret(cand, sec)),
     );
     if (!validSecrets.length || !matchedSecret) {
       pushWebhookLog({
-        provider: route.split('/').pop() || 'sepay',
+        provider: pathParts[1] || 'sepay',
         status: 'AUTH_FAILED',
         reason: validSecrets.length
-          ? 'Sai mã API Key trong header Authorization'
-          : 'Chưa cấu hình API Key trong Cài đặt quán',
+          ? 'Sai mã API Key (kiểm tra lại API Key hoặc link Webhook trên SePay)'
+          : 'Chưa lưu API Key trong Cài đặt quán',
       });
       return res.status(401).json({ message: 'Chưa xác thực nguồn thanh toán.' });
     }
@@ -1575,7 +1581,10 @@ function mountCrud(pathName, key, defaults = () => ({})) {
       item.isDefault = true;
     }
     db[key].unshift(item);
-    emitDataChanged(item.storeId || getStoreId(req), pathName, 'created', getActorUser(req), { id: item.id });
+    emitDataChanged(item.storeId || getStoreId(req), pathName, 'created', getActorUser(req), {
+      id: item.id,
+      ...(key === 'bankAccounts' ? { immediateSave: true } : {}),
+    });
     res.status(201).json(item);
   });
   api.patch(`/${pathName}/:id`, (req, res) => {
@@ -1585,7 +1594,10 @@ function mountCrud(pathName, key, defaults = () => ({})) {
       db.bankAccounts.forEach((b) => { b.isDefault = false; });
     }
     db[key][idx] = { ...db[key][idx], ...req.body };
-    emitDataChanged(db[key][idx].storeId || getStoreId(req), pathName, 'updated', getActorUser(req), { id: db[key][idx].id });
+    emitDataChanged(db[key][idx].storeId || getStoreId(req), pathName, 'updated', getActorUser(req), {
+      id: db[key][idx].id,
+      ...(key === 'bankAccounts' ? { immediateSave: true } : {}),
+    });
     res.json(db[key][idx]);
   });
   api.put(`/${pathName}/:id`, (req, res) => {
@@ -1595,7 +1607,10 @@ function mountCrud(pathName, key, defaults = () => ({})) {
       db.bankAccounts.forEach((b) => { b.isDefault = false; });
     }
     db[key][idx] = { ...db[key][idx], ...req.body };
-    emitDataChanged(db[key][idx].storeId || getStoreId(req), pathName, 'updated', getActorUser(req), { id: db[key][idx].id });
+    emitDataChanged(db[key][idx].storeId || getStoreId(req), pathName, 'updated', getActorUser(req), {
+      id: db[key][idx].id,
+      ...(key === 'bankAccounts' ? { immediateSave: true } : {}),
+    });
     res.json(db[key][idx]);
   });
   api.delete(`/${pathName}/:id`, (req, res) => {
@@ -3212,7 +3227,7 @@ async function confirmVietQrPayment(order, bankAccount, providerTxId) {
     actorRole: 'SYSTEM',
     createdAt: at,
   });
-  emitDataChanged(order.storeId, 'orders', 'paid', { name: 'VietQR MB Bank' }, { id: order.id, method: 'VIETQR', amount: remaining });
+  emitDataChanged(order.storeId, 'orders', 'paid', { name: 'VietQR MB Bank' }, { id: order.id, method: 'VIETQR', amount: remaining, immediateSave: true });
   console.log(`[QUAN THIT VIETQR] Đã khớp tự động đơn ${order.code} (+${remaining.toLocaleString('vi-VN')}đ) -> "${speechText}"`);
 }
 
@@ -3269,8 +3284,9 @@ api.post('/orders/:id/vietqr', async (req, res) => {
   res.json({ ...qr, isStatic: false, bankAccount });
 });
 
-// WEBHOOKS (SePay / Casso / PayOS) — hỗ trợ cả object đơn & mảng Casso, khớp cả QT, MS và khớp số tiền duy nhất
-api.post('/webhooks/:provider', (req, res) => {
+// WEBHOOKS (SePay / Casso / PayOS) — hỗ trợ cả object đơn & mảng Casso, URL key & header API Key,
+// quét toàn bộ đơn chờ (không bị lỗi SMS/MS trước mã QT), khớp STK linh hoạt & fallback số tiền duy nhất
+function handleIncomingBankWebhook(req, res) {
   const provider = String(req.params.provider || 'sepay').toLowerCase();
   const rawTxList = Array.isArray(req.body?.data)
     ? req.body.data
@@ -3279,6 +3295,13 @@ api.post('/webhooks/:provider', (req, res) => {
   const activeBanks = (db.bankAccounts || []).filter((b) => b && b.active !== false);
   const defaultBank = getDefaultBankAccount();
   const normalizeAcc = (v) => String(v || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+  const stripLeadingZeros = (v) => normalizeAcc(v).replace(/^0+/, '');
+  const accMatches = (a, b) => {
+    const na = normalizeAcc(a);
+    const nb = normalizeAcc(b);
+    if (!na || !nb) return false;
+    return na === nb || stripLeadingZeros(na) === stripLeadingZeros(nb);
+  };
   const matchedOrders = [];
 
   for (const tx of rawTxList) {
@@ -3288,18 +3311,29 @@ api.post('/webhooks/:provider', (req, res) => {
     const rawCodeField = String(tx.code || '').trim();
     const content = String(tx.content || tx.description || tx.addInfo || '').trim();
     const combinedText = `${rawCodeField} ${content}`.trim();
+    const compactUpper = combinedText.toUpperCase().replace(/[^A-Z0-9]/g, '');
     const amount = Math.round(Number(tx.transferAmount ?? tx.amount ?? 0));
-    const reference = String(tx.id || tx.referenceCode || tx.reference || tx.tid || '').trim();
-    const txAccountNo = normalizeAcc(tx.accountNumber || tx.subAccId || tx.bank_sub_acc_id || '');
+    const reference = String(
+      tx.id || tx.referenceCode || tx.reference || tx.tid || `${Date.now()}_${amount}`,
+    ).trim();
+    const txAccounts = [
+      tx.accountNumber,
+      tx.subAccount,
+      tx.subAccId,
+      tx.bank_sub_acc_id,
+    ]
+      .map(normalizeAcc)
+      .filter(Boolean);
+    const txAccountDisplay = txAccounts[0] || '';
 
-    if (!reference || amount <= 0 || !Number.isSafeInteger(amount)) {
+    if (amount <= 0 || !Number.isSafeInteger(amount)) {
       pushWebhookLog({
         provider,
         status: 'UNMATCHED',
         amount,
-        accountNumber: txAccountNo,
-        content: content.slice(0, 80),
-        reason: 'Thiếu mã giao dịch hoặc số tiền <= 0',
+        accountNumber: txAccountDisplay,
+        content: content.slice(0, 100),
+        reason: 'Số tiền giao dịch không hợp lệ (<= 0)',
       });
       continue;
     }
@@ -3308,34 +3342,72 @@ api.post('/webhooks/:provider', (req, res) => {
     }
 
     let bank = defaultBank;
-    if (txAccountNo && activeBanks.length > 0) {
-      const exactBank = activeBanks.find((b) => normalizeAcc(b.accountNo) === txAccountNo);
+    let accountMatchedKnownBank = false;
+    if (txAccounts.length > 0 && activeBanks.length > 0) {
+      const exactBank = activeBanks.find((b) =>
+        txAccounts.some((acc) => accMatches(b.accountNo, acc)),
+      );
       if (exactBank) {
         bank = exactBank;
-      } else if (defaultBank && normalizeAcc(defaultBank.accountNo) && normalizeAcc(defaultBank.accountNo) !== txAccountNo) {
-        pushWebhookLog({
-          provider,
-          status: 'UNMATCHED',
-          amount,
-          accountNumber: txAccountNo,
-          content: content.slice(0, 80),
-          reason: `STK ${txAccountNo} không khớp STK quán (${defaultBank.accountNo})`,
-        });
-        continue;
+        accountMatchedKnownBank = true;
       }
     }
     if (!bank) continue;
 
     const openOrders = db.orders.filter((o) => ['DRAFT', 'PENDING_PAYMENT'].includes(o.status));
     let order = null;
-    const match = combinedText.toUpperCase().match(/(?:QT|MS)\s*[-#:]?\s*([A-Z0-9]+)/);
-    if (match) {
-      const code = match[1].replace(/^QT/, '');
-      order = openOrders.find(
-        (o) => o.code.toUpperCase().replace(/^QT/, '') === code,
-      );
+    let matchedByCode = false;
+
+    // 1. Khớp trực tiếp mã đơn (VD: QT1005) trong toàn bộ nội dung (tránh bị SMS/MS đứng trước cướp match!)
+    for (const o of openOrders) {
+      const rawCode = String(o.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!rawCode) continue;
+      const withQt = rawCode.startsWith('QT') ? rawCode : `QT${rawCode}`;
+      const withoutQt = rawCode.replace(/^QT/, '');
+      if (compactUpper.includes(withQt) || (withoutQt.length >= 4 && compactUpper.includes(`MS${withoutQt}`))) {
+        order = o;
+        matchedByCode = true;
+        break;
+      }
     }
-    // Dự phòng: nếu khách quét QR tĩnh / xóa nội dung CK, nhưng chỉ có đúng 1 đơn đang chờ khớp CHÍNH XÁC số tiền
+
+    // 2. Quét toàn bộ token QT/MS với flag /g
+    if (!order) {
+      const allMatches = [...combinedText.toUpperCase().matchAll(/(?:QT|MS)\s*[-#:]?\s*([A-Z0-9]+)/g)];
+      for (const m of allMatches) {
+        const candidate = m[1].replace(/^QT/, '');
+        const found = openOrders.find(
+          (o) => String(o.code || '').toUpperCase().replace(/^QT/, '') === candidate,
+        );
+        if (found) {
+          order = found;
+          matchedByCode = true;
+          break;
+        }
+      }
+    }
+
+    // Nếu không khớp mã đơn mà STK cũng không khớp tài khoản quán -> bỏ qua để tránh nhận nhầm
+    if (
+      !matchedByCode &&
+      txAccounts.length > 0 &&
+      !accountMatchedKnownBank &&
+      defaultBank &&
+      normalizeAcc(defaultBank.accountNo) &&
+      !txAccounts.some((acc) => accMatches(defaultBank.accountNo, acc))
+    ) {
+      pushWebhookLog({
+        provider,
+        status: 'UNMATCHED',
+        amount,
+        accountNumber: txAccountDisplay,
+        content: content.slice(0, 100),
+        reason: `STK ${txAccountDisplay} không khớp STK quán (${defaultBank.accountNo})`,
+      });
+      continue;
+    }
+
+    // 3. Dự phòng: nếu khách quét QR tĩnh / xóa nội dung CK, nhưng chỉ có đúng 1 đơn đang chờ khớp CHÍNH XÁC số tiền
     if (!order) {
       const exactAmountMatches = openOrders.filter((o) => {
         const due = Math.max(0, Number(o.total || 0) - Number(o.paid || 0));
@@ -3351,8 +3423,8 @@ api.post('/webhooks/:provider', (req, res) => {
         provider,
         status: 'UNMATCHED',
         amount,
-        accountNumber: txAccountNo || bank.accountNo,
-        content: content.slice(0, 80),
+        accountNumber: txAccountDisplay || bank.accountNo,
+        content: content.slice(0, 100),
         reason: 'Không tìm thấy đơn chờ thanh toán khớp mã QT hoặc số tiền',
       });
       continue;
@@ -3366,8 +3438,8 @@ api.post('/webhooks/:provider', (req, res) => {
         provider,
         status: 'MATCHED',
         amount,
-        accountNumber: txAccountNo || bank.accountNo,
-        content: content.slice(0, 80),
+        accountNumber: txAccountDisplay || bank.accountNo,
+        content: content.slice(0, 100),
         orderCode: order.code,
         reason: `Đã tự động hoàn tất đơn #${order.code}`,
       });
@@ -3376,8 +3448,8 @@ api.post('/webhooks/:provider', (req, res) => {
         provider,
         status: 'UNMATCHED',
         amount,
-        accountNumber: txAccountNo || bank.accountNo,
-        content: content.slice(0, 80),
+        accountNumber: txAccountDisplay || bank.accountNo,
+        content: content.slice(0, 100),
         orderCode: order.code,
         reason: `Chuyển thiếu tiền (${amount.toLocaleString('vi-VN')}đ < ${due.toLocaleString('vi-VN')}đ)`,
       });
@@ -3395,7 +3467,10 @@ api.post('/webhooks/:provider', (req, res) => {
     });
   }
   res.json({ success: true, matched: false });
-});
+}
+
+api.post('/webhooks/:provider', handleIncomingBankWebhook);
+api.post('/webhooks/:provider/:secret', handleIncomingBankWebhook);
 
 // ======================== SHIFTS ========================
 function summarizeShift(shift){

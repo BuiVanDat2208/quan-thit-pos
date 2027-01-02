@@ -88,6 +88,10 @@ export default function Tables() {
 
   // Payment modal directly on table
   const [payOpen, setPayOpen] = useState(false);
+  const [payOrderSnapshot, setPayOrderSnapshot] = useState<{
+    order: LocalOrder;
+    tableName: string;
+  } | null>(null);
   const [payMethod, setPayMethod] = useState<PayMethod>('CASH');
   const [cashGiven, setCashGiven] = useState(0);
   const [tableDiscountType, setTableDiscountType] = useState<'AMOUNT' | 'PERCENT'>('AMOUNT');
@@ -369,6 +373,7 @@ export default function Tables() {
   const openPaymentModal = (tbl: EnrichedTable) => {
     const ord = tbl.activeOrder;
     if (!ord) return;
+    setPayOrderSnapshot({ order: ord, tableName: tbl.name });
     setPayMethod('CASH');
     const initType = ord.discountType === 'PERCENT' ? 'PERCENT' : 'AMOUNT';
     setTableDiscountType(initType);
@@ -688,17 +693,18 @@ export default function Tables() {
     }
   };
 
-  // Auto-complete Table VietQR when Socket.IO / Webhook payment.received arrives
+  // Auto-complete Table VietQR when Socket.IO / Webhook / 2s polling payment.received arrives
+  // Dùng payOrderSnapshot để dù table.updated giải phóng bàn trước 1ms thì modal QR vẫn đóng & hiện PaidBillModal 100%!
   useEffect(() => {
-    const tbl = selectedTable;
-    const ord = tbl?.activeOrder;
-    if (!payOpen || !qrInfo || !tbl || !ord) return;
+    const ord = selectedTable?.activeOrder || payOrderSnapshot?.order || null;
+    const tableNameLabel = selectedTable?.name || payOrderSnapshot?.tableName || 'Bàn';
+    if (!payOpen || !qrInfo || !ord) return;
     const onPay = (ev: Event) => {
       const p = (ev as CustomEvent<PaymentReceived>).detail;
       if (p.orderId ? p.orderId === ord.id : p.orderCode === ord.code) {
         if (!(p.amount > 0) || (p.method && p.method !== 'VIETQR')) return;
         const remain = p.amount;
-        const rec = buildOrderReceipt(ord, tbl.name, 'VIETQR', remain, remain, false);
+        const rec = buildOrderReceipt(ord, tableNameLabel, 'VIETQR', remain, remain, false);
         const itemCount = ord.items.reduce((s, it) => s + Number(it.qty || 1), 0);
         if (!p._announcedByLayout) {
           announcePayment(remain, p.speechText, false, ord.id);
@@ -707,7 +713,7 @@ export default function Tables() {
             orderCode: ord.code,
             amount: remain,
             method: 'VIETQR',
-            tableName: tbl.name,
+            tableName: tableNameLabel,
             bankAccountNo: p.bankAccountNo || qrInfo.bankAccount?.accountNo || getLocalDefaultBankAccountNo(),
             actorName: p.createdByName || user?.name || user?.phone,
           });
@@ -716,7 +722,7 @@ export default function Tables() {
         const billData: PaidBillData = {
           orderCode: ord.code,
           orderType: 'DINE_IN',
-          tableName: tbl.name,
+          tableName: tableNameLabel,
           amount: remain,
           paid: remain,
           method: 'VIETQR',
@@ -730,6 +736,7 @@ export default function Tables() {
         };
         setPayOpen(false);
         setQrInfo(null);
+        setPayOrderSnapshot(null);
         closePanel();
         qc.invalidateQueries({ queryKey: ['tables'] });
         qc.invalidateQueries({ queryKey: ['orders'] });
@@ -743,7 +750,7 @@ export default function Tables() {
     window.addEventListener('payment.received', onPay);
     return () => window.removeEventListener('payment.received', onPay);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [payOpen, qrInfo, selectedTable, autoPrint]);
+  }, [payOpen, qrInfo, selectedTable, payOrderSnapshot, autoPrint]);
 
   // Auto-complete Takeaway VietQR when Socket.IO / Webhook payment.received arrives
   useEffect(() => {
@@ -1471,24 +1478,33 @@ export default function Tables() {
 
       {/* Table Payment Modal */}
       <Modal
-        open={payOpen && !!selectedTable && !!order}
-        onClose={() => !paying && setPayOpen(false)}
-        title={qrInfo ? `VietQR — ${selectedTable?.name} (#${order?.code})` : `💳 Thanh toán ${selectedTable?.name || ''}`}
+        open={payOpen && !!(order || payOrderSnapshot?.order)}
+        onClose={() => {
+          if (!paying) {
+            setPayOpen(false);
+            setPayOrderSnapshot(null);
+          }
+        }}
+        title={
+          qrInfo
+            ? `VietQR — ${selectedTable?.name || payOrderSnapshot?.tableName || ''} (#${(order || payOrderSnapshot?.order)?.code || ''})`
+            : `💳 Thanh toán ${selectedTable?.name || payOrderSnapshot?.tableName || ''}`
+        }
         width="max-w-lg"
         preventBackdropClose={Boolean(qrInfo)}
       >
-        {selectedTable && order && (
+        {(order || payOrderSnapshot?.order) && (
           qrInfo ? (
             <VietQrPanel
-              orderId={order.id}
-              orderCode={order.code}
-              amount={remainingAmt}
+              orderId={(order || payOrderSnapshot?.order)!.id}
+              orderCode={(order || payOrderSnapshot?.order)!.code}
+              amount={qrInfo.amount || remainingAmt}
               qr={qrInfo}
               submitting={paying}
               onBack={() => setQrInfo(null)}
               onConfirmPaid={() => finishTablePayment('VIETQR')}
             />
-          ) : (
+          ) : selectedTable && order ? (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-2 min-[420px]:grid-cols-4">
                 {([
@@ -1702,7 +1718,7 @@ export default function Tables() {
                 )}
               </div>
             </div>
-          )
+          ) : null
         )}
       </Modal>
 
