@@ -184,7 +184,6 @@ interface NavItem {
 const NAV: NavItem[] = [
   { to: '/dashboard', label: 'Tổng quan', shortLabel: 'Tổng quan', Icon: IconHome, tint: 'bg-brand-50 text-brand-600' },
   { to: '/tables', label: 'Sơ đồ bàn', shortLabel: 'Sơ đồ bàn', Icon: IconTables, tint: 'bg-orange-50 text-orange-600' },
-  { to: '/pos', label: 'Bán hàng POS', shortLabel: 'Bán hàng', Icon: IconPos, tint: 'bg-emerald-50 text-emerald-600' },
   { to: '/orders', label: 'Đơn hàng', shortLabel: 'Đơn hàng', Icon: IconOrders, tint: 'bg-violet-50 text-violet-600' },
   { to: '/finance', label: 'Thu chi & Lương', shortLabel: 'Thu chi & Lương', Icon: IconFinance, tint: 'bg-rose-50 text-rose-600', roles: ['OWNER', 'MANAGER'] },
   { to: '/users', label: 'Nhân viên', shortLabel: 'Nhân viên', Icon: IconUsers, tint: 'bg-indigo-50 text-indigo-600', roles: ['OWNER', 'MANAGER'] },
@@ -201,7 +200,7 @@ const NAV: NavItem[] = [
   { to: '/settings', label: 'Cài đặt', shortLabel: 'Cài đặt', Icon: IconSettings, tint: 'bg-slate-100 text-slate-700' },
 ];
 
-const MOBILE_PRIMARY_PATHS = ['/dashboard', '/tables', '/pos', '/orders'] as const;
+const MOBILE_PRIMARY_PATHS = ['/dashboard', '/tables', '/orders'] as const;
 
 export default function Layout() {
   const { user, storeId, stores, setStores, setStoreId, setSession, accessToken, logoutLocal, refreshToken, standaloneMode } = useAuth();

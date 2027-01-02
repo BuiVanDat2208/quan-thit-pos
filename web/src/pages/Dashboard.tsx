@@ -156,13 +156,6 @@ export default function Dashboard() {
       tint: 'bg-brand-50 text-brand-600',
     },
     {
-      title: 'Bán hàng',
-      desc: 'Gọi món 1 chạm',
-      to: '/pos',
-      Icon: IconPos,
-      tint: 'bg-emerald-50 text-emerald-600',
-    },
-    {
       title: 'Mang về',
       desc: `${pendingTakeaways.length} đơn chờ lấy`,
       to: '/pos?mode=takeaway',
@@ -294,14 +287,6 @@ export default function Dashboard() {
           >
             <IconTakeaway size={16} />
             <span>Đặt Mang về</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => nav('/pos')}
-            className="hidden items-center justify-center gap-1.5 rounded-xl bg-black/20 px-4 py-2.5 text-sm font-bold text-white ring-1 ring-white/20 backdrop-blur-sm transition hover:bg-black/30 sm:inline-flex"
-          >
-            <IconPos size={16} />
-            <span>Bán nhanh POS</span>
           </button>
         </div>
       </section>

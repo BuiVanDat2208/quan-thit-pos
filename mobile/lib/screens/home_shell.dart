@@ -1044,9 +1044,17 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       ),
       body: navItems[safeIndex].screen,
       bottomNavigationBar: NavigationBar(
-        selectedIndex: safeIndex,
-        onDestinationSelected: (i) =>
-            ref.read(homeTabIndexProvider.notifier).state = i,
+        selectedIndex: safeIndex == 0
+            ? 0
+            : (safeIndex == 1 || safeIndex == 2)
+                ? 1
+                : safeIndex == 3
+                    ? 2
+                    : 3,
+        onDestinationSelected: (i) {
+          const visibleToTab = [0, 1, 3, 4];
+          ref.read(homeTabIndexProvider.notifier).state = visibleToTab[i];
+        },
         destinations: [
           NavigationDestination(
             icon: Icon(navItems[0].icon),
@@ -1065,11 +1073,6 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
               child: Icon(navItems[1].selectedIcon),
             ),
             label: navItems[1].label,
-          ),
-          NavigationDestination(
-            icon: Icon(navItems[2].icon),
-            selectedIcon: Icon(navItems[2].selectedIcon),
-            label: navItems[2].label,
           ),
           NavigationDestination(
             icon: Icon(navItems[3].icon),

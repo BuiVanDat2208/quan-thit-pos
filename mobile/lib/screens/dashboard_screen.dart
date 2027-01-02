@@ -666,13 +666,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               ),
               _quickTile(
                 context,
-                icon: Icons.point_of_sale_rounded,
-                label: 'Bán nhanh POS',
-                color: Colors.deepOrange.shade600,
-                onTap: () => ref.read(homeTabIndexProvider.notifier).state = 2,
-              ),
-              _quickTile(
-                context,
                 icon: Icons.qr_code_scanner_rounded,
                 label: 'Quét mã vạch',
                 color: Colors.teal.shade700,
