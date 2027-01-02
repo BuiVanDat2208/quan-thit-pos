@@ -11,10 +11,64 @@
     <meta name="apple-mobile-web-app-title" content="Quán Thịt" />
     <link rel="icon" type="image/jpeg" href="./logo.jpg" />
     <link rel="apple-touch-icon" href="./logo.jpg" />
+    <link rel="preload" as="image" href="./logo.jpg" />
     <title>Quán Thịt — Quản lý bán hàng POS</title>
+    <style>
+      #qt-boot-splash {
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        background: #fff8f8;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      #qt-boot-splash img {
+        width: 72px;
+        height: 72px;
+        border-radius: 18px;
+        background: #fff;
+        padding: 4px;
+        object-fit: contain;
+        box-shadow: 0 8px 24px rgba(185, 28, 28, 0.14);
+      }
+      #qt-boot-splash .qt-title {
+        font-size: 18px;
+        font-weight: 800;
+        color: #991b1b;
+        letter-spacing: -0.01em;
+      }
+      #qt-boot-splash .qt-bar {
+        width: 120px;
+        height: 4px;
+        border-radius: 999px;
+        background: #fee2e2;
+        overflow: hidden;
+      }
+      #qt-boot-splash .qt-bar::after {
+        content: "";
+        display: block;
+        width: 48px;
+        height: 100%;
+        border-radius: 999px;
+        background: #dc2626;
+        animation: qtSlide 1s ease-in-out infinite;
+      }
+      @keyframes qtSlide {
+        0% { transform: translateX(-48px); }
+        100% { transform: translateX(120px); }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="qt-boot-splash">
+        <img src="./logo.jpg" alt="Quán Thịt" />
+        <div class="qt-title">Quán Thịt POS</div>
+        <div class="qt-bar"></div>
+      </div>
+    </div>
     <div id="print-root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

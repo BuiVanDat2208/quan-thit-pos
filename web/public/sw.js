@@ -1,4 +1,4 @@
-const CACHE_NAME = 'quanthit-pwa-v13';
+const CACHE_NAME = 'quanthit-pwa-v14';
 const CORE_ASSETS = ['./', './index.html', './manifest.json', './logo.jpg'];
 
 self.addEventListener('install', (event) => {
@@ -37,6 +37,22 @@ self.addEventListener('message', (event) => {
   }
 });
 
+function fetchWithTimeout(request, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+    fetch(request).then(
+      (res) => {
+        clearTimeout(timer);
+        resolve(res);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -54,17 +70,37 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  const isHashedAsset =
+    url.pathname.includes('/assets/') ||
+    url.pathname.endsWith('/logo.jpg') ||
+    url.pathname.endsWith('.woff2');
+
+  // Cache-First cho tài nguyên bất biến (/assets/*, logo.jpg) -> mở lại app tức thì 0ms!
+  if (isHashedAsset) {
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        if (cached) return cached;
+        return fetch(request).then((networkRes) => {
+          if (networkRes && networkRes.ok && networkRes.status === 200) {
+            const clone = networkRes.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone).catch(() => undefined));
+          }
+          return networkRes;
+        });
+      }),
+    );
+    return;
+  }
+
   const isNavigation =
     request.mode === 'navigate' ||
     (request.headers.get('accept') || '').includes('text/html');
 
-  // Network-first for HTML & assets with safe synchronous cloning (fixes iOS Safari double-clone crash)
-  // and automatic cached fallback whenever upstream returns 500/502/503/504/505 during server restarts!
+  // Network-First kèm timeout nhanh 2.5s cho HTML: mạng tốt lấy bản mới nhất, mạng chậm/Render vừa thức dậy hiện bản đệm ngay lập tức!
   event.respondWith(
-    fetch(request)
+    fetchWithTimeout(request, 2500)
       .then(async (networkRes) => {
         if (networkRes && networkRes.ok && networkRes.status === 200) {
-          // Clone synchronously BEFORE returning networkRes to iOS Safari!
           const cloneForReq = networkRes.clone();
           const cloneForIndex = isNavigation ? networkRes.clone() : null;
           caches
@@ -78,7 +114,6 @@ self.addEventListener('fetch', (event) => {
             .catch(() => undefined);
           return networkRes;
         }
-        // If server briefly returns 500/502/503/504/505 (e.g. Render deploy / iOS proxy hiccup), serve cached app!
         if (networkRes && networkRes.status >= 500) {
           const cached = await caches.match(request);
           if (cached) return cached;

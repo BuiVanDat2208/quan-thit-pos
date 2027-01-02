@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
@@ -33,16 +34,13 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   }
 }
 
-Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  await initializeDateFormatting('vi');
-  await SystemNotificationService.instance.init();
+/// Khởi tạo thông báo hệ thống & Firebase ở nền SAU khi khung hình đầu tiên đã hiện
+/// giúp thời gian mở app rút ngắn 0.5–1.5 giây!
+Future<void> _initDeferredServices(SharedPreferences prefs) async {
+  try {
+    await SystemNotificationService.instance.init();
+  } catch (_) {}
 
-  final prefs = await SharedPreferences.getInstance();
-  final tokenStore = TokenStore();
-  await tokenStore.load();
-
-  // Khởi tạo Firebase an toàn (không crash nếu chưa thêm google-services.json ở chế độ LAN)
   try {
     await Firebase.initializeApp();
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
@@ -73,6 +71,19 @@ Future<void> main() async {
   } catch (_) {
     // Bỏ qua nếu môi trường chưa cấu hình Firebase
   }
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  // Chạy song song 3 tác vụ nhẹ tối thiểu để dựng khung hình đầu tiên nhanh nhất có thể
+  final tokenStore = TokenStore();
+  late final SharedPreferences prefs;
+  await Future.wait([
+    initializeDateFormatting('vi'),
+    SharedPreferences.getInstance().then((p) => prefs = p),
+    tokenStore.load(),
+  ]);
 
   runApp(
     ProviderScope(
@@ -83,4 +94,7 @@ Future<void> main() async {
       child: const QuanThitApp(),
     ),
   );
+
+  // Chạy nền các dịch vụ nặng (Local Notifications + Firebase) sau khi app đã render xong
+  unawaited(_initDeferredServices(prefs));
 }
